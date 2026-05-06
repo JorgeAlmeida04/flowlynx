@@ -3,8 +3,11 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val geckoviewChannel =  "stable"
+val geckoviewVersion = "147.0.20260212191108"
+
 android {
-    namespace = "com.example.flowlynx"
+    namespace = "com.flowlynx"
     compileSdk {
         version = release(36) {
             minorApiLevel = 1
@@ -31,8 +34,8 @@ android {
         }
     }
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_11
-        targetCompatibility = JavaVersion.VERSION_11
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures {
         compose = true
@@ -48,6 +51,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation("org.mozilla.geckoview:geckoview:147.0.20260212191108")
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

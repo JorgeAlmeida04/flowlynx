@@ -1,4 +1,4 @@
-package com.example.flowlynx_2
+package com.example.flowlynx
 
 import org.junit.Test
 

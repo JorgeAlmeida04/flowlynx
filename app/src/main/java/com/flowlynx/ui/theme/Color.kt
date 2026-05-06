@@ -1,4 +1,4 @@
-package com.example.flowlynx_2.ui.theme
+package com.flowlynx.ui.theme
 
 import androidx.compose.ui.graphics.Color
 

@@ -1,4 +1,4 @@
-package com.example.flowlynx_2.ui.theme
+package com.flowlynx.ui.theme
 
 import android.app.Activity
 import android.os.Build
@@ -34,7 +34,7 @@ private val LightColorScheme = lightColorScheme(
 )
 
 @Composable
-fun Flowlynx_2Theme(
+fun Flowlynx_Theme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     // Dynamic color is available on Android 12+
     dynamicColor: Boolean = true,
