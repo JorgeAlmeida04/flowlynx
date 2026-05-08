@@ -31,8 +31,7 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         }
 
         btnGo.setOnClickListener {
-            val urlToLoad = urlBar.text.toString()
-            listener?.onGoCLicked(urlToLoad)
+            listener?.onWorkspaceSwitch()
         }
 
         btnBack.setOnClickListener {
