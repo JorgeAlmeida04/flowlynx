@@ -31,7 +31,7 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         }
 
         btnGo.setOnClickListener {
-            listener?.onWorkspaceSwitch()
+            listener?.onMenuClick()
         }
 
         btnBack.setOnClickListener {

@@ -4,4 +4,5 @@ interface ToolbarListener {
     fun onGoCLicked(url: String)
     fun onBackClicked()
     fun onWorkspaceSwitch()
+    fun onMenuClick()
 }
