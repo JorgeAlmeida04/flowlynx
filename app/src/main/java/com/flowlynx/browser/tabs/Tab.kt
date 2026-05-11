@@ -1,4 +1,4 @@
-package com.flowlynx.browser.workspaces
+package com.flowlynx.browser.tabs
 
 import org.mozilla.geckoview.GeckoSession
 

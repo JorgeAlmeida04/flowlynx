@@ -4,7 +4,9 @@ import android.os.Bundle
 import androidx.appcompat.app.AppCompatActivity
 import com.flowlynx.browser.toolbar.ToolbarFragment
 import com.flowlynx.browser.toolbar.ToolbarListener
-import com.flowlynx.browser.workspaces.Tab
+import com.flowlynx.browser.tabs.Tab
+import com.flowlynx.browser.tabs.TabsSheet
+import com.flowlynx.browser.workspaces.Workspace
 import com.flowlynx.browser.workspaces.WorkspaceSheet
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -12,28 +14,32 @@ import org.mozilla.geckoview.GeckoView
 
 class FlowlynxApp(private val activity: AppCompatActivity) : ToolbarListener {
 
-    private var session = mutableListOf<Tab>()
+    private var session = mutableListOf<Workspace>()
     private var toolbarFragment: ToolbarFragment = ToolbarFragment()
 
     private val runtime = GeckoRuntime.create(activity)
     private var index = 0
+    private var tabsIndex = 0
 
     fun onCreate(savedInstanceState: Bundle?) {
         // Setup the Engine
         val geckoView = activity.findViewById<GeckoView>(R.id.my_geckoview)
 
-        session.add(0, Tab(createNewSession(), ""))
-        session.add(1, Tab(createNewSession(), ""))
+        session.add(index, Workspace("Test", "🥀", mutableListOf(), 0))
 
-        geckoView.setSession(session[index].session)
+        session[0].tabs.add(0, Tab(createNewSession(), ""))
+        session[0].tabs.add(1, Tab(createNewSession(), ""))
+
+        geckoView.setSession(session[index].tabs[tabsIndex].session)
 
         // Connect to the Toolbar Fragment
         toolbarFragment = activity.supportFragmentManager.findFragmentById(R.id.toolbar_fragment) as ToolbarFragment
         toolbarFragment.listener = this
 
         // Start the app
-        session[index].session.loadUri("https://duckduckgo.com")
-        session[index].currentUrl = "https://duckduckgo.com"
+        session[index].tabs[tabsIndex].session.loadUri("https://duckduckgo.com")
+        session[index].tabs[tabsIndex].currentUrl = "https://duckduckgo.com"
+        session[index].activeTabIndex = tabsIndex
     }
 
     private fun createNewSession(): GeckoSession {
@@ -52,14 +58,14 @@ class FlowlynxApp(private val activity: AppCompatActivity) : ToolbarListener {
             ) {
 
                 // A. Find EXACTLY which tab this session belongs to in our list
-                val tabIndex = session.indexOfFirst { it.session == sess }
+                val tabIndex = session[0].tabs.indexOfFirst { it.session == sess }
                 if (tabIndex != -1) {
                     // Save the URL to the correct tab's folder
-                    session[tabIndex].currentUrl = url ?: ""
+                    session[index].tabs[tabIndex].currentUrl = url ?: ""
                 }
 
                 // B. ONLY update the screen's text box if this session is the active one!
-                if (sess == session[index].session) {
+                if (sess == session[index].tabs[tabsIndex].session) {
                     toolbarFragment.updateUrlText(url)
                 }
             }
@@ -70,63 +76,77 @@ class FlowlynxApp(private val activity: AppCompatActivity) : ToolbarListener {
 
     override fun onGoCLicked(url: String) {
         if (url.startsWith("http")) {
-            session[index].session.loadUri(url)
-            session[index].currentUrl = url
+            session[index].tabs[tabsIndex].session.loadUri(url)
+            session[index].tabs[tabsIndex].currentUrl = url
         } else {
-            session[index].session.loadUri("https://$url")
-            session[index].currentUrl = "https://$url"
+            session[index].tabs[tabsIndex].session.loadUri("https://$url")
+            session[index].tabs[tabsIndex].currentUrl = "https://$url"
         }
     }
 
     override fun onBackClicked() {
-        session[index].session.goBack()
+        session[index].tabs[tabsIndex].session.goBack()
     }
 
-    override fun onWorkspaceSwitch() {
+    fun onTabsSwitch() {
         var oldIndex = 0
-        if (index == session.size - 1 || index < 0){
-            index = 0
-        } else if(index >= 0 && index < session.size - 1){
-            oldIndex = index
-            index ++
+        if (tabsIndex == session[index].tabs.size - 1 || tabsIndex < 0){
+            tabsIndex = 0
+        } else if(tabsIndex >= 0 && tabsIndex < session[index].tabs.size - 1){
+            oldIndex = tabsIndex
+            tabsIndex ++
         }
 
-        session[oldIndex].session.setActive(false)
-        session[index].session.setActive(true)
+        session[index].tabs[oldIndex].session.setActive(false)
+        session[index].tabs[tabsIndex].session.setActive(true)
 
         val geckoView = activity.findViewById<GeckoView>(R.id.my_geckoview)
-        geckoView.setSession(session[index].session)
+        geckoView.setSession(session[index].tabs[tabsIndex].session)
 
-        toolbarFragment.updateUrlText(session[index].currentUrl)
+        toolbarFragment.updateUrlText(session[index].tabs[tabsIndex].currentUrl)
+        session[index].activeTabIndex = tabsIndex
     }
 
-    override fun onMenuClick() {
-        val sheet = WorkspaceSheet(
-            tabs = session,
-            onWorkspaceSelected = { index ->
-                onWorkspaceSwitch()
+    override fun onTabsClick() {
+        val sheet = TabsSheet(
+            tabs = session[index].tabs,
+            onTabSelected = { index ->
+                onTabsSwitch()
             },
-            onNewWorkspaceClicked = {
-                onWorkspaceCreation()
+            onNewTabClicked = {
+                onTabsCreation()
             }
         )
         sheet.show(activity.supportFragmentManager, "WorkspaceSheet")
     }
 
-    override fun onWorkspaceCreation() {
-        val oldIndex = index
-        index = session.size
+    override fun onMenuClick() {
+
+    }
+
+    override fun onWorkspaceClick() {
+
+    }
+
+    fun onTabsCreation() {
+        val oldIndex = tabsIndex
+        tabsIndex = session[index].tabs.size
 
         // Use the factory to safely create, open, and delegate the session!
         val brandNewSession = createNewSession()
-        session.add(index, Tab(brandNewSession, ""))
+        session[index].tabs.add(tabsIndex, Tab(brandNewSession, ""))
 
-        session[oldIndex].session.setActive(false)
-        session[index].session.setActive(true)
+        session[index].tabs[oldIndex].session.setActive(false)
+        session[index].tabs[tabsIndex].session.setActive(true)
 
         val geckoView = activity.findViewById<GeckoView>(R.id.my_geckoview)
-        geckoView.setSession(session[index].session)
+        geckoView.setSession(session[index].tabs[tabsIndex].session)
 
-        toolbarFragment.updateUrlText(session[index].currentUrl)
+        toolbarFragment.updateUrlText(session[index].tabs[tabsIndex].currentUrl)
+        session[index].activeTabIndex = tabsIndex
+    }
+
+    fun onWorkspaceCreation(){
+
     }
 }

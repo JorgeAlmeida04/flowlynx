@@ -16,9 +16,9 @@
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:paddingEnd="16dp">
+        android:paddingEnd="8dp">
 
-        <!-- A sleek, invisible icon button for BACK -->
+        <!-- Back Button -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_back"
             style="@style/Widget.Material3.Button.IconButton"
@@ -27,7 +27,18 @@
             app:icon="@android:drawable/ic_menu_revert"
             app:iconTint="?attr/colorOnSurface" />
 
-        <!-- The beautiful rounded search bar -->
+        <!-- NEW: Workspace Emoji Button -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_workspace"
+            style="@style/Widget.Material3.Button.IconButton.Filled.Tonal"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:insetBottom="0dp"
+            android:insetTop="0dp"
+            android:text="💼"
+            android:textSize="18sp" />
+
+        <!-- The Address Bar -->
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/url_input_layout"
             style="@style/Widget.Material3.TextInputLayout.OutlinedBox.Dense"
@@ -39,7 +50,6 @@
             app:boxCornerRadiusBottomStart="24dp"
             app:boxCornerRadiusTopEnd="24dp"
             app:boxCornerRadiusTopStart="24dp"
-            app:boxStrokeColor="?attr/colorPrimary"
             app:hintEnabled="false"
             app:startIconDrawable="@drawable/ic_search">
 
@@ -47,23 +57,34 @@
                 android:id="@+id/url_bar"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:hint="Search or type URL"
                 android:inputType="textUri"
                 android:imeOptions="actionGo"
                 android:maxLines="1"
                 android:paddingVertical="12dp"
-                android:textColor="?attr/colorOnSurface"
                 android:textSize="14sp" />
         </com.google.android.material.textfield.TextInputLayout>
 
-        <!-- A stylish, colored button for GO -->
+        <!-- NEW: Tab Count Button (Square Box) -->
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/btn_go"
-            style="@style/Widget.Material3.Button.TonalButton"
+            android:id="@+id/btn_tabs"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:insetBottom="0dp"
+            android:insetTop="0dp"
+            android:padding="0dp"
+            app:cornerRadius="8dp"
+            android:text="1"
+            android:textColor="?attr/colorOnSurface" />
+
+        <!-- Menu Button -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_menu"
+            style="@style/Widget.Material3.Button.IconButton"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            app:icon="@drawable/ic_box"
-            app:iconTint="?attr/colorOnSurface"  />
+            app:icon="@drawable/ic_menu"
+            app:iconTint="?attr/colorOnSurface" />
 
     </LinearLayout>
 

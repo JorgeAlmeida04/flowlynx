@@ -17,7 +17,8 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         super.onViewCreated(view, savedInstanceState)
 
         urlBar = view.findViewById(R.id.url_bar)
-        val btnGo = view.findViewById<Button>(R.id.btn_go)
+        val btnTabs = view.findViewById<Button>(R.id.btn_tabs)
+        val btnWorkspaces = view.findViewById<Button>(R.id.btn_workspace)
         val btnBack = view.findViewById<Button>(R.id.btn_back)
 
         urlBar.setOnEditorActionListener { _, actionId, _ ->
@@ -30,8 +31,12 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
             }
         }
 
-        btnGo.setOnClickListener {
-            listener?.onMenuClick()
+        btnTabs.setOnClickListener {
+            listener?.onTabsClick()
+        }
+
+        btnWorkspaces.setOnClickListener {
+            listener?.onWorkspaceClick()
         }
 
         btnBack.setOnClickListener {
