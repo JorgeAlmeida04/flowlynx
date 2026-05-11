@@ -117,7 +117,7 @@ class FlowlynxApp(private val activity: AppCompatActivity) : ToolbarListener {
                 onTabsCreation()
             }
         )
-        sheet.show(activity.supportFragmentManager, "WorkspaceSheet")
+        sheet.show(activity.supportFragmentManager, "TabsSheet")
     }
 
     override fun onMenuClick() {
