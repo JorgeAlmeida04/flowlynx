@@ -5,4 +5,5 @@ interface ToolbarListener {
     fun onBackClicked()
     fun onWorkspaceSwitch()
     fun onMenuClick()
+    fun onWorkspaceCreation()
 }

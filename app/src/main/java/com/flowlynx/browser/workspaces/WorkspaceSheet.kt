@@ -6,9 +6,7 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
 import android.widget.LinearLayout
-import androidx.core.content.ContextCompat
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.shape.CornerFamily
@@ -16,7 +14,7 @@ import com.google.android.material.shape.ShapeAppearanceModel
 
 // Notice we use BottomSheetDialogFragment here!
 class WorkspaceSheet(
-    private val workspaces: List<Workspace>, // We pass the list of tabs in!
+    private val tabs: List<Tab>, // We pass the list of tabs in!
     private val onWorkspaceSelected: (Int) -> Unit, // A callback for when a tab is clicked
     private val onNewWorkspaceClicked: () -> Unit // A callback for the "New Tab" button
 ) : BottomSheetDialogFragment() {
@@ -30,7 +28,7 @@ class WorkspaceSheet(
         }
 
         // We use .withIndex() so we know BOTH the tab data AND its position (0, 1, 2...)
-        for ((index, workspace) in workspaces.withIndex()) {
+        for ((index, workspace) in tabs.withIndex()) {
 
             // 1. Create the button
             val tabButton = MaterialButton(requireContext())
