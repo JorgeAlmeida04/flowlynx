@@ -88,30 +88,37 @@ class FlowlynxApp(private val activity: AppCompatActivity) : ToolbarListener {
         session[index].tabs[tabsIndex].session.goBack()
     }
 
-    fun onTabsSwitch() {
-        var oldIndex = 0
-        if (tabsIndex == session[index].tabs.size - 1 || tabsIndex < 0){
-            tabsIndex = 0
-        } else if(tabsIndex >= 0 && tabsIndex < session[index].tabs.size - 1){
-            oldIndex = tabsIndex
-            tabsIndex ++
-        }
-
-        session[index].tabs[oldIndex].session.setActive(false)
-        session[index].tabs[tabsIndex].session.setActive(true)
+    fun onTabsSwitch(newTab: Int) {
+        session[index].tabs[tabsIndex].session.setActive(false)
+        session[index].tabs[newTab].session.setActive(true)
 
         val geckoView = activity.findViewById<GeckoView>(R.id.my_geckoview)
-        geckoView.setSession(session[index].tabs[tabsIndex].session)
+        geckoView.setSession(session[index].tabs[newTab].session)
 
-        toolbarFragment.updateUrlText(session[index].tabs[tabsIndex].currentUrl)
-        session[index].activeTabIndex = tabsIndex
+        toolbarFragment.updateUrlText(session[index].tabs[newTab].currentUrl)
+        toolbarFragment.updateToolbarButtons(session[index].emoji, session[index].tabs.size)
+        session[index].activeTabIndex = newTab
+        tabsIndex = newTab
+    }
+
+    fun onWorkspaceSwitch(newIndex: Int) {
+        session[index].tabs[tabsIndex].session.setActive(false)
+        session[newIndex].tabs[session[newIndex].activeTabIndex].session.setActive(true)
+
+        val geckoView = activity.findViewById<GeckoView>(R.id.my_geckoview)
+        geckoView.setSession(session[newIndex].tabs[session[newIndex].activeTabIndex].session)
+
+        toolbarFragment.updateUrlText(session[newIndex].tabs[session[newIndex].activeTabIndex].currentUrl)
+        toolbarFragment.updateToolbarButtons(session[newIndex].emoji, session[newIndex].tabs.size)
+        tabsIndex = session[newIndex].activeTabIndex
+        index = newIndex
     }
 
     override fun onTabsClick() {
         val sheet = TabsSheet(
             tabs = session[index].tabs,
             onTabSelected = { index ->
-                onTabsSwitch()
+                onTabsSwitch(index)
             },
             onNewTabClicked = {
                 onTabsCreation()
@@ -125,7 +132,14 @@ class FlowlynxApp(private val activity: AppCompatActivity) : ToolbarListener {
     }
 
     override fun onWorkspaceClick() {
-
+        val sheet = WorkspaceSheet(
+            workspaces = session,
+            activeWorkspaceIndex = index,
+            onWorkspaceSwitched = { index ->
+                onWorkspaceSwitch(index)
+            }
+        )
+        sheet.show(activity.supportFragmentManager, "WorkspacesSheet")
     }
 
     fun onTabsCreation() {
@@ -143,6 +157,7 @@ class FlowlynxApp(private val activity: AppCompatActivity) : ToolbarListener {
         geckoView.setSession(session[index].tabs[tabsIndex].session)
 
         toolbarFragment.updateUrlText(session[index].tabs[tabsIndex].currentUrl)
+        toolbarFragment.updateToolbarButtons(session[index].emoji, session[index].tabs.size)
         session[index].activeTabIndex = tabsIndex
     }
 

@@ -47,4 +47,9 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
     fun updateUrlText(url: String?) {
         urlBar.setText(url)
     }
+
+    fun updateToolbarButtons(emoji: String, tabCount: Int) {
+        view?.findViewById<Button>(R.id.btn_workspace)?.text = emoji
+        view?.findViewById<Button>(R.id.btn_tabs)?.text = tabCount.toString()
+    }
 }
