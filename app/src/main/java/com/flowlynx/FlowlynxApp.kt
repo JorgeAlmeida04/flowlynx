@@ -37,6 +37,7 @@ class FlowlynxApp(private val activity: AppCompatActivity) : ToolbarListener {
         toolbarFragment.listener = this
 
         // Start the app
+        toolbarFragment.updateToolbarButtons(session[index].emoji, session[index].tabs.size)
         session[index].tabs[tabsIndex].session.loadUri("https://duckduckgo.com")
         session[index].tabs[tabsIndex].currentUrl = "https://duckduckgo.com"
         session[index].activeTabIndex = tabsIndex
@@ -67,6 +68,18 @@ class FlowlynxApp(private val activity: AppCompatActivity) : ToolbarListener {
                 // B. ONLY update the screen's text box if this session is the active one!
                 if (sess == session[index].tabs[tabsIndex].session) {
                     toolbarFragment.updateUrlText(url)
+                }
+            }
+        }
+
+        newSession.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(sess: GeckoSession, title: String?) {
+                for (workspace in session) {
+                    val index = workspace.tabs.indexOfFirst { it.session == sess }
+                    if (index != -1) {
+                        workspace.tabs[index].title = title ?: ""
+                        break
+                    }
                 }
             }
         }
@@ -122,6 +135,9 @@ class FlowlynxApp(private val activity: AppCompatActivity) : ToolbarListener {
             },
             onNewTabClicked = {
                 onTabsCreation()
+            },
+            onTabClosed = { index ->
+                onTabClose(index)
             }
         )
         sheet.show(activity.supportFragmentManager, "TabsSheet")
@@ -145,7 +161,36 @@ class FlowlynxApp(private val activity: AppCompatActivity) : ToolbarListener {
         sheet.show(activity.supportFragmentManager, "WorkspacesSheet")
     }
 
-    fun onTabsCreation() {
+    private fun onTabClose(tabInd: Int) {
+        val activeWorkspace = session[index]
+        val tabToClose = activeWorkspace.tabs[tabInd]
+        val geckoView = activity.findViewById<GeckoView>(R.id.my_geckoview)
+
+        tabToClose.session.close()
+
+        activeWorkspace.tabs.removeAt(tabInd)
+
+        if(activeWorkspace.tabs.isEmpty()){
+            onTabsCreation()
+        } else {
+            // If they closed the tab they were actively looking at...
+            if (tabInd == activeWorkspace.activeTabIndex) {
+                // Fall back to the previous tab (or tab 0)
+                activeWorkspace.activeTabIndex = maxOf(0, tabInd - 1)
+                val newActiveTab = activeWorkspace.tabs[activeWorkspace.activeTabIndex]
+                geckoView.setSession(newActiveTab.session)
+                toolbarFragment.updateUrlText(newActiveTab.currentUrl)
+            }
+            // If they closed a tab to the left of the active one, shift the tracker down 1
+            else if (tabInd < activeWorkspace.activeTabIndex) {
+                activeWorkspace.activeTabIndex -= 1
+            }
+        }
+
+        toolbarFragment.updateToolbarButtons(activeWorkspace.emoji, activeWorkspace.tabs.size)
+    }
+
+    private fun onTabsCreation() {
         val oldIndex = tabsIndex
         tabsIndex = session[index].tabs.size
 
@@ -159,7 +204,7 @@ class FlowlynxApp(private val activity: AppCompatActivity) : ToolbarListener {
         setUpNewTab()
     }
 
-    fun onWorkspaceCreation(){
+    private fun onWorkspaceCreation(){
         val oldIndex = index
         index = session.size
 
