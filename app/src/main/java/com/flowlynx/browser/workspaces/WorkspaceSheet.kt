@@ -1,5 +1,6 @@
 package com.flowlynx.browser.workspaces
 
+import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -10,11 +11,15 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.shape.CornerFamily
+import com.google.android.material.shape.ShapeAppearanceModel
 
 class WorkspaceSheet(
     private val workspaces: List<Workspace>,
     private val activeWorkspaceIndex: Int, // We need to know which folder we are currently looking at!
     private val onWorkspaceSwitched: (Int) -> Unit,
+    private val onNewWorkspaceClicked: () -> Unit
 ) : BottomSheetDialogFragment() {
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
@@ -23,7 +28,6 @@ class WorkspaceSheet(
             setPadding(32, 32, 32, 32)
         }
 
-        // --- SECTION 1: WORKSPACES (The Top Floor) ---
         val workspaceTitle = TextView(requireContext()).apply {
             text = "Workspaces"
             textSize = 16f
@@ -48,6 +52,34 @@ class WorkspaceSheet(
             }
             workspaceRow.addView(wsButton)
         }
+
+        val newWorkspaceBtn = MaterialButton(requireContext())
+
+        newWorkspaceBtn.apply{
+            text = "+ New Workspace"
+            shapeAppearanceModel = ShapeAppearanceModel.builder()
+                .setAllCorners(CornerFamily.ROUNDED, 48f)
+                .build()
+
+            // Different Material You tone
+            val ta = requireContext().obtainStyledAttributes(
+                intArrayOf(
+                    com.google.android.material.R.attr.colorTertiaryContainer,
+                    com.google.android.material.R.attr.colorOnTertiaryContainer
+                )
+            )
+            backgroundTintList = ColorStateList.valueOf(ta.getColor(0, 0))
+            setTextColor(ta.getColor(1, 0))
+            ta.recycle()
+        }
+
+        newWorkspaceBtn.setOnClickListener {
+            onNewWorkspaceClicked()
+            dismiss()
+        }
+
+
+        workspaceRow.addView(newWorkspaceBtn)
         horizontalScroll.addView(workspaceRow)
         rootLayout.addView(horizontalScroll)
 

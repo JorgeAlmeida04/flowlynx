@@ -137,6 +137,9 @@ class FlowlynxApp(private val activity: AppCompatActivity) : ToolbarListener {
             activeWorkspaceIndex = index,
             onWorkspaceSwitched = { index ->
                 onWorkspaceSwitch(index)
+            },
+            onNewWorkspaceClicked = {
+                onWorkspaceCreation()
             }
         )
         sheet.show(activity.supportFragmentManager, "WorkspacesSheet")
@@ -153,15 +156,33 @@ class FlowlynxApp(private val activity: AppCompatActivity) : ToolbarListener {
         session[index].tabs[oldIndex].session.setActive(false)
         session[index].tabs[tabsIndex].session.setActive(true)
 
+        setUpNewTab()
+    }
+
+    fun onWorkspaceCreation(){
+        val oldIndex = index
+        index = session.size
+
+        val newWorkspace = Workspace("New Workspace", "☠️", mutableListOf(), 0)
+        session.add(index, newWorkspace)
+
+        val brandNewSession = createNewSession()
+        newWorkspace.tabs.add(newWorkspace.activeTabIndex, Tab(brandNewSession, ""))
+
+        session[oldIndex].tabs[tabsIndex].session.setActive(false)
+        session[index].tabs[newWorkspace.activeTabIndex].session.setActive(true)
+
+        tabsIndex = newWorkspace.activeTabIndex
+
+        setUpNewTab()
+    }
+
+    private fun setUpNewTab() {
         val geckoView = activity.findViewById<GeckoView>(R.id.my_geckoview)
         geckoView.setSession(session[index].tabs[tabsIndex].session)
 
         toolbarFragment.updateUrlText(session[index].tabs[tabsIndex].currentUrl)
         toolbarFragment.updateToolbarButtons(session[index].emoji, session[index].tabs.size)
         session[index].activeTabIndex = tabsIndex
-    }
-
-    fun onWorkspaceCreation(){
-
     }
 }

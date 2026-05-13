@@ -61,7 +61,7 @@ class TabsSheet(
 
         // 2. Style it — different tone from the others
         newTabButton.apply {
-            text = "+ New Workspace"
+            text = "+ New Tab"
             shapeAppearanceModel = ShapeAppearanceModel.builder()
                 .setAllCorners(CornerFamily.ROUNDED, 48f)
                 .build()
