@@ -31,11 +31,46 @@ class TabSessionCoordinator(
 
     suspend fun <T> serialized(block: suspend () -> T): T = gate.withLock { block() }
 
-    /** Pool override (0 = none) may only lower the bound below 3, never raise. */
-    fun effectiveBound(poolOverride: Int?): Int {
-        if (poolOverride == null || poolOverride <= 0) return MAX_RESIDENT_SESSIONS
-        return minOf(poolOverride, MAX_RESIDENT_SESSIONS).coerceAtLeast(1)
+    private var suspendEpoch: Long = 0L
+
+    /** Start an eviction generation; late commits with an older epoch are stale. */
+    fun beginEviction(): Long {
+        suspendEpoch += 1
+        return suspendEpoch
     }
+
+    /** Invalidate in-flight evictions (timeout/failure/generation drift). */
+    fun invalidateEvictions(): Long {
+        suspendEpoch += 1
+        return suspendEpoch
+    }
+
+    fun currentEvictionEpoch(): Long = suspendEpoch
+
+    /** Late eviction work whose epoch drifted is rejected. */
+    fun isEvictionStale(opEpoch: Long): Boolean =
+        ResidentPoolPolicy.isEpochStale(suspendEpoch, opEpoch)
+
+    /**
+     * Pool override (0 = Automatic) may only lower the bound, never raise it.
+     * No-tier overload preserves the conservative floor (3) for legacy callers.
+     */
+    fun effectiveBound(poolOverride: Int?): Int =
+        effectiveBound(poolOverride, MAX_RESIDENT_SESSIONS, false)
+
+    /**
+     * Tiered bound: Automatic uses deviceTier, manual clamps downward to it,
+     * pressure latches toward 3. Delegates to ResidentPoolPolicy.
+     */
+    fun effectiveBound(
+        poolOverride: Int?,
+        deviceTier: Int,
+        pressureLatched: Boolean,
+    ): Int = ResidentPoolPolicy.effectiveLimit(
+        poolOverride = poolOverride ?: 0,
+        deviceTier = deviceTier,
+        pressureLatched = pressureLatched,
+    )
 
     data class ManagedTab(
         val id: UUID = UUID.randomUUID(),
@@ -107,17 +142,45 @@ class TabSessionCoordinator(
 
     /**
      * Oldest eligible inactive session to evict at the bound: resident,
-     * not pending-delete, not the active tab; oldest by [lastActiveSeq].
+     * not pending-delete, not the active tab and not in [protectedIds]
+     * (visible + future single audio-pin ID); oldest by [lastActiveSeq].
+     * Null means queue admission (only visible/pinned remain).
      */
     fun selectEvictionCandidate(
         tabs: List<ManagedTab>,
         activeId: UUID?,
-    ): ManagedTab? = tabs
-        .filter { it.hasSession && !it.pendingDelete && it.id != activeId }
-        .minByOrNull { it.lastActiveSeq }
+        protectedIds: Set<UUID> = emptySet(),
+    ): ManagedTab? {
+        val entries = tabs.map {
+            ResidentPoolPolicy.PoolEntry(
+                id = it.id,
+                lastActiveSeq = it.lastActiveSeq,
+                hasSession = it.hasSession,
+                pendingDelete = it.pendingDelete,
+            )
+        }
+        val victim = ResidentPoolPolicy.selectVictim(entries, activeId, protectedIds)
+            ?: return null
+        return tabs.firstOrNull { it.id == victim.id }
+    }
 
     fun needsEviction(residentCount: Int, bound: Int, targetHasSession: Boolean): Boolean =
-        !targetHasSession && residentCount >= bound
+        ResidentPoolPolicy.needsEviction(residentCount, bound, targetHasSession)
+
+    /** Trim/memory signal latches when more than 3 sessions are resident. */
+    fun shouldLatchPressure(residentCount: Int): Boolean =
+        ResidentPoolPolicy.shouldLatchOnPressure(residentCount)
+
+    /**
+     * Suspend bookkeeping: mark nonresident without bumping the tab
+     * generation (unlike permanent close). The tab keeps its stable UUID and
+     * generation so a later checkpoint restore lands in the original owner;
+     * in-flight eviction work is fenced by the separate suspend epoch
+     * ([beginEviction]/[isEvictionStale]), not by generation drift.
+     */
+    fun suspendManagedTab(tab: ManagedTab) {
+        tab.hasSession = false
+    }
 
     /** Stale location/title callbacks (old generation) are rejected. */
     fun isStaleCallback(tabGeneration: Long, callbackGeneration: Long): Boolean =

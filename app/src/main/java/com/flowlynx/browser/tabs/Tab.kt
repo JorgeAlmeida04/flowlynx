@@ -39,4 +39,11 @@ data class Tab(
     @Transient var latestStateCopy: String? = null,
 ) {
     val hasSession: Boolean get() = session != null
+
+    /**
+     * Residency signal, separate from [recoveryQuality]: a tab with no live
+     * session is SUSPENDED regardless of whether a CHECKPOINT file, a safe
+     * reload URL, or nothing backs its recovery.
+     */
+    val isSuspended: Boolean get() = session == null
 }

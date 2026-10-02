@@ -57,11 +57,22 @@ class TabsSheet(
             } else {
                 tab.title
             }
-            // Recovery quality is independent of residency; surface it honestly.
-            val qualitySuffix = when (tab.recoveryQuality) {
-                com.flowlynx.browser.recovery.RecoveryQuality.CHECKPOINT -> " • Restoring"
-                com.flowlynx.browser.recovery.RecoveryQuality.RELOAD_ONLY -> " • Reloading"
-                else -> ""
+            // Residency is separate from recovery quality: suspended tabs name
+            // what will happen (restore vs reload); fresh tabs with no
+            // recovery info get no suffix. TalkBack mirrors the visible label.
+            val qualitySuffix = ResidentPoolPolicy.suspendLabelSuffix(
+                tab.session != null,
+                tab.recoveryQuality,
+            ).ifEmpty {
+                if (tab.session != null) {
+                    when (tab.recoveryQuality) {
+                        com.flowlynx.browser.recovery.RecoveryQuality.CHECKPOINT -> " \u2022 Restoring"
+                        com.flowlynx.browser.recovery.RecoveryQuality.RELOAD_ONLY -> " \u2022 Reloading"
+                        else -> ""
+                    }
+                } else {
+                    ""
+                }
             }
             val label = baseLabel + qualitySuffix
 

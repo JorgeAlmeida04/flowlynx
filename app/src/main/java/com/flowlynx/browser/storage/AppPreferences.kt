@@ -42,8 +42,24 @@ class AppPreferences(private val context: Context) {
         const val DEFAULT_SEARCH_ENGINE_URL_VALUE = "https://duckduckgo.com/?q={searchTerms}"
         const val DEFAULT_DESKTOP_SITE = false
 
-        /** 0 means no pool override. */
+        /** 0 means no pool override (Automatic). */
         const val DEFAULT_MAX_ACTIVE_SESSIONS = 0
+
+        /** Stored pool override range: 0 = Automatic, else 3..10 requested. */
+        const val MAX_POOL_OVERRIDE = 10
+
+        /** Input clamp 0..10; tier clamp happens at resolve time via policy. */
+        fun clampPoolOverride(value: Int): Int = value.coerceIn(0, MAX_POOL_OVERRIDE)
+
+        /**
+         * Resolve the stored override against the device tier: Automatic (0)
+         * stays 0; manual values above the tier clamp downward, never raise.
+         */
+        fun resolvePoolOverrideForTier(stored: Int, deviceTier: Int): Int {
+            if (stored <= 0) return 0
+            val tier = deviceTier.coerceIn(3, MAX_POOL_OVERRIDE)
+            return minOf(clampPoolOverride(stored), tier)
+        }
 
         /**
          * Invalid pointers fall back to first-by-order; empty input yields
@@ -100,7 +116,9 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setDesktopSiteDefault(enabled: Boolean) = editPreferences { it[DESKTOP_SITE_DEFAULT] = enabled }
 
-    suspend fun setMaxActiveSessions(max: Int) = editPreferences { it[MAX_ACTIVE_SESSIONS] = max }
+    suspend fun setMaxActiveSessions(max: Int) = editPreferences {
+        it[MAX_ACTIVE_SESSIONS] = clampPoolOverride(max)
+    }
 
     suspend fun resolvedActiveWorkspaceId(orderedIds: List<String>): String? =
         resolvePointer(orderedIds, activeWorkspaceId.first())

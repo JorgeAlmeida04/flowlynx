@@ -1,7 +1,11 @@
 package com.flowlynx
 
+import android.app.ActivityManager
 import android.app.Application
+import android.content.ComponentCallbacks2
+import android.content.Context
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.flowlynx.browser.NavigationRouter
 import com.flowlynx.browser.recovery.AndroidKeystoreCrypto
@@ -17,14 +21,17 @@ import com.flowlynx.browser.storage.WorkspaceEntity
 import com.flowlynx.browser.tabs.Tab
 import com.flowlynx.browser.tabs.TabSessionCoordinator
 import com.flowlynx.browser.workspaces.Workspace
+import com.flowlynx.browser.tabs.ResidentPoolPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
@@ -62,6 +69,12 @@ class FlowlynxApp : Application() {
     val tabCoordinator = TabSessionCoordinator()
     private var poolOverride: Int = 0
     private var activeSeq: Long = 0L
+    @Volatile var deviceTier: Int = ResidentPoolPolicy.TIER_SMALL
+        private set
+    @Volatile var pressureLatched: Boolean = false
+        private set
+    /** Future single audio-pin ID protected from eviction (story 1.6 owns media). */
+    @Volatile var audioPinTabId: UUID? = null
 
     /** Exact pinned engine build checkpoint support is enabled for. */
     val engineBuild: String = SessionCheckpointSanitizer.SUPPORTED_ENGINE_BUILD
@@ -80,16 +93,53 @@ class FlowlynxApp : Application() {
         val currentUrl: String,
         val isPrivate: Boolean,
         val pendingDelete: Boolean,
+        val evictionEpoch: Long = -1L,
     )
 
     fun sessionsDir(): File = File(noBackupFilesDir, "sessions")
 
     fun checkpointFile(tabId: UUID): File = File(sessionsDir(), "${tabId}.state")
 
-    fun effectiveSessionBound(): Int = tabCoordinator.effectiveBound(poolOverride)
+    fun effectiveSessionBound(): Int =
+        tabCoordinator.effectiveBound(
+            AppPreferences.resolvePoolOverrideForTier(poolOverride, deviceTier),
+            deviceTier,
+            pressureLatched,
+        )
+
+    fun effectiveSessionBoundForTest(override: Int, tier: Int, latched: Boolean): Int =
+        tabCoordinator.effectiveBound(override, tier, latched)
+
+    /** RAM-tiered resident limit (3/5/10); unknown/low-RAM clamps to 3. */
+    fun queryDeviceTier() {
+        deviceTier = try {
+            val manager = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            if (manager == null) {
+                ResidentPoolPolicy.TIER_SMALL
+            } else {
+                val info = ActivityManager.MemoryInfo()
+                try {
+                    manager.getMemoryInfo(info)
+                } catch (_: Exception) {
+                }
+                ResidentPoolPolicy.tierFor(
+                    totalMemBytes = info.totalMem.takeIf { it > 0L },
+                    isLowRam = runCatching { manager.isLowRamDevice }.getOrDefault(false),
+                )
+            }
+        } catch (_: Exception) {
+            ResidentPoolPolicy.TIER_SMALL
+        }
+    }
+
+    fun protectedEvictionIds(activeId: UUID?): Set<UUID> {
+        val pinned = audioPinTabId
+        return if (pinned != null && pinned != activeId) setOf(pinned) else emptySet()
+    }
 
     override fun onCreate() {
         super.onCreate()
+        queryDeviceTier()
         ensureDefaultWorkspace()
         initRecoveryStorage()
         initMetadataStore()
@@ -105,8 +155,110 @@ class FlowlynxApp : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        // Memory-pressure latch: target stays 3 for the process without
+        // rewriting prefs; admission blocks until eligible sessions drain.
+        // Next process recomputes the tier fresh.
+        // NOTE: TRIM_MEMORY_RUNNING_LOW (10) is referenced by value: the
+        // framework constant is deprecated in the compiled SDK but the trim
+        // level itself is still delivered.
+        if (level >= 10 /* TRIM_MEMORY_RUNNING_LOW */ ||
+            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ) {
+            try {
+                if (tabCoordinator.shouldLatchPressure(residentSessionCount())) {
+                    pressureLatched = true
+                }
+            } catch (_: Exception) {
+            }
+            if (pressureLatched) {
+                try {
+                    drainToPressureTarget()
+                } catch (_: Exception) {
+                }
+            }
+        }
         checkpointAllResident()
         persistMetadataSnapshot()
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        try {
+            if (tabCoordinator.shouldLatchPressure(residentSessionCount())) {
+                pressureLatched = true
+            }
+        } catch (_: Exception) {
+        }
+        if (pressureLatched) {
+            try {
+                drainToPressureTarget()
+            } catch (_: Exception) {
+            }
+        }
+        checkpointAllResident()
+        persistMetadataSnapshot()
+    }
+
+    /**
+     * Drain eligible LRU sessions until resident count reaches the latched
+     * pressure target (3). Must run on Main: session deactivate/close are
+     * Main-confined. Visible tab + audio-pin ID are never victims.
+     */
+    fun drainToPressureTarget() {
+        requireMainThread()
+        while (residentSessionCount() > ResidentPoolPolicy.PRESSURE_TARGET) {
+            val victim = selectDrainVictim() ?: break
+            evictVictimForPressure(victim)
+        }
+    }
+
+    /**
+     * LRU drain victim via [ResidentPoolPolicy]: resident, not
+     * pending-delete, neither the visible tab nor the audio-pin ID.
+     * Null means nothing eligible remains (queue/done).
+     */
+    private fun selectDrainVictim(): Tab? {
+        val activeId = runCatching { activeTabOrNull()?.id }.getOrNull()
+        val pinned = audioPinTabId
+        val all = workspaces.flatMap { it.tabs }
+        val entries = all.map {
+            ResidentPoolPolicy.PoolEntry(
+                id = it.id,
+                lastActiveSeq = it.lastActiveSeq,
+                hasSession = it.session != null,
+                pendingDelete = it.pendingDelete,
+            )
+        }
+        val protected = buildSet {
+            if (activeId != null) add(activeId)
+            if (pinned != null) add(pinned)
+        }
+        val pick = ResidentPoolPolicy.selectVictim(entries, activeId, protected)
+            ?: return null
+        return all.firstOrNull { it.id == pick.id }
+    }
+
+    private fun evictVictimForPressure(victim: Tab) {
+        if (victim.session == null || victim.pendingDelete) return
+        try {
+            requestCheckpoint(victim)
+        } catch (_: Exception) {
+        }
+        try {
+            victim.session?.setActive(false)
+        } catch (_: Exception) {
+        }
+        try {
+            victim.session?.close()
+        } catch (_: Exception) {
+        }
+        victim.session = null
+        victim.latestStateCopy = null
+        if (victim.recoveryQuality == RecoveryQuality.NONE) {
+            victim.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+            victim.recoveryFallbackUrl =
+                SafeNavigationUrl.produce(victim.currentUrl) ?: victim.recoveryFallbackUrl
+        }
     }
 
     /** Coalesced commit for every resident tab with a snapshot copy. */
@@ -150,7 +302,7 @@ class FlowlynxApp : Application() {
             runCatching { repository.seedDefaultWorkspace(seedId, seedName, seedEmoji) }
             runCatching { appPreferences?.ensureActiveWorkspacePointer(seedId) }
             runCatching { replayDeletionMarkersBeforeExpose() }
-            // Pool override may only lower the bound below 3, never raise it.
+            // Pool override (0 = Automatic) only lowers the tiered bound, never raises it.
             try {
                 appPreferences?.maxActiveSessions?.collect { poolOverride = it }
             } catch (_: Exception) {
@@ -430,8 +582,9 @@ class FlowlynxApp : Application() {
             }
             when (sanitized) {
                 is SessionCheckpointSanitizer.Result.ReloadOnly -> {
-                    // Downgrade must not leave a stale checkpoint behind.
-                    runCatching { storage.delete(work.tabId.toString()) }
+                    // Failure retains the prior commit; quality downgrades to
+                    // RELOAD_ONLY with a safe-URL fallback. Timeout is never
+                    // labeled success; late writes are fenced by generation.
                     markReloadOnly(work)
                 }
                 is SessionCheckpointSanitizer.Result.Allowed -> {
@@ -448,7 +601,8 @@ class FlowlynxApp : Application() {
                         )
                     }
                     if (!gateOk) {
-                        runCatching { storage.delete(work.tabId.toString()) }
+                        // Gate failure retains the prior file (not delete);
+                        // late work cannot replace checkpoints or mutate UI.
                         markReloadOnly(work)
                         continue
                     }
@@ -460,9 +614,13 @@ class FlowlynxApp : Application() {
                             isPrivate = false,
                             sanitizedState = checkpoint.sanitizedState,
                             isLive = {
-                                val cur = runCatching { findTabById(work.tabId)?.second }.getOrNull()
-                                cur != null && cur.generation == work.generation &&
-                                    !cur.pendingDelete && !cur.isPrivate
+                                if (work.evictionEpoch != -1L && tabCoordinator.isEvictionStale(work.evictionEpoch)) {
+                                    false
+                                } else {
+                                    val cur = runCatching { findTabById(work.tabId)?.second }.getOrNull()
+                                    cur != null && cur.generation == work.generation &&
+                                        !cur.pendingDelete && !cur.isPrivate
+                                }
                             },
                         )
                     } catch (_: Exception) {
@@ -637,34 +795,28 @@ class FlowlynxApp : Application() {
         return null
     }
 
-    /** Ensure [tab] has a live session, evicting the oldest inactive one at the bound. */
+    /**
+     * Ensure [tab] has a live session, evicting the oldest eligible LRU tab at
+     * the bound. One serialized admission gate owns select/evict ordering; the
+     * visible tab plus the future single audio-pin ID are protected. Eviction
+     * uses the latest copied `onSessionStateChange` snapshot with no
+     * new-callback wait; a 1500 ms monotonic budget covers
+     * sanitize+encrypt+guarded commit. Timeout/failure still closes the
+     * victim, retains the prior checkpoint, and marks RELOAD_ONLY; the
+     * replacement opens only after the victim close completes.
+     */
     private fun ensureSessionForTab(workspace: Workspace, tab: Tab): GeckoSession? {
         if (tab.session != null || tab.pendingDelete) return tab.session
         val bound = effectiveSessionBound()
         if (residentSessionCount() >= bound) {
             val activeId = activeTabOrNull()?.id
+            val protected = protectedEvictionIds(activeId) + setOfNotNull(tab.id, activeId)
             val victim = workspaces
                 .flatMap { it.tabs }
-                .filter { it.session != null && !it.pendingDelete && it.id != tab.id && it.id != activeId }
+                .filter { it.session != null && !it.pendingDelete && it.id !in protected }
                 .minByOrNull { it.lastActiveSeq }
-                ?: workspaces.flatMap { it.tabs }
-                    .firstOrNull { it.session != null && !it.pendingDelete && it.id != tab.id && it.id != activeId }
                 ?: return null
-            // Checkpoint the victim before eviction when a snapshot exists.
-            try {
-                requestCheckpoint(victim)
-            } catch (_: Exception) {
-            }
-            // Victim close completes before the replacement opens.
-            try {
-                victim.session?.setActive(false)
-            } catch (_: Exception) {
-            }
-            try {
-                victim.session?.close()
-            } catch (_: Exception) {
-            }
-            victim.session = null
+            evictVictimBounded(victim)
         }
         val session = try {
             createNewSession(workspace.id, tab)
@@ -681,6 +833,193 @@ class FlowlynxApp : Application() {
             }
         }
         return session
+    }
+
+    /**
+     * Bounded LRU eviction: snapshot-on-Main, generation-gated 1500 ms commit
+     * off Main, then deactivate+detach+close on Main. Replacement opens only
+     * after this victim close completes (caller opens after return).
+     */
+    private fun evictVictimBounded(victim: Tab) {
+        if (victim.session == null || victim.pendingDelete) return
+        // Snapshot Main-confined fields before any off-Main IO; no new-callback wait.
+        val epoch = tabCoordinator.beginEviction()
+        val rawCopy = victim.latestStateCopy
+        val snapshot = CheckpointWork(
+            tabId = victim.id,
+            workspaceId = findTabById(victim.id)?.first?.id ?: activeWorkspace().id,
+            generation = victim.generation,
+            rawCopy = rawCopy ?: "",
+            currentUrl = victim.currentUrl,
+            isPrivate = victim.isPrivate,
+            pendingDelete = victim.pendingDelete,
+            evictionEpoch = epoch,
+        )
+        val hasSnapshot = !snapshot.rawCopy.isNullOrEmpty() && !snapshot.isPrivate && !snapshot.pendingDelete
+        if (hasSnapshot) {
+            // Bounded async commit: timeout is never success; late writes are
+            // invalidated by epoch+generation fencing; prior file retained.
+            metadataScope.launch {
+                runCatching {
+                    tabCoordinator.serialized {
+                        commitEvictionCheckpoint(snapshot)
+                    }
+                }
+            }
+        } else {
+            // Missing/unsafe snapshot: no opaque write and no epoch
+            // invalidation (a concurrent valid commit owns its own epoch).
+            // A prior checkpoint file stays authoritative; otherwise fall
+            // back to a safe-URL reload.
+            if (runCatching { checkpointFile(victim.id).isFile }.getOrDefault(false)) {
+                victim.recoveryQuality = RecoveryQuality.CHECKPOINT
+                if (victim.recoveryFallbackUrl.isEmpty()) {
+                    victim.recoveryFallbackUrl =
+                        SafeNavigationUrl.produce(victim.currentUrl) ?: ""
+                }
+            } else {
+                val safe = SafeNavigationUrl.produce(victim.currentUrl)
+                victim.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+                victim.recoveryFallbackUrl = safe ?: victim.recoveryFallbackUrl
+            }
+        }
+        // Victim close completes on Main before the replacement opens.
+        // Deactivate-before-activate ordering is preserved by callers.
+        try {
+            victim.session?.setActive(false)
+        } catch (_: Exception) {
+        }
+        try {
+            victim.session?.close()
+        } catch (_: Exception) {
+        }
+        victim.session = null
+        victim.latestStateCopy = null
+    }
+
+    /**
+     * Single bounded eviction commit off Main (sanitize+encrypt+guarded commit
+     * within 1500 ms monotonic). Called under the serialized gate. On
+     * timeout/failure the victim is already closed; the prior checkpoint file
+     * is retained and quality becomes RELOAD_ONLY with a safe fallback.
+     */
+    private suspend fun commitEvictionCheckpoint(work: CheckpointWork) {
+        val storage = recoveryStorage ?: run {
+            markReloadOnly(work)
+            return
+        }
+        if (work.isPrivate || work.pendingDelete || work.rawCopy.isBlank()) {
+            if (work.isPrivate) runCatching { storage.delete(work.tabId.toString()) }
+            markReloadOnly(work)
+            return
+        }
+        val start = SystemClock.elapsedRealtime()
+        try {
+            withTimeout(ResidentPoolPolicy.EVICTION_BUDGET_MILLIS) {
+                val sanitized = try {
+                    withContext(Dispatchers.Default) {
+                        SessionCheckpointSanitizer.sanitize(
+                            rawState = work.rawCopy,
+                            tabId = work.tabId.toString(),
+                            workspaceId = work.workspaceId.toString(),
+                            generation = work.generation,
+                            engineBuild = engineBuild,
+                            isPrivate = false,
+                        )
+                    }
+                } catch (_: Exception) {
+                    SessionCheckpointSanitizer.Result.ReloadOnly("sanitizer-threw")
+                }
+                when (sanitized) {
+                    is SessionCheckpointSanitizer.Result.ReloadOnly -> {
+                        markReloadOnly(work)
+                        tabCoordinator.invalidateEvictions()
+                        return@withTimeout
+                    }
+                    is SessionCheckpointSanitizer.Result.Allowed -> {
+                        val checkpoint = sanitized.checkpoint
+                        val gateOk = withContext(Dispatchers.Main) {
+                            if (tabCoordinator.isEvictionStale(work.evictionEpoch)) {
+                                false
+                            } else {
+                                val cur = findTabById(work.tabId)?.second
+                                cur != null && tabCoordinator.shouldCommitCheckpoint(
+                                    hasSanitizedState = true,
+                                    isPrivate = cur.isPrivate,
+                                    tabGeneration = cur.generation,
+                                    writeGeneration = work.generation,
+                                    pendingDelete = cur.pendingDelete,
+                                )
+                            }
+                        }
+                        if (!gateOk) {
+                            markReloadOnly(work)
+                            return@withTimeout
+                        }
+                        val outcome = try {
+                            storage.commit(
+                                tabId = work.tabId.toString(),
+                                workspaceId = work.workspaceId.toString(),
+                                generation = work.generation,
+                                isPrivate = false,
+                                sanitizedState = checkpoint.sanitizedState,
+                                isLive = {
+                                    !tabCoordinator.isEvictionStale(work.evictionEpoch) &&
+                                        runCatching { findTabById(work.tabId)?.second }.getOrNull().let { cur ->
+                                            cur != null && cur.generation == work.generation &&
+                                                !cur.pendingDelete && !cur.isPrivate
+                                        }
+                                },
+                            )
+                        } catch (_: Exception) {
+                            RecoveryStorage.CommitResult.Failed("commit-threw")
+                        }
+                        // Late work cannot report success after the deadline/epoch
+                        // moved: mark RELOAD_ONLY with a safe fallback, matching
+                        // the timeout path. The prior file is retained.
+                        if (tabCoordinator.isEvictionStale(work.evictionEpoch)) {
+                            markReloadOnly(work)
+                            return@withTimeout
+                        }
+                        if (ResidentPoolPolicy.isDeadlineExceeded(
+                                start,
+                                SystemClock.elapsedRealtime(),
+                            )
+                        ) {
+                            markReloadOnly(work)
+                            return@withTimeout
+                        }
+                        withContext(Dispatchers.Main) {
+                            if (tabCoordinator.isEvictionStale(work.evictionEpoch)) return@withContext
+                            val cur = findTabById(work.tabId)?.second ?: return@withContext
+                            // Generation drift fencing: ignore late results.
+                            if (cur.generation != work.generation || cur.pendingDelete) return@withContext
+                            when (outcome) {
+                                is RecoveryStorage.CommitResult.Committed -> {
+                                    cur.recoveryQuality = RecoveryQuality.CHECKPOINT
+                                    cur.recoveryFallbackUrl = checkpoint.safeFallbackUrl
+                                }
+                                else -> {
+                                    if (cur.recoveryQuality != RecoveryQuality.CHECKPOINT) {
+                                        cur.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+                                        cur.recoveryFallbackUrl =
+                                            SafeNavigationUrl.produce(cur.currentUrl) ?: ""
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: TimeoutCancellationException) {
+            // Timeout is never success: invalidate generation, retain prior
+            // file, mark RELOAD_ONLY with a safe fallback.
+            tabCoordinator.invalidateEvictions()
+            markReloadOnly(work)
+        } catch (_: Exception) {
+            tabCoordinator.invalidateEvictions()
+            markReloadOnly(work)
+        }
     }
 
     fun navigate(input: String) {

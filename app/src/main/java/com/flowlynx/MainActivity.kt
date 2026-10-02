@@ -3,6 +3,17 @@ package com.flowlynx
 import android.os.Bundle
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.lifecycle.lifecycleScope
+import com.flowlynx.browser.settings.PoolSettingsRow
+import com.flowlynx.browser.storage.AppPreferences
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import com.flowlynx.browser.tabs.TabsSheet
 import com.flowlynx.browser.toolbar.ToolbarFragment
 import com.flowlynx.browser.toolbar.ToolbarListener
@@ -18,6 +29,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private lateinit var toolbarFragment: ToolbarFragment
     private var recoveryStatus: android.widget.TextView? = null
     private var emptyRecoveryCard: android.view.View? = null
+    private var poolDialogShown: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -154,7 +166,15 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private fun refreshRecoveryUi() {
         val tab = coordinator.activeTabOrNull()
         val quality = tab?.recoveryQuality
-        val text = quality?.let { coordinator.loadingTextFor(it) }
+        val hasSession = tab?.session != null
+        val text = if (tab != null && !hasSession &&
+            (quality == com.flowlynx.browser.recovery.RecoveryQuality.CHECKPOINT ||
+                quality == com.flowlynx.browser.recovery.RecoveryQuality.RELOAD_ONLY)
+        ) {
+            suspendedTextFor(hasSession, quality)
+        } else {
+            quality?.let { coordinator.loadingTextFor(it) }
+        }
         showRecoveryLoading(text)
         val showEmpty = tab != null && tab.session == null &&
             (quality == null || quality == com.flowlynx.browser.recovery.RecoveryQuality.NONE)
@@ -196,6 +216,72 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     override fun onMenuClick() {
+        showPoolSettings()
+    }
+
+    /** Overflow menu entry: downward-only resident-pool override (UX-DR25). */
+    private fun showPoolSettings() {
+        if (poolDialogShown) return
+        val app = coordinator
+        val prefs = app.appPreferences
+        if (prefs == null) {
+            Toast.makeText(this, "Settings unavailable right now.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        poolDialogShown = true
+        lifecycleScope.launch {
+            val stored = try {
+                prefs.maxActiveSessions.first()
+            } catch (_: Exception) {
+                AppPreferences.DEFAULT_MAX_ACTIVE_SESSIONS
+            }
+            val tier = app.deviceTier
+            val latched = app.pressureLatched
+            val composeView = ComposeView(this@MainActivity).apply {
+                setContent {
+                    // Stateful so the radio recomposes immediately on write
+                    // without waiting for the DataStore flow round-trip.
+                    var current by remember(stored) { mutableStateOf(stored) }
+                    PoolSettingsRow(
+                        storedOverride = current,
+                        deviceTier = tier,
+                        pressureLatched = latched,
+                        onOverrideChange = { next ->
+                            current = next
+                            lifecycleScope.launch {
+                                runCatching { prefs.setMaxActiveSessions(next) }
+                            }
+                        },
+                    )
+                }
+            }
+            MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle("Resident sessions")
+                .setView(composeView)
+                .setPositiveButton("Done", null)
+                .setOnDismissListener {
+                    poolDialogShown = false
+                    try {
+                        composeView.disposeComposition()
+                    } catch (_: Exception) {
+                    }
+                }
+                .show()
+        }
+    }
+
+    /**
+     * Honest suspended label from residency + recovery quality: a nonresident
+     * tab with a checkpoint will restore, with only a safe URL will reload,
+     * otherwise it is simply suspended.
+     */
+    private fun suspendedTextFor(hasSession: Boolean, quality: com.flowlynx.browser.recovery.RecoveryQuality?): String? {
+        if (hasSession) return coordinator.loadingTextFor(quality)
+        return when (quality) {
+            com.flowlynx.browser.recovery.RecoveryQuality.CHECKPOINT -> "Suspended \u2014 Will restore"
+            com.flowlynx.browser.recovery.RecoveryQuality.RELOAD_ONLY -> "Suspended \u2014 Will reload"
+            else -> "Suspended"
+        }
     }
 
     override fun onTabsClick() {
