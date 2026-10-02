@@ -12,4 +12,8 @@
 /captures
 .externalNativeBuild
 .cxx
+.agents
+.github
+.opencode
+AGENTS.md
 local.properties

@@ -22,9 +22,30 @@
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_back"
             style="@style/Widget.Material3.Button.IconButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:contentDescription="@string/desc_back"
+            android:tooltipText="@string/desc_back"
+            android:focusable="true"
+            android:nextFocusForward="@+id/btn_forward"
             app:icon="@android:drawable/ic_menu_revert"
+            app:iconTint="?attr/colorOnSurface" />
+
+        <!-- Forward Button -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_forward"
+            style="@style/Widget.Material3.Button.IconButton"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:contentDescription="@string/desc_forward"
+            android:tooltipText="@string/desc_forward"
+            android:focusable="true"
+            android:nextFocusForward="@+id/btn_workspace"
+            app:icon="@android:drawable/ic_media_next"
             app:iconTint="?attr/colorOnSurface" />
 
         <!-- NEW: Workspace Emoji Button -->
@@ -36,7 +57,12 @@
             android:insetBottom="0dp"
             android:insetTop="0dp"
             android:text="💼"
-            android:textSize="18sp" />
+            android:textSize="18sp"
+            android:contentDescription="@string/desc_workspace"
+            android:tooltipText="@string/desc_workspace"
+            android:focusable="true"
+            android:nextFocusForward="@+id/url_bar"
+            android:minWidth="48dp" />
 
         <!-- The Address Bar -->
         <com.google.android.material.textfield.TextInputLayout
@@ -61,28 +87,44 @@
                 android:imeOptions="actionGo"
                 android:maxLines="1"
                 android:paddingVertical="12dp"
-                android:textSize="14sp" />
+                android:textSize="14sp"
+                android:hint="@string/url_hint"
+                android:contentDescription="@string/desc_url"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
+                android:nextFocusForward="@+id/btn_tabs" />
         </com.google.android.material.textfield.TextInputLayout>
 
         <!-- NEW: Tab Count Button (Square Box) -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_tabs"
             style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:insetBottom="0dp"
             android:insetTop="0dp"
             android:padding="0dp"
             app:cornerRadius="8dp"
             android:text="1"
+            android:minWidth="48dp"
+            android:contentDescription="@string/desc_tabs"
+            android:tooltipText="@string/desc_tabs"
+            android:focusable="true"
+            android:nextFocusForward="@+id/btn_menu"
             android:textColor="?attr/colorOnSurface" />
 
         <!-- Menu Button -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_menu"
             style="@style/Widget.Material3.Button.IconButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:contentDescription="@string/desc_menu"
+            android:tooltipText="@string/desc_menu"
+            android:focusable="true"
+            android:nextFocusForward="@+id/btn_back"
             app:icon="@drawable/ic_menu"
             app:iconTint="?attr/colorOnSurface" />
 

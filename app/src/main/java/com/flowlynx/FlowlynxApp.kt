@@ -1,55 +1,70 @@
 package com.flowlynx
 
-import android.os.Bundle
-import androidx.appcompat.app.AppCompatActivity
-import com.flowlynx.browser.toolbar.ToolbarFragment
-import com.flowlynx.browser.toolbar.ToolbarListener
+import android.app.Application
+import android.os.Looper
+import com.flowlynx.browser.NavigationRouter
 import com.flowlynx.browser.tabs.Tab
-import com.flowlynx.browser.tabs.TabsSheet
 import com.flowlynx.browser.workspaces.Workspace
-import com.flowlynx.browser.workspaces.WorkspaceSheet
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
-import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.GeckoSessionSettings
+import java.util.UUID
 
-class FlowlynxApp(private val activity: AppCompatActivity) : ToolbarListener {
+class FlowlynxApp : Application() {
 
-    private var session = mutableListOf<Workspace>()
-    private var toolbarFragment: ToolbarFragment = ToolbarFragment()
-
-    private val runtime = GeckoRuntime.create(activity)
-    private var index = 0
-    private var tabsIndex = 0
-
-    fun onCreate(savedInstanceState: Bundle?) {
-        // Setup the Engine
-        val geckoView = activity.findViewById<GeckoView>(R.id.my_geckoview)
-
-        session.add(index, Workspace("Test", "🥀", mutableListOf(), 0))
-
-        session[0].tabs.add(0, Tab(createNewSession(), ""))
-        session[0].tabs.add(1, Tab(createNewSession(), ""))
-
-        geckoView.setSession(session[index].tabs[tabsIndex].session)
-
-        // Connect to the Toolbar Fragment
-        toolbarFragment = activity.supportFragmentManager.findFragmentById(R.id.toolbar_fragment) as ToolbarFragment
-        toolbarFragment.listener = this
-
-        // Start the app
-        toolbarFragment.updateToolbarButtons(session[index].emoji, session[index].tabs.size)
-        session[index].tabs[tabsIndex].session.loadUri("https://duckduckgo.com")
-        session[index].tabs[tabsIndex].currentUrl = "https://duckduckgo.com"
-        session[index].activeTabIndex = tabsIndex
+    interface UiCallbacks {
+        fun onUrlChanged(url: String?)
+        fun onToolbarStateChanged(emoji: String, tabCount: Int)
     }
 
-    private fun createNewSession(): GeckoSession {
-        val newSession = GeckoSession()
+    var uiCallbacks: UiCallbacks? = null
 
-        // 1. You MUST open the session with the runtime!
-        newSession.open(runtime)
+    val runtime: GeckoRuntime by lazy { GeckoRuntime.create(this) }
 
-        // 2. Give this specific session its own delegate
+    val workspaces = mutableListOf<Workspace>()
+    var workspaceIndex: Int = 0
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureDefaultWorkspace()
+    }
+
+    fun ensureDefaultWorkspace() {
+        requireMainThread()
+        if (workspaces.isNotEmpty()) return
+        val default = Workspace(
+            name = "Default",
+            emoji = "\uD83D\uDCBC",
+            tabs = mutableListOf(),
+            activeTabIndex = 0
+        )
+        workspaces.add(default)
+        workspaceIndex = 0
+        val tab = Tab(createNewSession(default.id), "")
+        default.tabs.add(tab)
+        default.activeTabIndex = 0
+        tab.session.setActive(true)
+    }
+
+    fun activeWorkspace(): Workspace {
+        check(workspaces.isNotEmpty()) { "No workspace available" }
+        workspaceIndex = workspaceIndex.coerceIn(workspaces.indices)
+        return workspaces[workspaceIndex]
+    }
+
+    fun activeTab(): Tab {
+        val workspace = activeWorkspace()
+        check(workspace.tabs.isNotEmpty()) { "No tab available" }
+        workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(workspace.tabs.indices)
+        return workspace.tabs[workspace.activeTabIndex]
+    }
+
+    fun createNewSession(contextId: UUID): GeckoSession {
+        requireMainThread()
+        val settings = GeckoSessionSettings.Builder()
+            .contextId(contextId.toString())
+            .build()
+        val newSession = GeckoSession(settings)
         newSession.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(
                 sess: GeckoSession,
@@ -57,177 +72,185 @@ class FlowlynxApp(private val activity: AppCompatActivity) : ToolbarListener {
                 p2: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
                 p3: Boolean
             ) {
-
-                // A. Find EXACTLY which tab this session belongs to in our list
-                val tabIndex = session[0].tabs.indexOfFirst { it.session == sess }
-                if (tabIndex != -1) {
-                    // Save the URL to the correct tab's folder
-                    session[index].tabs[tabIndex].currentUrl = url ?: ""
+                val (workspace, tabIndex) = findTab(sess)
+                if (workspace != null && tabIndex != -1) {
+                    workspace.tabs[tabIndex].currentUrl = url ?: ""
                 }
-
-                // B. ONLY update the screen's text box if this session is the active one!
-                if (sess == session[index].tabs[tabsIndex].session) {
-                    toolbarFragment.updateUrlText(url)
+                if (runCatching { sess == activeTab().session }.getOrDefault(false)) {
+                    uiCallbacks?.onUrlChanged(url)
                 }
             }
         }
-
         newSession.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onTitleChange(sess: GeckoSession, title: String?) {
-                for (workspace in session) {
-                    val index = workspace.tabs.indexOfFirst { it.session == sess }
-                    if (index != -1) {
-                        workspace.tabs[index].title = title ?: ""
-                        break
-                    }
+                val (workspace, tabIndex) = findTab(sess)
+                if (workspace != null && tabIndex != -1) {
+                    workspace.tabs[tabIndex].title = title ?: ""
                 }
             }
         }
-
+        newSession.open(runtime)
         return newSession
     }
 
-    override fun onGoCLicked(url: String) {
-        if (url.startsWith("http")) {
-            session[index].tabs[tabsIndex].session.loadUri(url)
-            session[index].tabs[tabsIndex].currentUrl = url
-        } else {
-            session[index].tabs[tabsIndex].session.loadUri("https://$url")
-            session[index].tabs[tabsIndex].currentUrl = "https://$url"
+    fun navigate(input: String) {
+        requireMainThread()
+        val target = resolveNavigationUrl(input) ?: return
+        val tab = activeTab()
+        tab.session.loadUri(target)
+        tab.currentUrl = target
+    }
+
+    fun goBack() {
+        requireMainThread()
+        activeTab().session.goBack()
+    }
+
+    fun goForward() {
+        requireMainThread()
+        activeTab().session.goForward()
+    }
+
+    fun createTab(): Tab {
+        requireMainThread()
+        val workspace = activeWorkspace()
+        val newTab = Tab(createNewSession(workspace.id), "")
+        workspace.tabs.getOrNull(workspace.activeTabIndex)?.session?.setActive(false)
+        workspace.tabs.add(newTab)
+        workspace.activeTabIndex = workspace.tabs.lastIndex
+        newTab.session.setActive(true)
+        notifyToolbarState()
+        return newTab
+    }
+
+    fun switchToTab(newTabIndex: Int) {
+        requireMainThread()
+        val workspace = activeWorkspace()
+        if (newTabIndex !in workspace.tabs.indices) return
+        if (workspace.activeTabIndex in workspace.tabs.indices) {
+            if (newTabIndex == workspace.activeTabIndex) return
+            workspace.tabs[workspace.activeTabIndex].session.setActive(false)
         }
+        workspace.activeTabIndex = newTabIndex
+        workspace.tabs[newTabIndex].session.setActive(true)
+        notifyToolbarState()
+        uiCallbacks?.onUrlChanged(workspace.tabs[newTabIndex].currentUrl)
     }
 
-    override fun onBackClicked() {
-        session[index].tabs[tabsIndex].session.goBack()
-    }
-
-    fun onTabsSwitch(newTab: Int) {
-        session[index].tabs[tabsIndex].session.setActive(false)
-        session[index].tabs[newTab].session.setActive(true)
-
-        val geckoView = activity.findViewById<GeckoView>(R.id.my_geckoview)
-        geckoView.setSession(session[index].tabs[newTab].session)
-
-        toolbarFragment.updateUrlText(session[index].tabs[newTab].currentUrl)
-        toolbarFragment.updateToolbarButtons(session[index].emoji, session[index].tabs.size)
-        session[index].activeTabIndex = newTab
-        tabsIndex = newTab
-    }
-
-    fun onWorkspaceSwitch(newIndex: Int) {
-        session[index].tabs[tabsIndex].session.setActive(false)
-        session[newIndex].tabs[session[newIndex].activeTabIndex].session.setActive(true)
-
-        val geckoView = activity.findViewById<GeckoView>(R.id.my_geckoview)
-        geckoView.setSession(session[newIndex].tabs[session[newIndex].activeTabIndex].session)
-
-        toolbarFragment.updateUrlText(session[newIndex].tabs[session[newIndex].activeTabIndex].currentUrl)
-        toolbarFragment.updateToolbarButtons(session[newIndex].emoji, session[newIndex].tabs.size)
-        tabsIndex = session[newIndex].activeTabIndex
-        index = newIndex
-    }
-
-    override fun onTabsClick() {
-        val sheet = TabsSheet(
-            tabs = session[index].tabs,
-            onTabSelected = { index ->
-                onTabsSwitch(index)
-            },
-            onNewTabClicked = {
-                onTabsCreation()
-            },
-            onTabClosed = { index ->
-                onTabClose(index)
-            }
-        )
-        sheet.show(activity.supportFragmentManager, "TabsSheet")
-    }
-
-    override fun onMenuClick() {
-
-    }
-
-    override fun onWorkspaceClick() {
-        val sheet = WorkspaceSheet(
-            workspaces = session,
-            activeWorkspaceIndex = index,
-            onWorkspaceSwitched = { index ->
-                onWorkspaceSwitch(index)
-            },
-            onNewWorkspaceClicked = {
-                onWorkspaceCreation()
-            }
-        )
-        sheet.show(activity.supportFragmentManager, "WorkspacesSheet")
-    }
-
-    private fun onTabClose(tabInd: Int) {
-        val activeWorkspace = session[index]
-        val tabToClose = activeWorkspace.tabs[tabInd]
-        val geckoView = activity.findViewById<GeckoView>(R.id.my_geckoview)
-
+    fun closeTab(tabIndex: Int) {
+        requireMainThread()
+        val workspace = activeWorkspace()
+        if (tabIndex !in workspace.tabs.indices) return
+        val tabToClose = workspace.tabs[tabIndex]
+        val closingActive = tabIndex == workspace.activeTabIndex
+        if (closingActive) {
+            tabToClose.session.setActive(false)
+        }
         tabToClose.session.close()
-
-        activeWorkspace.tabs.removeAt(tabInd)
-
-        if(activeWorkspace.tabs.isEmpty()){
-            onTabsCreation()
+        workspace.tabs.removeAt(tabIndex)
+        if (workspace.tabs.isEmpty()) {
+            val newTab = Tab(createNewSession(workspace.id), "")
+            workspace.tabs.add(newTab)
+            workspace.activeTabIndex = 0
+            newTab.session.setActive(true)
         } else {
-            // If they closed the tab they were actively looking at...
-            if (tabInd == activeWorkspace.activeTabIndex) {
-                // Fall back to the previous tab (or tab 0)
-                activeWorkspace.activeTabIndex = maxOf(0, tabInd - 1)
-                val newActiveTab = activeWorkspace.tabs[activeWorkspace.activeTabIndex]
-                geckoView.setSession(newActiveTab.session)
-                toolbarFragment.updateUrlText(newActiveTab.currentUrl)
-            }
-            // If they closed a tab to the left of the active one, shift the tracker down 1
-            else if (tabInd < activeWorkspace.activeTabIndex) {
-                activeWorkspace.activeTabIndex -= 1
+            if (closingActive) {
+                workspace.activeTabIndex = maxOf(0, tabIndex - 1)
+                workspace.tabs[workspace.activeTabIndex].session.setActive(true)
+            } else if (tabIndex < workspace.activeTabIndex) {
+                workspace.activeTabIndex -= 1
             }
         }
-
-        toolbarFragment.updateToolbarButtons(activeWorkspace.emoji, activeWorkspace.tabs.size)
+        workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(workspace.tabs.indices)
+        notifyToolbarState()
+        uiCallbacks?.onUrlChanged(workspace.tabs[workspace.activeTabIndex].currentUrl)
     }
 
-    private fun onTabsCreation() {
-        val oldIndex = tabsIndex
-        tabsIndex = session[index].tabs.size
-
-        // Use the factory to safely create, open, and delegate the session!
-        val brandNewSession = createNewSession()
-        session[index].tabs.add(tabsIndex, Tab(brandNewSession, ""))
-
-        session[index].tabs[oldIndex].session.setActive(false)
-        session[index].tabs[tabsIndex].session.setActive(true)
-
-        setUpNewTab()
+    fun createWorkspace(
+        name: String = "New Workspace",
+        emoji: String = "\u2620\uFE0F"
+    ): Workspace {
+        requireMainThread()
+        runCatching { activeTab() }.getOrNull()?.session?.setActive(false)
+        val newWorkspace = Workspace(
+            name = name,
+            emoji = emoji,
+            tabs = mutableListOf(),
+            activeTabIndex = 0
+        )
+        workspaces.add(newWorkspace)
+        workspaceIndex = workspaces.lastIndex
+        val newTab = Tab(createNewSession(newWorkspace.id), "")
+        newWorkspace.tabs.add(newTab)
+        newWorkspace.activeTabIndex = 0
+        newTab.session.setActive(true)
+        notifyToolbarState()
+        uiCallbacks?.onUrlChanged(newTab.currentUrl)
+        return newWorkspace
     }
 
-    private fun onWorkspaceCreation(){
-        val oldIndex = index
-        index = session.size
-
-        val newWorkspace = Workspace("New Workspace", "☠️", mutableListOf(), 0)
-        session.add(index, newWorkspace)
-
-        val brandNewSession = createNewSession()
-        newWorkspace.tabs.add(newWorkspace.activeTabIndex, Tab(brandNewSession, ""))
-
-        session[oldIndex].tabs[tabsIndex].session.setActive(false)
-        session[index].tabs[newWorkspace.activeTabIndex].session.setActive(true)
-
-        tabsIndex = newWorkspace.activeTabIndex
-
-        setUpNewTab()
+    fun switchToWorkspace(newIndex: Int) {
+        requireMainThread()
+        if (newIndex == workspaceIndex) return
+        if (newIndex !in workspaces.indices) return
+        runCatching { activeTab() }.getOrNull()?.session?.setActive(false)
+        workspaceIndex = newIndex
+        val workspace = activeWorkspace()
+        if (workspace.tabs.isEmpty()) {
+            val newTab = Tab(createNewSession(workspace.id), "")
+            workspace.tabs.add(newTab)
+            workspace.activeTabIndex = 0
+        } else {
+            workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(workspace.tabs.indices)
+        }
+        activeTab().session.setActive(true)
+        notifyToolbarState()
+        uiCallbacks?.onUrlChanged(activeTab().currentUrl)
     }
 
-    private fun setUpNewTab() {
-        val geckoView = activity.findViewById<GeckoView>(R.id.my_geckoview)
-        geckoView.setSession(session[index].tabs[tabsIndex].session)
+    fun activateForeground() {
+        requireMainThread()
+        if (workspaces.isEmpty()) return
+        if (activeWorkspace().tabs.isEmpty()) return
+        val foreground = activeTab().session
+        for (workspace in workspaces) {
+            for (tab in workspace.tabs) {
+                if (tab.session != foreground) {
+                    tab.session.setActive(false)
+                }
+            }
+        }
+        foreground.setActive(true)
+    }
 
-        toolbarFragment.updateUrlText(session[index].tabs[tabsIndex].currentUrl)
-        toolbarFragment.updateToolbarButtons(session[index].emoji, session[index].tabs.size)
-        session[index].activeTabIndex = tabsIndex
+    fun notifyToolbarState() {
+        if (workspaces.isEmpty()) return
+        val workspace = activeWorkspace()
+        uiCallbacks?.onToolbarStateChanged(workspace.emoji, workspace.tabs.size)
+    }
+
+    private fun findTab(sess: GeckoSession): Pair<Workspace?, Int> {
+        for (workspace in workspaces) {
+            val index = workspace.tabs.indexOfFirst { it.session == sess }
+            if (index != -1) return workspace to index
+        }
+        return null to -1
+    }
+
+    private fun requireMainThread() {
+        if (Looper.getMainLooper() != null &&
+            Looper.myLooper() != Looper.getMainLooper()
+        ) {
+            throw IllegalStateException("Must be called on the main thread")
+        }
+    }
+
+    companion object {
+        @JvmStatic
+        fun toSearchUrl(query: String): String = NavigationRouter.toSearchUrl(query)
+
+        @JvmStatic
+        fun resolveNavigationUrl(rawInput: String): String? =
+            NavigationRouter.resolveNavigationUrl(rawInput)
     }
 }
