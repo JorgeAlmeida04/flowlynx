@@ -20,6 +20,7 @@ class MetadataRepositoryTest {
         val workspaces = LinkedHashMap<String, WorkspaceEntity>()
         val tabs = LinkedHashMap<String, TabEntity>()
         val markers = LinkedHashMap<String, TabDeletionMarker>()
+        val pending = LinkedHashMap<String, TabPendingDismiss>()
         var workspaceUpserts = 0
         var bulkUpdates = 0
 
@@ -101,6 +102,30 @@ class MetadataRepositoryTest {
 
         override suspend fun bumpMarkerAttempts(tabId: String) {
             markers[tabId]?.let { markers[tabId] = it.copy(attempts = it.attempts + 1) }
+        }
+
+        override suspend fun upsertPendingDismiss(marker: TabPendingDismiss) {
+            pending[marker.id] = marker
+        }
+
+        override suspend fun getPendingDismiss(tabId: String): TabPendingDismiss? = pending[tabId]
+
+        override suspend fun listPendingDismisses(workspaceId: String): List<TabPendingDismiss> =
+            pending.values.filter { it.workspaceId == workspaceId }
+
+        override suspend fun listAllPendingDismisses(): List<TabPendingDismiss> =
+            pending.values.toList()
+
+        override suspend fun deletePendingDismiss(tabId: String) {
+            pending.remove(tabId)
+        }
+
+        override suspend fun deletePendingDismissesForWorkspace(workspaceId: String) {
+            pending.entries.removeIf { it.value.workspaceId == workspaceId }
+        }
+
+        override suspend fun bumpPendingDismissAttempts(tabId: String) {
+            pending[tabId]?.let { pending[tabId] = it.copy(attempts = it.attempts + 1) }
         }
 
         override suspend fun getTab(tabId: String): TabEntity? = tabs[tabId]

@@ -24,6 +24,7 @@ class TabsSheet(
     private val onTabClosed: (Int) -> Unit,
     private val onTabDuplicated: (Int) -> Unit = {},
     private val onTabMoved: (Int, Int) -> Unit = { _, _ -> },
+    private val onCloseAllClicked: () -> Unit = {},
 ) : BottomSheetDialogFragment() {
 
     @SuppressLint("ResourceType")
@@ -39,7 +40,7 @@ class TabsSheet(
         }
 
         val visible = tabs.mapIndexedNotNull { index, tab ->
-            if (tab.pendingDelete) null else index to tab
+            if (tab.pendingDelete || tab.pendingDismiss) null else index to tab
         }
 
         for ((position, entry) in visible.withIndex()) {
@@ -291,6 +292,29 @@ class TabsSheet(
         }
 
         rootLayout.addView(newTabButton)
+
+        // Close All overflow row: active workspace only. Dismisses every
+        // visible entry as one rolling batch behind the single Undo snackbar.
+        if (visible.isNotEmpty()) {
+            val closeAllButton = MaterialButton(requireContext()).apply {
+                text = "Close All"
+                contentDescription = "Close all tabs in this workspace"
+                shapeAppearanceModel = ShapeAppearanceModel.builder()
+                    .setAllCorners(CornerFamily.ROUNDED, 48f)
+                    .build()
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    setMargins(0, dpToPx(8), 0, 0)
+                }
+                setOnClickListener {
+                    onCloseAllClicked()
+                    dismiss()
+                }
+            }
+            rootLayout.addView(closeAllButton)
+        }
 
         return rootLayout
     }

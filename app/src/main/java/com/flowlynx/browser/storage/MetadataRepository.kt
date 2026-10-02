@@ -76,16 +76,27 @@ class MetadataRepository(
             )
             val existing = dao.listTabs(workspaceId).associateBy { it.id }
             val markers = dao.listDeletionMarkers(workspaceId).map { it.id }.toSet()
+            val pending = try {
+                dao.listAllPendingDismisses().filter { it.workspaceId == workspaceId }
+                    .map { it.id }.toSet()
+            } catch (_: Exception) {
+                emptySet()
+            }
             val rows = tabs.mapIndexedNotNull { index, snapshot ->
                 val stableId = snapshot.stableId
                 // Durable markers hide the tab: never resurrect a marked id.
                 if (stableId != null && stableId in markers) return@mapIndexedNotNull null
+                // Pending-dismiss holds are hidden but retained: a stale
+                // snapshot must not resurrect them; their rows stay via
+                // [pendingExisting] below until undo clears or commit deletes.
+                if (stableId != null && stableId in pending) return@mapIndexedNotNull null
                 val reuseId = stableId ?: existing.values
                     .sortedBy { it.sortOrder }
                     .getOrNull(index)?.id
                 val rowId = reuseId ?: UUID.randomUUID().toString()
                 // If a legacy positional row collides with a marker, skip it.
                 if (rowId in markers) return@mapIndexedNotNull null
+                if (rowId in pending) return@mapIndexedNotNull null
                 val prior = existing[rowId]
                 TabEntity(
                     id = rowId,
@@ -98,7 +109,20 @@ class MetadataRepository(
                     lastAccessedAt = prior?.lastAccessedAt ?: now,
                 )
             }
-            dao.replaceTabs(workspaceId, rows)
+            // Retain pending-dismiss rows (hidden, still undoable) alongside
+            // visible rows; they are removed only on commit/startup replay.
+            val pendingExisting = existing.filterKeys { it in pending }.values.toList()
+            val allRows = rows + pendingExisting
+            if (allRows.isEmpty()) {
+                // No visible rows and no pending holds: safe to clear.
+                dao.replaceTabs(workspaceId, emptyList())
+            } else if (pendingExisting.isEmpty()) {
+                dao.replaceTabs(workspaceId, rows)
+            } else {
+                val keepIds = allRows.map { it.id }
+                dao.deleteTabsExcept(workspaceId, keepIds)
+                dao.upsertTabs(allRows)
+            }
             // Ensure tombstoned rows not in the new snapshot stay deleted.
             val rowIds = rows.map { it.id }
             if (markers.isNotEmpty()) {
@@ -200,7 +224,74 @@ class MetadataRepository(
         withContext(ioDispatcher) {
             writeGate.withLock {
                 val markers = dao.listDeletionMarkers(workspaceId).map { it.id }.toSet()
-                dao.listTabs(workspaceId).filterNot { it.id in markers }
+                val pending = try {
+                    dao.listPendingDismisses(workspaceId).map { it.id }.toSet()
+                } catch (_: Exception) {
+                    emptySet()
+                }
+                dao.listTabs(workspaceId).filterNot { it.id in markers || it.id in pending }
+            }
+        }
+
+    // --- Durable pending-dismiss markers (rolling Undo batch) ---
+    // Standard tabs only; private pending state stays RAM-only and never
+    // reaches this table. No URLs/titles/browsing data, only stable IDs.
+
+    /** Write the pending-dismiss hold before hiding the tab. */
+    suspend fun markTabPendingDismiss(
+        tabId: String,
+        workspaceId: String,
+        originalIndex: Int = -1,
+        now: Long = System.currentTimeMillis(),
+    ) = withContext(ioDispatcher) {
+        writeGate.withLock {
+            dao.upsertPendingDismiss(TabPendingDismiss(tabId, workspaceId, now, originalIndex))
+        }
+    }
+
+    suspend fun clearPendingDismiss(tabId: String) = withContext(ioDispatcher) {
+        writeGate.withLock { dao.deletePendingDismiss(tabId) }
+    }
+
+    suspend fun clearPendingDismisses(tabIds: Collection<String>) = withContext(ioDispatcher) {
+        writeGate.withLock { tabIds.forEach { dao.deletePendingDismiss(it) } }
+    }
+
+    suspend fun bumpPendingDismissAttempts(tabId: String) = withContext(ioDispatcher) {
+        writeGate.withLock { dao.bumpPendingDismissAttempts(tabId) }
+    }
+
+    suspend fun pendingDismissIds(workspaceId: String): Set<String> =
+        withContext(ioDispatcher) {
+            try {
+                dao.listPendingDismisses(workspaceId).map { it.id }.toSet()
+            } catch (_: Exception) {
+                emptySet()
+            }
+        }
+
+    suspend fun listAllPendingDismisses(): List<TabPendingDismiss> =
+        withContext(ioDispatcher) {
+            try {
+                writeGate.withLock { dao.listAllPendingDismisses() }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+    /**
+     * Replay-before-expose for pending holds: returns pending ids so the
+     * caller commits their cleanup (files, rows) before tabs are shown.
+     * Rows stay hidden via [listVisibleTabs] until the commit deletes them.
+     */
+    suspend fun replayPendingDismisses(workspaceId: String): List<TabPendingDismiss> =
+        withContext(ioDispatcher) {
+            writeGate.withLock {
+                try {
+                    dao.listPendingDismisses(workspaceId).sortedBy { it.originalIndex }
+                } catch (_: Exception) {
+                    emptyList()
+                }
             }
         }
 }

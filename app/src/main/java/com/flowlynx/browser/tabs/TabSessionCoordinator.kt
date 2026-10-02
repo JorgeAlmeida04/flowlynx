@@ -126,14 +126,28 @@ class TabSessionCoordinator(
         var hasSession: Boolean = false,
         var url: String = "",
         var pendingDelete: Boolean = false,
+        /** Rolling-batch hold: hidden but retained; counts as resident, no extra slot. */
+        var pendingDismiss: Boolean = false,
         var lastActiveSeq: Long = 0L,
     )
 
     fun residentCount(tabs: List<ManagedTab>): Int =
         tabs.count { it.hasSession && !it.pendingDelete }
 
+    /**
+     * Pending-inclusive residency: pending-dismiss sessions keep consuming
+     * their pool slot (no exemption, no extra slot). Identical to
+     * [residentCount] while pending holds are modeled in-list; when holds
+     * live in a side list callers sum both lists with this predicate.
+     */
+    fun countsAgainstBound(hasSession: Boolean, pendingDelete: Boolean): Boolean =
+        hasSession && !pendingDelete
+
+    fun pendingDismissCount(tabs: List<ManagedTab>): Int =
+        tabs.count { it.pendingDismiss && !it.pendingDelete }
+
     fun visibleTabs(tabs: List<ManagedTab>): List<ManagedTab> =
-        tabs.filterNot { it.pendingDelete }
+        tabs.filterNot { it.pendingDelete || it.pendingDismiss }
 
     /** New tabs allocate no session: empty entry with URL input. */
     fun newManagedTab(): ManagedTab = ManagedTab(hasSession = false, url = "")
@@ -337,7 +351,118 @@ class TabSessionCoordinator(
         markerIds: Set<UUID>,
     ): List<UUID> = orderedIds.filterNot { it in markerIds }
 
+    // --- Rolling pending-dismiss batch (story 1.8, pure-JVM). ---
+    //
+    // Dismiss hides entries behind one 4000 ms monotonic Undo window; a new
+    // dismissal rolls the same banner and resets the window. Undo restores
+    // all entries at saved relative order without stealing a newer active
+    // selection; expiry/commit fences writers and permanently removes rows.
+    // Pending sessions count toward the resident bound (no extra slot) and
+    // may suspend within the same 1500 ms budget. Standard pending metadata
+    // is durable; private pending stays RAM-only. Audio never auto-resumes.
+
+    private var dismissEpoch: Long = 0L
+
+    /** Start (or continue) the rolling batch; late commits with older epochs are stale. */
+    fun beginDismissBatch(): Long {
+        dismissEpoch += 1
+        return dismissEpoch
+    }
+
+    /** Invalidate in-flight commit work (undo won the race). */
+    fun invalidateDismissBatch(): Long {
+        dismissEpoch += 1
+        return dismissEpoch
+    }
+
+    fun currentDismissEpoch(): Long = dismissEpoch
+
+    /** Late commit work whose epoch drifted must not recreate entries. */
+    fun isDismissStale(opEpoch: Long): Boolean =
+        ResidentPoolPolicy.isEpochStale(dismissEpoch, opEpoch)
+
+    /**
+     * Commit gate: only when the batch was not undone and the epoch is
+     * still current. Stale or undone work never deletes or resurrects rows.
+     */
+    fun shouldCommitPending(wasUndone: Boolean, epochStale: Boolean): Boolean =
+        !wasUndone && !epochStale
+
+    /** Single banner text for the rolling batch. */
+    fun undoMessageForCount(count: Int): String =
+        if (count <= 1) "Tab closed" else "$count tabs closed"
+
+    /** Action label pairs with [undoMessageForCount]: UNDO vs UNDO ALL. */
+    fun undoActionLabelForCount(count: Int): String =
+        if (count <= 1) "UNDO" else "UNDO ALL"
+
+    /** Full banner text: `Tab closed · UNDO` / `N tabs closed · UNDO ALL`. */
+    fun undoBannerForCount(count: Int): String =
+        "${undoMessageForCount(count)} · ${undoActionLabelForCount(count)}"
+
+    /** Monotonic expiry for one dismissal; each new dismissal resets the window. */
+    fun undoExpiryForDismiss(nowMillis: Long): Long =
+        nowMillis + UNDO_WINDOW_MILLIS
+
+    fun isUndoExpired(nowMillis: Long, expiryMillis: Long): Boolean =
+        nowMillis >= expiryMillis
+
+    /** Standard pending-dismiss metadata is durable; private stays RAM-only. */
+    fun shouldPersistPendingDismiss(isPrivate: Boolean): Boolean = !isPrivate
+
+    /**
+     * Sorted restore order: pending entries reappear at saved relative
+     * order (ascending original index), regardless of dismissal order.
+     */
+    fun sortedRestoreOrder(originalIndices: List<Int>): List<Int> =
+        originalIndices.sorted()
+
+    /**
+     * Insertion index for one pending entry restored in sorted order:
+     * the saved slot clamped to the growing list, so earlier restores shift
+     * later ones without ever appending past the end.
+     */
+    fun restoreInsertionIndex(originalIndex: Int, currentSize: Int): Int =
+        originalIndex.coerceIn(0, currentSize)
+
+    /**
+     * Insertion indices for a whole batch restored in sorted order.
+     * [pendingOriginalIndices] are the saved slots (unsorted); the result
+     * aligns with [sortedRestoreOrder] order.
+     */
+    fun computeRestoreIndices(pendingOriginalIndices: List<Int>, currentSize: Int): List<Int> {
+        val sorted = pendingOriginalIndices.sorted()
+        val out = ArrayList<Int>(sorted.size)
+        var size = currentSize
+        for (original in sorted) {
+            val at = original.coerceIn(0, size)
+            out.add(at)
+            size += 1
+        }
+        return out
+    }
+
+    /**
+     * Active selection on undo: a workspace that still has visible tabs keeps
+     * its newer selection (identity preserved by the caller); an emptied
+     * workspace selects the previously active restored tab (or the first
+     * restored entry when unknown).
+     */
+    fun selectActiveOnUndo(
+        currentActiveId: UUID?,
+        hadVisibleBeforeUndo: Boolean,
+        emptiedActiveId: UUID?,
+        firstRestoredId: UUID?,
+    ): UUID? = if (hadVisibleBeforeUndo) {
+        currentActiveId
+    } else {
+        emptiedActiveId ?: firstRestoredId
+    }
+
     companion object {
         const val MAX_RESIDENT_SESSIONS: Int = 3
+
+        /** Single rolling Undo window: 4000 ms monotonic, reset per dismissal. */
+        const val UNDO_WINDOW_MILLIS: Long = 4000L
     }
 }

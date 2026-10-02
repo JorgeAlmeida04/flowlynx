@@ -14,11 +14,13 @@ import com.flowlynx.browser.storage.AppPreferences
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import com.flowlynx.browser.tabs.TabSessionCoordinator
 import com.flowlynx.browser.tabs.TabsSheet
 import com.flowlynx.browser.toolbar.ToolbarFragment
 import com.flowlynx.browser.toolbar.ToolbarListener
 import com.flowlynx.browser.workspaces.WorkspaceSheet
 import com.google.android.material.color.DynamicColors
+import com.google.android.material.snackbar.Snackbar
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 
@@ -30,6 +32,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private var recoveryStatus: android.widget.TextView? = null
     private var emptyRecoveryCard: android.view.View? = null
     private var poolDialogShown: Boolean = false
+    /** Single rolling Undo banner: at most one, reset per dismissal. */
+    private var undoSnackbar: Snackbar? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,6 +70,11 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         )
         if (coordinator.activeTabOrNull()?.session == null) {
             toolbarFragment.focusUrlInput()
+        }
+        // Rotation destroys the banner but the batch lives in the Application:
+        // re-show while a batch is pending (no-op otherwise).
+        if (coordinator.pendingDismissCount() > 0) {
+            showUndoSnackbar()
         }
         // Cold-start orchestrator runs off the fast path: hydrate standard
         // metadata, replay committed cleanup before exposing tabs, resolve
@@ -335,6 +344,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 }
                 attachActiveSession()
                 refreshToolbar()
+                showUndoSnackbar()
             },
             onTabDuplicated = { index ->
                 coordinator.duplicateTab(index)
@@ -345,8 +355,84 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 coordinator.moveTab(from, to)
                 refreshToolbar()
             },
+            onCloseAllClicked = {
+                val activeSession = coordinator.activeTabOrNull()?.session
+                coordinator.closeAllTabs()
+                // Detach the released foreground view; empty workspace keeps URL focus.
+                if (activeSession != null) {
+                    try {
+                        if (geckoView.session === activeSession) geckoView.releaseSession()
+                    } catch (_: Exception) {
+                    }
+                }
+                attachActiveSession()
+                refreshToolbar()
+                showUndoSnackbar()
+            },
         )
         sheet.show(supportFragmentManager, "TabsSheet")
+    }
+
+    /**
+     * Single rolling Undo banner rooted at the Activity: `Tab closed · UNDO`
+     * / `N tabs closed · UNDO ALL` for 4000 ms monotonic, reset per dismissal
+     * with no overlapping banners. TalkBack announces the single banner once.
+     */
+    private fun showUndoSnackbar() {
+        val count = try {
+            coordinator.pendingDismissCount()
+        } catch (_: Exception) {
+            0
+        }
+        if (count <= 0) return
+        val root = findViewById<android.view.View>(android.R.id.content) ?: return
+        val banner = coordinator.undoBannerText()
+        // Split banner into message + action for TalkBack-once announcement.
+        val parts = banner.split(" · ")
+        val message = parts.getOrNull(0) ?: banner
+        val actionLabel = parts.getOrNull(1) ?: "UNDO"
+        try {
+            undoSnackbar?.dismiss()
+        } catch (_: Exception) {
+        }
+        val bar = Snackbar.make(root, message, TabSessionCoordinator.UNDO_WINDOW_MILLIS.toInt())
+        try {
+            // Single announcement: message + action in one live-region event.
+            bar.view.contentDescription = banner
+        } catch (_: Exception) {
+        }
+        bar.setAction(actionLabel) {
+            try {
+                coordinator.undoPendingDismissals()
+            } catch (_: Exception) {
+            }
+            attachActiveSession()
+            refreshToolbar()
+        }
+        bar.addCallback(object : Snackbar.Callback() {
+            override fun onDismissed(transientBottomBar: Snackbar?, event: Int) {
+                if (transientBottomBar !== undoSnackbar) return
+                undoSnackbar = null
+                // Commit ownership sits with the coordinator's monotonic timer:
+                // only the banner timeout commits here. The action already
+                // undid (empty batch), and swipe/manual/consecutive dismissals
+                // (e.g. rotation, rolling reset) must not commit.
+                if (event == DISMISS_EVENT_TIMEOUT) {
+                    try {
+                        coordinator.commitPendingDismissals()
+                    } catch (_: Exception) {
+                    }
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+            }
+        })
+        undoSnackbar = bar
+        try {
+            bar.show()
+        } catch (_: Exception) {
+            undoSnackbar = null
+        }
     }
 
     override fun onWorkspaceClick() {

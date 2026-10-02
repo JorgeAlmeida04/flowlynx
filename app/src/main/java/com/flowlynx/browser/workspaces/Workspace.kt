@@ -11,7 +11,7 @@ data class Workspace(
     val id: UUID = UUID.randomUUID()
 ) {
     /** Tabs not pending permanent deletion; the only tabs counted/shown. */
-    fun visibleTabs(): List<Tab> = tabs.filterNot { it.pendingDelete }
+    fun visibleTabs(): List<Tab> = tabs.filterNot { it.pendingDelete || it.pendingDismiss }
 
     fun visibleCount(): Int = visibleTabs().size
 
@@ -20,7 +20,7 @@ data class Workspace(
         val visible = visibleTabs()
         if (visible.isEmpty()) return null
         activeTabIndex = activeTabIndex.coerceIn(tabs.indices)
-        val active = tabs.getOrNull(activeTabIndex)?.takeIf { !it.pendingDelete }
+        val active = tabs.getOrNull(activeTabIndex)?.takeIf { !it.pendingDelete && !it.pendingDismiss }
             ?: visible.firstOrNull()?.also { first ->
                 activeTabIndex = tabs.indexOfFirst { it.id == first.id }
             }
@@ -35,7 +35,7 @@ data class Workspace(
         val moved = visible.removeAt(fromVisible)
         visible.add(toVisible, moved)
         // Rebuild backing list: visible in new order, then hidden tombstones at end.
-        val hidden = tabs.filter { it.pendingDelete }
+        val hidden = tabs.filter { it.pendingDelete || it.pendingDismiss }
         tabs.clear()
         tabs.addAll(visible)
         tabs.addAll(hidden)

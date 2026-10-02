@@ -32,6 +32,14 @@ data class Tab(
     var title: String = "",
     var generation: Long = 0L,
     var pendingDelete: Boolean = false,
+    /**
+     * Rolling-batch dismiss hold separate from [pendingDelete]: the entry is
+     * hidden from visible lists but the object + live session are retained
+     * for Undo. Cleared on undo-restore; converted to [pendingDelete] with a
+     * generation bump only on commit/expiry. Never persisted; `currentUrl`,
+     * `title`, and `latestStateCopy` are never written to storage.
+     */
+    var pendingDismiss: Boolean = false,
     var lastActiveSeq: Long = 0L,
     var isPrivate: Boolean = false,
     var recoveryQuality: RecoveryQuality = RecoveryQuality.NONE,

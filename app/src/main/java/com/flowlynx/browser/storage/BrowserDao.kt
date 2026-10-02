@@ -99,4 +99,30 @@ interface BrowserDao {
 
     @Query("SELECT * FROM tabs WHERE id = :tabId")
     suspend fun getTab(tabId: String): TabEntity?
+
+    // --- Durable pending-dismiss markers (rolling Undo batch, story 1.8). ---
+    // Standard tabs only; private pending state stays RAM-only and never
+    // touches this table. Replayed before tabs are exposed as commits so a
+    // killed batch never resurrects.
+
+    @Upsert
+    suspend fun upsertPendingDismiss(marker: TabPendingDismiss)
+
+    @Query("SELECT * FROM tab_pending_dismiss WHERE id = :tabId")
+    suspend fun getPendingDismiss(tabId: String): TabPendingDismiss?
+
+    @Query("SELECT * FROM tab_pending_dismiss WHERE workspace_id = :workspaceId")
+    suspend fun listPendingDismisses(workspaceId: String): List<TabPendingDismiss>
+
+    @Query("SELECT * FROM tab_pending_dismiss")
+    suspend fun listAllPendingDismisses(): List<TabPendingDismiss>
+
+    @Query("DELETE FROM tab_pending_dismiss WHERE id = :tabId")
+    suspend fun deletePendingDismiss(tabId: String)
+
+    @Query("DELETE FROM tab_pending_dismiss WHERE workspace_id = :workspaceId")
+    suspend fun deletePendingDismissesForWorkspace(workspaceId: String)
+
+    @Query("UPDATE tab_pending_dismiss SET attempts = attempts + 1 WHERE id = :tabId")
+    suspend fun bumpPendingDismissAttempts(tabId: String)
 }
