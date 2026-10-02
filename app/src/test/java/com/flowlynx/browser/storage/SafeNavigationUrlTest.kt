@@ -1,0 +1,91 @@
+package com.flowlynx.browser.storage
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SafeNavigationUrlTest {
+
+    @Test
+    fun stripsQueryAndFragment() {
+        assertEquals(
+            "https://example.com/a",
+            SafeNavigationUrl.produce("https://example.com/a?x=1#frag"),
+        )
+    }
+
+    @Test
+    fun credentialBearingUrl_yieldsNoFallback() {
+        assertNull(SafeNavigationUrl.produce("https://user:pass@example.com/"))
+        assertNull(SafeNavigationUrl.produce("https://user@example.com/"))
+        assertNull(SafeNavigationUrl.produce("https://example.com@evil.com/"))
+    }
+
+    @Test
+    fun unsupportedSchemes_yieldNoFallback() {
+        assertNull(SafeNavigationUrl.produce("ftp://example.com/f"))
+        assertNull(SafeNavigationUrl.produce("about:config"))
+        assertNull(SafeNavigationUrl.produce("about:blank"))
+        assertNull(SafeNavigationUrl.produce("javascript:alert(1)"))
+        assertNull(SafeNavigationUrl.produce("data:text/plain,hi"))
+        assertNull(SafeNavigationUrl.produce("file:///etc/hosts"))
+    }
+
+    @Test
+    fun httpAndHttps_keepPathWithoutQuery() {
+        assertEquals("https://example.com/a", SafeNavigationUrl.produce("https://example.com/a"))
+        assertEquals("http://example.com", SafeNavigationUrl.produce("http://example.com"))
+        assertEquals(
+            "https://example.com:8443/a",
+            SafeNavigationUrl.produce("https://example.com:8443/a?x=1"),
+        )
+    }
+
+    @Test
+    fun blankOrBrokenInput_yieldsNoFallback() {
+        assertNull(SafeNavigationUrl.produce(null))
+        assertNull(SafeNavigationUrl.produce(""))
+        assertNull(SafeNavigationUrl.produce("   "))
+        assertNull(SafeNavigationUrl.produce("not a url at all"))
+        assertNull(SafeNavigationUrl.produce("https://"))
+        assertNull(SafeNavigationUrl.produce("example.com"))
+    }
+
+    @Test
+    fun productionIsIdempotent() {
+        val once = SafeNavigationUrl.produce("https://example.com/a?x=1#frag")
+        assertEquals(once, SafeNavigationUrl.produce(once))
+    }
+
+    @Test
+    fun revalidate_acceptsStoredFallback() {
+        assertEquals(
+            "https://example.com/a",
+            SafeNavigationUrl.revalidate("https://example.com/a"),
+        )
+    }
+
+    @Test
+    fun revalidate_rejectsTamperedStoredValues() {
+        assertNull(SafeNavigationUrl.revalidate("https://user:pass@example.com/"))
+        assertNull(SafeNavigationUrl.revalidate("ftp://example.com/f"))
+        assertNull(SafeNavigationUrl.revalidate("about:config"))
+        assertNull(SafeNavigationUrl.revalidate(null))
+        assertNull(SafeNavigationUrl.revalidate(""))
+    }
+
+    @Test
+    fun domainLabel_extractsHost() {
+        assertEquals("example.com", SafeNavigationUrl.domainLabel("https://example.com/a"))
+        assertEquals("example.com", SafeNavigationUrl.domainLabel("https://Example.COM."))
+        assertEquals("", SafeNavigationUrl.domainLabel(""))
+        assertEquals("", SafeNavigationUrl.domainLabel(null))
+        assertEquals("", SafeNavigationUrl.domainLabel("not a url"))
+    }
+
+    @Test
+    fun policyIsVersioned() {
+        assertTrue(SafeNavigationUrl.POLICY_VERSION >= 1)
+    }
+}

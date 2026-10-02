@@ -1,0 +1,121 @@
+package com.flowlynx.browser.storage
+
+import android.content.Context
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+
+private val Context.flowlynxStore by preferencesDataStore(name = AppPreferences.STORE_NAME)
+
+/**
+ * Non-sensitive app config plus last-standard UUID pointers, persisted
+ * asynchronously and exposed as reactive state. Stored workspace/tab UUIDs
+ * are hints only: [resolvePointer] falls back to first-by-order when a
+ * pointer is missing or stale, and an empty workspace means no session.
+ */
+class AppPreferences(private val context: Context) {
+
+    companion object {
+        const val STORE_NAME = "flowlynx_prefs"
+
+        val ACTIVE_WORKSPACE_ID = stringPreferencesKey("active_workspace_id")
+        const val ACTIVE_TAB_KEY_PREFIX = "active_tab_"
+        fun activeTabKey(workspaceId: String) = stringPreferencesKey(ACTIVE_TAB_KEY_PREFIX + workspaceId)
+
+        val DEFAULT_INBOX_WORKSPACE_ID = stringPreferencesKey("default_inbox_workspace_id")
+        val TAB_SWITCHER_MODE = stringPreferencesKey("tab_switcher_mode")
+        val EXTERNAL_INTENT_ROUTING = stringPreferencesKey("external_intent_routing")
+        val DEFAULT_SEARCH_ENGINE_URL = stringPreferencesKey("default_search_engine_url")
+        val DESKTOP_SITE_DEFAULT = booleanPreferencesKey("desktop_site_default")
+        val MAX_ACTIVE_SESSIONS = intPreferencesKey("max_active_sessions")
+
+        const val DEFAULT_TAB_SWITCHER_MODE = "COMPACT_LIST"
+        const val DEFAULT_EXTERNAL_INTENT_ROUTING = "ACTIVE_WORKSPACE"
+        const val DEFAULT_SEARCH_ENGINE_URL_VALUE = "https://duckduckgo.com/?q={searchTerms}"
+        const val DEFAULT_DESKTOP_SITE = false
+
+        /** 0 means no pool override. */
+        const val DEFAULT_MAX_ACTIVE_SESSIONS = 0
+
+        /**
+         * Invalid pointers fall back to first-by-order; empty input yields
+         * null so callers show URL entry with zero sessions opened.
+         */
+        fun resolvePointer(orderedIds: List<String>, stored: String?): String? {
+            if (stored != null && orderedIds.contains(stored)) return stored
+            return orderedIds.firstOrNull()
+        }
+    }
+
+    val activeWorkspaceId: Flow<String?> =
+        context.flowlynxStore.data.map { it[ACTIVE_WORKSPACE_ID] }
+
+    fun activeTabId(workspaceId: String): Flow<String?> =
+        context.flowlynxStore.data.map { it[activeTabKey(workspaceId)] }
+
+    val defaultInboxWorkspaceId: Flow<String?> =
+        context.flowlynxStore.data.map { it[DEFAULT_INBOX_WORKSPACE_ID] }
+
+    val tabSwitcherMode: Flow<String> =
+        context.flowlynxStore.data.map { it[TAB_SWITCHER_MODE] ?: DEFAULT_TAB_SWITCHER_MODE }
+
+    val externalIntentRouting: Flow<String> =
+        context.flowlynxStore.data.map { it[EXTERNAL_INTENT_ROUTING] ?: DEFAULT_EXTERNAL_INTENT_ROUTING }
+
+    val defaultSearchEngineUrl: Flow<String> =
+        context.flowlynxStore.data.map { it[DEFAULT_SEARCH_ENGINE_URL] ?: DEFAULT_SEARCH_ENGINE_URL_VALUE }
+
+    val desktopSiteDefault: Flow<Boolean> =
+        context.flowlynxStore.data.map { it[DESKTOP_SITE_DEFAULT] ?: DEFAULT_DESKTOP_SITE }
+
+    val maxActiveSessions: Flow<Int> =
+        context.flowlynxStore.data.map { it[MAX_ACTIVE_SESSIONS] ?: DEFAULT_MAX_ACTIVE_SESSIONS }
+
+    suspend fun setActiveWorkspaceId(workspaceId: String?) = editPreferences {
+        if (workspaceId == null) it.remove(ACTIVE_WORKSPACE_ID) else it[ACTIVE_WORKSPACE_ID] = workspaceId
+    }
+
+    suspend fun setActiveTabId(workspaceId: String, tabId: String?) = editPreferences {
+        val key = activeTabKey(workspaceId)
+        if (tabId == null) it.remove(key) else it[key] = tabId
+    }
+
+    suspend fun setDefaultInboxWorkspaceId(workspaceId: String?) = editPreferences {
+        if (workspaceId == null) it.remove(DEFAULT_INBOX_WORKSPACE_ID) else it[DEFAULT_INBOX_WORKSPACE_ID] = workspaceId
+    }
+
+    suspend fun setTabSwitcherMode(mode: String) = editPreferences { it[TAB_SWITCHER_MODE] = mode }
+
+    suspend fun setExternalIntentRouting(routing: String) = editPreferences { it[EXTERNAL_INTENT_ROUTING] = routing }
+
+    suspend fun setDefaultSearchEngineUrl(url: String) = editPreferences { it[DEFAULT_SEARCH_ENGINE_URL] = url }
+
+    suspend fun setDesktopSiteDefault(enabled: Boolean) = editPreferences { it[DESKTOP_SITE_DEFAULT] = enabled }
+
+    suspend fun setMaxActiveSessions(max: Int) = editPreferences { it[MAX_ACTIVE_SESSIONS] = max }
+
+    suspend fun resolvedActiveWorkspaceId(orderedIds: List<String>): String? =
+        resolvePointer(orderedIds, activeWorkspaceId.first())
+
+    suspend fun resolvedActiveTabId(workspaceId: String, orderedTabIds: List<String>): String? =
+        resolvePointer(orderedTabIds, activeTabId(workspaceId).first())
+
+    suspend fun ensureActiveWorkspacePointer(defaultId: String?) {
+        if (activeWorkspaceId.first().isNullOrBlank() && !defaultId.isNullOrEmpty()) {
+            setActiveWorkspaceId(defaultId)
+        }
+    }
+
+    private suspend fun editPreferences(block: (MutablePreferences) -> Unit) =
+        withContext(Dispatchers.IO) {
+            context.flowlynxStore.edit(block)
+        }
+}

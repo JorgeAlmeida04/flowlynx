@@ -1,0 +1,66 @@
+package com.flowlynx.browser.storage
+
+import java.net.URI
+
+/**
+ * Sole versioned producer/validator for safe reopen URLs.
+ *
+ * Used by workspace/tab metadata, recovery, and future transfers so every
+ * stored fallback follows one policy:
+ * - HTTP(S) only; every other scheme yields null.
+ * - userinfo, query, and fragment are never stored; any credential-bearing
+ *   (userinfo) URL yields null.
+ * - stored values must pass [revalidate] before navigation; invalid values
+ *   yield null so callers show an empty recovery card with URL input instead
+ *   of navigating.
+ */
+object SafeNavigationUrl {
+
+    const val POLICY_VERSION = 1
+
+    fun produce(raw: String?): String? {
+        val input = raw?.trim() ?: return null
+        if (input.isEmpty()) return null
+        if (input.any { it.isWhitespace() }) return null
+        val uri = try {
+            URI(input)
+        } catch (_: Exception) {
+            return null
+        }
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        if (uri.userInfo != null) return null
+        val authority = uri.authority ?: return null
+        if ("@" in authority) return null
+        val host = uri.host ?: return null
+        if (host.isEmpty()) return null
+        val normalizedHost = host.lowercase()
+        val hostPart =
+            if (':' in normalizedHost && !normalizedHost.startsWith("[")) {
+                "[$normalizedHost]"
+            } else {
+                normalizedHost
+            }
+        val result = StringBuilder()
+            .append(scheme)
+            .append("://")
+            .append(hostPart)
+        val port = uri.port
+        if (port != -1) result.append(':').append(port)
+        val path = uri.path ?: ""
+        if (path.isNotEmpty() && path != "/") result.append(path)
+        return result.toString()
+    }
+
+    fun revalidate(stored: String?): String? = produce(stored)
+
+    fun domainLabel(safeUrl: String?): String {
+        if (safeUrl.isNullOrBlank()) return ""
+        return try {
+            val host = URI(safeUrl.trim()).host ?: return ""
+            host.removeSuffix(".").lowercase()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+}

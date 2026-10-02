@@ -1,0 +1,171 @@
+package com.flowlynx.browser.storage
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Repository behavior against an in-memory [BrowserDao] fake. The fake
+ * inherits the real [BrowserDao.replaceTabs] and
+ * [BrowserDao.deleteWorkspaceCoordinated] default bodies, so reconciliation
+ * and coordinated cleanup run production logic.
+ */
+class MetadataRepositoryTest {
+
+    private class FakeBrowserDao : BrowserDao {
+        val workspaces = LinkedHashMap<String, WorkspaceEntity>()
+        val tabs = LinkedHashMap<String, TabEntity>()
+        var workspaceUpserts = 0
+        var bulkUpdates = 0
+
+        override fun observeWorkspaces(): Flow<List<WorkspaceEntity>> =
+            flowOf(workspaces.values.sortedBy { it.sortOrder })
+
+        override suspend fun listWorkspaces(): List<WorkspaceEntity> =
+            workspaces.values.sortedBy { it.sortOrder }
+
+        override suspend fun upsertWorkspace(workspace: WorkspaceEntity) {
+            workspaces[workspace.id] = workspace
+            workspaceUpserts++
+        }
+
+        override suspend fun getWorkspace(workspaceId: String): WorkspaceEntity? =
+            workspaces[workspaceId]
+
+        override suspend fun deleteWorkspaceRow(workspaceId: String) {
+            workspaces.remove(workspaceId)
+        }
+
+        override fun observeTabs(workspaceId: String): Flow<List<TabEntity>> =
+            flowOf(listTabsSync(workspaceId))
+
+        override suspend fun listTabs(workspaceId: String): List<TabEntity> =
+            listTabsSync(workspaceId)
+
+        override suspend fun upsertTab(tab: TabEntity) {
+            tabs[tab.id] = tab
+        }
+
+        override suspend fun upsertTabs(tabs: List<TabEntity>) {
+            tabs.forEach { this.tabs[it.id] = it }
+        }
+
+        override suspend fun deleteTabsForWorkspace(workspaceId: String) {
+            tabs.entries.removeIf { it.value.workspaceId == workspaceId }
+        }
+
+        override suspend fun deleteTabsExcept(workspaceId: String, keepIds: List<String>) {
+            tabs.entries.removeIf { it.value.workspaceId == workspaceId && it.key !in keepIds }
+        }
+
+        override suspend fun deleteTab(tabId: String) {
+            tabs.remove(tabId)
+        }
+
+        override suspend fun updateLastAccessed(tabId: String, accessedAt: Long) {
+            tabs[tabId]?.let { tabs[tabId] = it.copy(lastAccessedAt = accessedAt) }
+        }
+
+        override suspend fun updateLastAccessedBulk(tabIds: List<String>, accessedAt: Long) {
+            bulkUpdates++
+            tabIds.forEach { id ->
+                tabs[id]?.let { tabs[id] = it.copy(lastAccessedAt = accessedAt) }
+            }
+        }
+
+        private fun listTabsSync(workspaceId: String): List<TabEntity> =
+            tabs.values.filter { it.workspaceId == workspaceId }.sortedBy { it.sortOrder }
+    }
+
+    private fun repository(dao: FakeBrowserDao) = MetadataRepository(dao, Dispatchers.Unconfined)
+
+    private fun snapshot(url: String) = TabSnapshot(url, SafeNavigationUrl.domainLabel(url))
+
+    @Test
+    fun resaveAppendOnly_reusesRowIdsAndPreservesCreatedAt(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        val first = repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(snapshot("https://a.example")), now = 1000L,
+        )
+        val second = repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(snapshot("https://a.example"), snapshot("https://b.example")), now = 2000L,
+        )
+        assertEquals(1, first.size)
+        assertEquals(2, second.size)
+        assertEquals(first[0], second[0])
+        val rows = dao.listTabs("ws")
+        assertEquals(1000L, rows[0].createdAt)
+        assertEquals(2000L, rows[1].createdAt)
+    }
+
+    @Test
+    fun resaveShrunk_deletesRemovedTabs(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        val first = repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(snapshot("https://a.example"), snapshot("https://b.example")),
+        )
+        val second = repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(snapshot("https://a.example")),
+        )
+        assertEquals(listOf(first[0]), second)
+        assertEquals(1, dao.listTabs("ws").size)
+    }
+
+    @Test
+    fun seedWithExisting_returnsFirstIdWithoutInsert(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        dao.upsertWorkspace(WorkspaceEntity("first", "A", "e", "system", 0, 1L, 1L))
+        dao.upsertWorkspace(WorkspaceEntity("second", "B", "e", "system", 1, 1L, 1L))
+        val upsertsBefore = dao.workspaceUpserts
+        assertEquals("first", repo.seedDefaultWorkspace("ignored", "Default", "e"))
+        assertEquals(upsertsBefore, dao.workspaceUpserts)
+    }
+
+    @Test
+    fun seedWhenEmpty_insertsExactlyOneRow(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        assertEquals("seed-id", repo.seedDefaultWorkspace("seed-id", "Default", "e", now = 1000L))
+        assertEquals(1, dao.workspaceUpserts)
+        assertEquals(1, dao.listWorkspaces().size)
+    }
+
+    @Test
+    fun deleteWorkspace_removesWorkspaceAndItsTabs(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(snapshot("https://a.example"), snapshot("https://b.example")),
+        )
+        repo.deleteWorkspace("ws")
+        assertTrue(dao.listWorkspaces().isEmpty())
+        assertTrue(dao.listTabs("ws").isEmpty())
+    }
+
+    @Test
+    fun touchTabs_bulkUpdatesInOneCall(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        val ids = repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(snapshot("https://a.example"), snapshot("https://b.example")), now = 1000L,
+        )
+        repo.touchTabs(ids, accessedAt = 2000L)
+        assertEquals(1, dao.bulkUpdates)
+        assertTrue(dao.listTabs("ws").all { it.lastAccessedAt == 2000L })
+        repo.touchTabs(emptyList(), accessedAt = 3000L)
+        assertEquals(1, dao.bulkUpdates)
+    }
+}
