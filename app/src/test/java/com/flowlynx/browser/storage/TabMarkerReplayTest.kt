@@ -1,0 +1,202 @@
+package com.flowlynx.browser.storage
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Durable deletion/ownership markers: stable-UUID writes, replay-before-expose,
+ * hidden retryable tombstones, and interrupted-close recovery.
+ */
+class TabMarkerReplayTest {
+
+    private class FakeBrowserDao : BrowserDao {
+        val workspaces = LinkedHashMap<String, WorkspaceEntity>()
+        val tabs = LinkedHashMap<String, TabEntity>()
+        val markers = LinkedHashMap<String, TabDeletionMarker>()
+
+        override fun observeWorkspaces(): Flow<List<WorkspaceEntity>> =
+            flowOf(workspaces.values.sortedBy { it.sortOrder })
+
+        override suspend fun listWorkspaces(): List<WorkspaceEntity> =
+            workspaces.values.sortedBy { it.sortOrder }
+
+        override suspend fun upsertWorkspace(workspace: WorkspaceEntity) {
+            workspaces[workspace.id] = workspace
+        }
+
+        override suspend fun getWorkspace(workspaceId: String): WorkspaceEntity? =
+            workspaces[workspaceId]
+
+        override suspend fun deleteWorkspaceRow(workspaceId: String) {
+            workspaces.remove(workspaceId)
+        }
+
+        override fun observeTabs(workspaceId: String): Flow<List<TabEntity>> =
+            flowOf(listTabsSync(workspaceId))
+
+        override suspend fun listTabs(workspaceId: String): List<TabEntity> =
+            listTabsSync(workspaceId)
+
+        override suspend fun upsertTab(tab: TabEntity) {
+            tabs[tab.id] = tab
+        }
+
+        override suspend fun upsertTabs(tabs: List<TabEntity>) {
+            tabs.forEach { this.tabs[it.id] = it }
+        }
+
+        override suspend fun deleteTabsForWorkspace(workspaceId: String) {
+            tabs.entries.removeIf { it.value.workspaceId == workspaceId }
+        }
+
+        override suspend fun deleteTabsExcept(workspaceId: String, keepIds: List<String>) {
+            tabs.entries.removeIf { it.value.workspaceId == workspaceId && it.key !in keepIds }
+        }
+
+        override suspend fun deleteTab(tabId: String) {
+            tabs.remove(tabId)
+        }
+
+        override suspend fun updateLastAccessed(tabId: String, accessedAt: Long) {
+            tabs[tabId]?.let { tabs[tabId] = it.copy(lastAccessedAt = accessedAt) }
+        }
+
+        override suspend fun updateLastAccessedBulk(tabIds: List<String>, accessedAt: Long) {
+            tabIds.forEach { id ->
+                tabs[id]?.let { tabs[id] = it.copy(lastAccessedAt = accessedAt) }
+            }
+        }
+
+        override suspend fun upsertDeletionMarker(marker: TabDeletionMarker) {
+            markers[marker.id] = marker
+        }
+
+        override suspend fun getDeletionMarker(tabId: String): TabDeletionMarker? =
+            markers[tabId]
+
+        override suspend fun listDeletionMarkers(workspaceId: String): List<TabDeletionMarker> =
+            markers.values.filter { it.workspaceId == workspaceId }
+
+        override suspend fun listAllDeletionMarkers(): List<TabDeletionMarker> =
+            markers.values.toList()
+
+        override suspend fun deleteDeletionMarker(tabId: String) {
+            markers.remove(tabId)
+        }
+
+        override suspend fun deleteMarkersForWorkspace(workspaceId: String) {
+            markers.entries.removeIf { it.value.workspaceId == workspaceId }
+        }
+
+        override suspend fun bumpMarkerAttempts(tabId: String) {
+            markers[tabId]?.let { markers[tabId] = it.copy(attempts = it.attempts + 1) }
+        }
+
+        override suspend fun getTab(tabId: String): TabEntity? = tabs[tabId]
+
+        private fun listTabsSync(workspaceId: String): List<TabEntity> =
+            tabs.values.filter { it.workspaceId == workspaceId }.sortedBy { it.sortOrder }
+    }
+
+    private fun repository(dao: FakeBrowserDao) = MetadataRepository(dao, Dispatchers.Unconfined)
+
+    private fun stableSnapshot(id: String, url: String) =
+        TabSnapshot(url, SafeNavigationUrl.domainLabel(url), stableId = id)
+
+    @Test
+    fun stableUuidWrites_surviveReorder(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        val first = repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(stableSnapshot("id-a", "https://a.example"), stableSnapshot("id-b", "https://b.example")),
+            now = 1000L,
+        )
+        assertEquals(listOf("id-a", "id-b"), first)
+        val second = repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(stableSnapshot("id-b", "https://b.example"), stableSnapshot("id-a", "https://a.example")),
+            now = 2000L,
+        )
+        assertEquals(listOf("id-b", "id-a"), second)
+        val rows = dao.listTabs("ws")
+        assertEquals("id-b", rows[0].id)
+        assertEquals("id-a", rows[1].id)
+        // Created-at preserved across reorder (no positional shift).
+        assertEquals(1000L, rows.first { it.id == "id-a" }.createdAt)
+    }
+
+    @Test
+    fun markedTab_neverResurrectedByResave(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(stableSnapshot("id-a", "https://a.example"), stableSnapshot("id-b", "https://b.example")),
+        )
+        repo.markTabForDeletion("id-a", "ws")
+        // Resave that still lists the deleted id must not resurrect it.
+        val rows = repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(stableSnapshot("id-a", "https://a.example"), stableSnapshot("id-b", "https://b.example")),
+        )
+        assertEquals(listOf("id-b"), rows)
+        assertTrue(dao.listTabs("ws").none { it.id == "id-a" })
+    }
+
+    @Test
+    fun replayBeforeExpose_hidesTombstonedRows(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(stableSnapshot("id-a", "https://a.example"), stableSnapshot("id-b", "https://b.example")),
+        )
+        // Simulate interrupted close: marker written, row still present.
+        repo.markTabForDeletion("id-a", "ws")
+        val hidden = repo.replayDeletionMarkers("ws")
+        assertEquals(setOf("id-a"), hidden)
+        assertEquals(listOf("id-b"), repo.listVisibleTabs("ws").map { it.id })
+    }
+
+    @Test
+    fun failedCleanup_keepsHiddenRetryableTombstone(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(stableSnapshot("id-a", "https://a.example")),
+        )
+        repo.markTabForDeletion("id-a", "ws")
+        repo.bumpMarkerAttempts("id-a")
+        // Row cleanup eventually runs via replay; marker stays until success.
+        repo.replayDeletionMarkers("ws")
+        assertTrue(repo.pendingDeletionIds("ws").contains("id-a"))
+        assertTrue(repo.listVisibleTabs("ws").isEmpty())
+        // Success clears the tombstone.
+        repo.removeDeletedTabRow("id-a")
+        repo.clearDeletionMarker("id-a")
+        assertTrue(repo.pendingDeletionIds("ws").isEmpty())
+    }
+
+    @Test
+    fun emptySnapshotAfterLastClose_yieldsZeroRows(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(stableSnapshot("id-a", "https://a.example")),
+        )
+        repo.markTabForDeletion("id-a", "ws")
+        val rows = repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0, emptyList(),
+        )
+        assertTrue(rows.isEmpty())
+        assertTrue(dao.listTabs("ws").isEmpty())
+    }
+}

@@ -70,6 +70,33 @@ interface BrowserDao {
     @Transaction
     suspend fun deleteWorkspaceCoordinated(workspaceId: String) {
         deleteTabsForWorkspace(workspaceId)
+        deleteMarkersForWorkspace(workspaceId)
         deleteWorkspaceRow(workspaceId)
     }
+
+    // --- Durable deletion/ownership markers (replayed before tabs exposed). ---
+
+    @Upsert
+    suspend fun upsertDeletionMarker(marker: TabDeletionMarker)
+
+    @Query("SELECT * FROM tab_deletion_markers WHERE id = :tabId")
+    suspend fun getDeletionMarker(tabId: String): TabDeletionMarker?
+
+    @Query("SELECT * FROM tab_deletion_markers WHERE workspace_id = :workspaceId")
+    suspend fun listDeletionMarkers(workspaceId: String): List<TabDeletionMarker>
+
+    @Query("SELECT * FROM tab_deletion_markers")
+    suspend fun listAllDeletionMarkers(): List<TabDeletionMarker>
+
+    @Query("DELETE FROM tab_deletion_markers WHERE id = :tabId")
+    suspend fun deleteDeletionMarker(tabId: String)
+
+    @Query("DELETE FROM tab_deletion_markers WHERE workspace_id = :workspaceId")
+    suspend fun deleteMarkersForWorkspace(workspaceId: String)
+
+    @Query("UPDATE tab_deletion_markers SET attempts = attempts + 1 WHERE id = :tabId")
+    suspend fun bumpMarkerAttempts(tabId: String)
+
+    @Query("SELECT * FROM tabs WHERE id = :tabId")
+    suspend fun getTab(tabId: String): TabEntity?
 }

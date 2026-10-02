@@ -85,6 +85,23 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         super.onDestroyView()
     }
 
+    fun focusUrlInput() {
+        if (::urlBar.isInitialized) {
+            urlBar.post {
+                urlBar.requestFocus()
+                try {
+                    urlBar.selectAll()
+                } catch (_: Exception) {
+                }
+                try {
+                    val imm = context?.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.showSoftInput(urlBar, InputMethodManager.SHOW_IMPLICIT)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     fun updateUrlText(url: String?) {
         if (::urlBar.isInitialized) {
             val current = urlBar.text?.toString()

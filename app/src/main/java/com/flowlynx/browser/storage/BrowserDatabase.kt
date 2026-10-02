@@ -6,8 +6,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 
 @Database(
-    entities = [WorkspaceEntity::class, TabEntity::class],
-    version = 1,
+    entities = [WorkspaceEntity::class, TabEntity::class, TabDeletionMarker::class],
+    version = 2,
     exportSchema = false,
 )
 abstract class BrowserDatabase : RoomDatabase() {

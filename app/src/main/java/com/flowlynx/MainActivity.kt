@@ -1,6 +1,7 @@
 package com.flowlynx
 
 import android.os.Bundle
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.flowlynx.browser.tabs.TabsSheet
 import com.flowlynx.browser.toolbar.ToolbarFragment
@@ -30,14 +31,14 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             supportFragmentManager.findFragmentById(R.id.toolbar_fragment) as ToolbarFragment
         toolbarFragment.listener = this
 
-        attachSession(coordinator.activeTab().session)
-        toolbarFragment.updateUrlText(coordinator.activeTab().currentUrl)
+        attachActiveSession()
+        toolbarFragment.updateUrlText(coordinator.activeTabOrNull()?.currentUrl ?: "")
         toolbarFragment.updateToolbarButtons(
             coordinator.activeWorkspace().emoji,
-            coordinator.activeWorkspace().tabs.size
+            coordinator.visibleTabCount()
         )
-        if (coordinator.activeTab().currentUrl.isEmpty()) {
-            coordinator.navigate("https://duckduckgo.com")
+        if (coordinator.activeTabOrNull()?.session == null) {
+            toolbarFragment.focusUrlInput()
         }
     }
 
@@ -82,7 +83,18 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         super.onDestroy()
     }
 
-    private fun attachSession(session: GeckoSession) {
+    private fun attachSession(session: GeckoSession?) {
+        if (session == null) {
+            try {
+                geckoView.session?.setActive(false)
+            } catch (_: Exception) {
+            }
+            try {
+                geckoView.releaseSession()
+            } catch (_: Exception) {
+            }
+            return
+        }
         val current = try {
             geckoView.session
         } catch (_: Exception) {
@@ -115,14 +127,20 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
     }
 
+    private fun attachActiveSession() {
+        attachSession(coordinator.activeTabOrNull()?.session)
+    }
+
     private fun refreshToolbar() {
         val workspace = coordinator.activeWorkspace()
-        toolbarFragment.updateUrlText(coordinator.activeTab().currentUrl)
-        toolbarFragment.updateToolbarButtons(workspace.emoji, workspace.tabs.size)
+        toolbarFragment.updateUrlText(coordinator.activeTabOrNull()?.currentUrl ?: "")
+        toolbarFragment.updateToolbarButtons(workspace.emoji, coordinator.visibleTabCount())
     }
 
     override fun onGoCLicked(url: String) {
         coordinator.navigate(url)
+        attachActiveSession()
+        refreshToolbar()
     }
 
     override fun onBackClicked() {
@@ -141,12 +159,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             tabs = coordinator.activeWorkspace().tabs,
             onTabSelected = { index ->
                 coordinator.switchToTab(index)
-                attachSession(coordinator.activeTab().session)
+                attachActiveSession()
                 refreshToolbar()
             },
             onNewTabClicked = {
                 coordinator.createTab()
-                attachSession(coordinator.activeTab().session)
+                attachActiveSession()
                 refreshToolbar()
             },
             onTabClosed = { index ->
@@ -155,11 +173,23 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 val closingSession = coordinator.activeWorkspace().tabs.getOrNull(index)?.session
                 coordinator.closeTab(index)
                 if (closingActive && closingSession != null && geckoView.session === closingSession) {
-                    geckoView.releaseSession()
+                    try {
+                        geckoView.releaseSession()
+                    } catch (_: Exception) {
+                    }
                 }
-                attachSession(coordinator.activeTab().session)
+                attachActiveSession()
                 refreshToolbar()
-            }
+            },
+            onTabDuplicated = { index ->
+                coordinator.duplicateTab(index)
+                attachActiveSession()
+                refreshToolbar()
+            },
+            onTabMoved = { from, to ->
+                coordinator.moveTab(from, to)
+                refreshToolbar()
+            },
         )
         sheet.show(supportFragmentManager, "TabsSheet")
     }
@@ -170,12 +200,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             activeWorkspaceIndex = coordinator.workspaceIndex,
             onWorkspaceSwitched = { index ->
                 coordinator.switchToWorkspace(index)
-                attachSession(coordinator.activeTab().session)
+                attachActiveSession()
                 refreshToolbar()
             },
             onNewWorkspaceClicked = {
                 coordinator.createWorkspace()
-                attachSession(coordinator.activeTab().session)
+                attachActiveSession()
                 refreshToolbar()
             }
         )
@@ -191,6 +221,24 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     override fun onToolbarStateChanged(emoji: String, tabCount: Int) {
         runOnUiThread {
             toolbarFragment.updateToolbarButtons(emoji, tabCount)
+        }
+    }
+
+    override fun onFocusUrlInput() {
+        runOnUiThread {
+            try {
+                toolbarFragment.focusUrlInput()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun onDuplicateBlocked(reason: String) {
+        runOnUiThread {
+            try {
+                Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
+            } catch (_: Exception) {
+            }
         }
     }
 }

@@ -11,6 +11,7 @@ import com.flowlynx.browser.storage.SafeNavigationUrl
 import com.flowlynx.browser.storage.TabSnapshot
 import com.flowlynx.browser.storage.WorkspaceEntity
 import com.flowlynx.browser.tabs.Tab
+import com.flowlynx.browser.tabs.TabSessionCoordinator
 import com.flowlynx.browser.workspaces.Workspace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,9 +20,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
+import java.io.File
 import java.util.UUID
 
 class FlowlynxApp : Application() {
@@ -29,6 +32,8 @@ class FlowlynxApp : Application() {
     interface UiCallbacks {
         fun onUrlChanged(url: String?)
         fun onToolbarStateChanged(emoji: String, tabCount: Int)
+        fun onFocusUrlInput()
+        fun onDuplicateBlocked(reason: String)
     }
 
     var uiCallbacks: UiCallbacks? = null
@@ -46,6 +51,12 @@ class FlowlynxApp : Application() {
         private set
     var storedWorkspaces: StateFlow<List<WorkspaceEntity>>? = null
         private set
+
+    val tabCoordinator = TabSessionCoordinator()
+    private var poolOverride: Int = 0
+    private var activeSeq: Long = 0L
+
+    fun effectiveSessionBound(): Int = tabCoordinator.effectiveBound(poolOverride)
 
     override fun onCreate() {
         super.onCreate()
@@ -75,6 +86,45 @@ class FlowlynxApp : Application() {
         metadataScope.launch {
             runCatching { repository.seedDefaultWorkspace(seedId, seedName, seedEmoji) }
             runCatching { appPreferences?.ensureActiveWorkspacePointer(seedId) }
+            runCatching { replayDeletionMarkersBeforeExpose() }
+            // Pool override may only lower the bound below 3, never raise it.
+            try {
+                appPreferences?.maxActiveSessions?.collect { poolOverride = it }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Replay durable deletion markers before tabs are exposed; retry failed cleanup. */
+    suspend fun replayDeletionMarkersBeforeExpose() {
+        val repository = metadataRepository ?: return
+        for (workspace in workspaces) {
+            val hidden: Set<String> = try {
+                repository.replayDeletionMarkers(workspace.id.toString())
+            } catch (_: Exception) {
+                continue
+            }
+            if (hidden.isEmpty()) continue
+            // Never resurrect: drop tombstoned tabs from memory, retry file cleanup on IO.
+            val tombstoned = workspace.tabs.filter { it.id.toString() in hidden }
+            workspace.tabs.removeAll(tombstoned.toSet())
+            for (tab in tombstoned) {
+                withContext(Dispatchers.Main) {
+                    try {
+                        tab.session?.close()
+                    } catch (_: Exception) {
+                    }
+                    tab.session = null
+                }
+                cleanupTabFiles(tab.id)
+                try {
+                    repository.bumpMarkerAttempts(tab.id.toString())
+                } catch (_: Exception) {
+                }
+            }
+            workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(
+                0, maxOf(0, workspace.tabs.size - 1),
+            )
         }
     }
 
@@ -84,45 +134,49 @@ class FlowlynxApp : Application() {
         val emoji: String,
         val sortOrder: Int,
         val tabs: List<TabSnapshot>,
-        val activeTabIndex: Int
+        val activeTabId: String?,
     )
 
     fun persistMetadataSnapshot() {
         val repository = metadataRepository ?: return
         val preferences = appPreferences
         val snapshot = workspaces.mapIndexed { index, workspace ->
+            val visible = workspace.tabs.filterNot { it.pendingDelete }
+            val activeId = workspace.activeTabOrNull()?.id?.toString()
             PersistedWorkspace(
                 id = workspace.id.toString(),
                 name = workspace.name,
                 emoji = workspace.emoji,
                 sortOrder = index,
-                tabs = workspace.tabs.map { tab ->
+                tabs = visible.map { tab ->
                     val safe = SafeNavigationUrl.produce(tab.currentUrl) ?: ""
-                    TabSnapshot(safe, SafeNavigationUrl.domainLabel(safe))
+                    TabSnapshot(safe, SafeNavigationUrl.domainLabel(safe), stableId = tab.id.toString())
                 },
-                activeTabIndex = workspace.activeTabIndex
+                activeTabId = activeId,
             )
         }
         val activeId = workspaces.getOrNull(workspaceIndex)?.id?.toString()
         metadataScope.launch {
             runCatching {
-                snapshot.forEach { persisted ->
-                    val rowIds = repository.saveWorkspaceSnapshot(
-                        persisted.id,
-                        persisted.name,
-                        persisted.emoji,
-                        WorkspaceEntity.THEME_SYSTEM,
-                        persisted.sortOrder,
-                        persisted.tabs
-                    )
-                    val activeRowId = if (rowIds.isEmpty()) {
-                        null
-                    } else {
-                        rowIds.getOrNull(persisted.activeTabIndex.coerceIn(rowIds.indices))
+                tabCoordinator.serialized {
+                    snapshot.forEach { persisted ->
+                        val rowIds = repository.saveWorkspaceSnapshot(
+                            persisted.id,
+                            persisted.name,
+                            persisted.emoji,
+                            WorkspaceEntity.THEME_SYSTEM,
+                            persisted.sortOrder,
+                            persisted.tabs,
+                        )
+                        val visibleIds = persisted.tabs.mapNotNull { it.stableId }
+                        val activeRowId = persisted.activeTabId?.let { stable ->
+                            val position = visibleIds.indexOf(stable)
+                            if (position != -1) rowIds.getOrNull(position) else null
+                        } ?: rowIds.firstOrNull()
+                        preferences?.setActiveTabId(persisted.id, activeRowId)
                     }
-                    preferences?.setActiveTabId(persisted.id, activeRowId)
+                    if (activeId != null) preferences?.setActiveWorkspaceId(activeId)
                 }
-                if (activeId != null) preferences?.setActiveWorkspaceId(activeId)
             }
         }
     }
@@ -134,14 +188,13 @@ class FlowlynxApp : Application() {
             name = "Default",
             emoji = "\uD83D\uDCBC",
             tabs = mutableListOf(),
-            activeTabIndex = 0
+            activeTabIndex = 0,
         )
         workspaces.add(default)
         workspaceIndex = 0
-        val tab = Tab(createNewSession(default.id), "")
-        default.tabs.add(tab)
+        // Empty entry: no session allocated until navigation.
+        default.tabs.add(Tab(currentUrl = ""))
         default.activeTabIndex = 0
-        tab.session.setActive(true)
     }
 
     fun activeWorkspace(): Workspace {
@@ -150,31 +203,53 @@ class FlowlynxApp : Application() {
         return workspaces[workspaceIndex]
     }
 
-    fun activeTab(): Tab {
-        val workspace = activeWorkspace()
-        check(workspace.tabs.isNotEmpty()) { "No tab available" }
-        workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(workspace.tabs.indices)
-        return workspace.tabs[workspace.activeTabIndex]
+    fun hasTabs(): Boolean = try {
+        activeWorkspace().tabs.any { !it.pendingDelete }
+    } catch (_: Exception) {
+        false
     }
 
-    fun createNewSession(contextId: UUID): GeckoSession {
+    fun activeTabOrNull(): Tab? = try {
+        activeWorkspace().activeTabOrNull()
+    } catch (_: Exception) {
+        null
+    }
+
+    fun activeTab(): Tab {
+        val workspace = activeWorkspace()
+        val tab = workspace.activeTabOrNull()
+            ?: throw IllegalStateException("No tab available")
+        return tab
+    }
+
+    fun residentSessionCount(): Int =
+        workspaces.sumOf { ws -> ws.tabs.count { it.session != null && !it.pendingDelete } }
+
+    fun createNewSession(contextId: UUID, owner: Tab? = null): GeckoSession {
         requireMainThread()
         val settings = GeckoSessionSettings.Builder()
             .contextId(contextId.toString())
             .build()
         val newSession = GeckoSession(settings)
+        val ownerId = owner?.id
+        val creationGeneration = owner?.generation ?: 0L
         newSession.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(
                 sess: GeckoSession,
                 url: String?,
                 p2: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
-                p3: Boolean
+                p3: Boolean,
             ) {
                 val (workspace, tabIndex) = findTab(sess)
                 if (workspace != null && tabIndex != -1) {
-                    workspace.tabs[tabIndex].currentUrl = url ?: ""
+                    val tab = workspace.tabs[tabIndex]
+                    // Generation gate: stale callbacks after close are rejected.
+                    if (tab.pendingDelete) return
+                    if (ownerId != null && tab.id != ownerId) return
+                    if (tab.generation != creationGeneration) return
+                    tab.currentUrl = url ?: ""
                 }
-                if (runCatching { sess == activeTab().session }.getOrDefault(false)) {
+                if (runCatching { sess == activeTabOrNull()?.session }.getOrDefault(false)) {
                     uiCallbacks?.onUrlChanged(url)
                 }
             }
@@ -183,7 +258,11 @@ class FlowlynxApp : Application() {
             override fun onTitleChange(sess: GeckoSession, title: String?) {
                 val (workspace, tabIndex) = findTab(sess)
                 if (workspace != null && tabIndex != -1) {
-                    workspace.tabs[tabIndex].title = title ?: ""
+                    val tab = workspace.tabs[tabIndex]
+                    if (tab.pendingDelete) return
+                    if (ownerId != null && tab.id != ownerId) return
+                    if (tab.generation != creationGeneration) return
+                    tab.title = title ?: ""
                 }
             }
         }
@@ -191,103 +270,318 @@ class FlowlynxApp : Application() {
         return newSession
     }
 
+    /** Ensure [tab] has a live session, evicting the oldest inactive one at the bound. */
+    private fun ensureSessionForTab(workspace: Workspace, tab: Tab): GeckoSession? {
+        if (tab.session != null || tab.pendingDelete) return tab.session
+        val bound = effectiveSessionBound()
+        if (residentSessionCount() >= bound) {
+            val activeId = activeTabOrNull()?.id
+            val victim = workspaces
+                .flatMap { it.tabs }
+                .filter { it.session != null && !it.pendingDelete && it.id != tab.id && it.id != activeId }
+                .minByOrNull { it.lastActiveSeq }
+                ?: workspaces.flatMap { it.tabs }
+                    .firstOrNull { it.session != null && !it.pendingDelete && it.id != tab.id && it.id != activeId }
+                ?: return null
+            // Victim close completes before the replacement opens.
+            try {
+                victim.session?.setActive(false)
+            } catch (_: Exception) {
+            }
+            try {
+                victim.session?.close()
+            } catch (_: Exception) {
+            }
+            victim.session = null
+        }
+        val session = try {
+            createNewSession(workspace.id, tab)
+        } catch (_: Exception) {
+            return null
+        }
+        tab.session = session
+        return session
+    }
+
     fun navigate(input: String) {
         requireMainThread()
         val target = resolveNavigationUrl(input) ?: return
-        val tab = activeTab()
-        tab.session.loadUri(target)
+        var workspace = activeWorkspace()
+        var tab = workspace.activeTabOrNull()
+        if (tab == null) {
+            // Empty workspace: create the entry, then navigate it.
+            val fresh = Tab(currentUrl = "")
+            workspace.tabs.add(fresh)
+            workspace.activeTabIndex = workspace.tabs.lastIndex
+            tab = fresh
+        }
+        val session = ensureSessionForTab(workspace, tab)
+        if (session == null) {
+            // No safe session (at bound with no victim, or open failed): keep empty card.
+            tab.currentUrl = target
+            tab.lastActiveSeq = ++activeSeq
+            uiCallbacks?.onUrlChanged(tab.currentUrl)
+            uiCallbacks?.onFocusUrlInput()
+            persistMetadataSnapshot()
+            return
+        }
+        tab.session?.setActive(true)
+        try {
+            session.loadUri(target)
+        } catch (_: Exception) {
+        }
         tab.currentUrl = target
+        tab.lastActiveSeq = ++activeSeq
     }
 
     fun goBack() {
         requireMainThread()
-        activeTab().session.goBack()
+        try {
+            activeTabOrNull()?.session?.goBack()
+        } catch (_: Exception) {
+        }
     }
 
     fun goForward() {
         requireMainThread()
-        activeTab().session.goForward()
+        try {
+            activeTabOrNull()?.session?.goForward()
+        } catch (_: Exception) {
+        }
     }
 
+    /** New tab: empty entry with focused URL input, no session until navigation. */
     fun createTab(): Tab {
         requireMainThread()
         val workspace = activeWorkspace()
-        val newTab = Tab(createNewSession(workspace.id), "")
-        workspace.tabs.getOrNull(workspace.activeTabIndex)?.session?.setActive(false)
+        workspace.activeTabOrNull()?.session?.let {
+            try {
+                it.setActive(false)
+            } catch (_: Exception) {
+            }
+        }
+        val newTab = Tab(currentUrl = "")
         workspace.tabs.add(newTab)
         workspace.activeTabIndex = workspace.tabs.lastIndex
-        newTab.session.setActive(true)
+        newTab.lastActiveSeq = ++activeSeq
         notifyToolbarState()
         persistMetadataSnapshot()
+        uiCallbacks?.onUrlChanged("")
+        uiCallbacks?.onFocusUrlInput()
         return newTab
+    }
+
+    /**
+     * Safe-URL-only duplicate. On success the duplicate (fresh UUID) becomes
+     * active with focused URL input and fresh same-context navigation.
+     * Returns null + user-visible explanation when the source URL is unsafe.
+     */
+    fun duplicateTab(sourceIndex: Int): Tab? {
+        requireMainThread()
+        val workspace = activeWorkspace()
+        val visible = workspace.tabs.filterNot { it.pendingDelete }
+        val source = visible.getOrNull(sourceIndex)
+            ?: workspace.tabs.getOrNull(sourceIndex)
+            ?: return null
+        val safe = SafeNavigationUrl.produce(source.currentUrl)
+        if (safe == null) {
+            val reason = "Cannot duplicate this tab: no safe web address to copy."
+            uiCallbacks?.onDuplicateBlocked(reason)
+            return null
+        }
+        workspace.activeTabOrNull()?.session?.let {
+            try {
+                it.setActive(false)
+            } catch (_: Exception) {
+            }
+        }
+        val duplicate = Tab(currentUrl = safe)
+        // Insert directly after the source, then activate it.
+        val sourcePos = workspace.tabs.indexOfFirst { it.id == source.id }
+        if (sourcePos != -1) {
+            workspace.tabs.add(sourcePos + 1, duplicate)
+            workspace.activeTabIndex = sourcePos + 1
+        } else {
+            workspace.tabs.add(duplicate)
+            workspace.activeTabIndex = workspace.tabs.lastIndex
+        }
+        duplicate.lastActiveSeq = ++activeSeq
+        // Fresh same-context navigation using only the safe URL (no history/form/scroll).
+        val session = ensureSessionForTab(workspace, duplicate)
+        if (session != null) {
+            try {
+                session.loadUri(safe)
+            } catch (_: Exception) {
+            }
+            duplicate.currentUrl = safe
+        }
+        notifyToolbarState()
+        persistMetadataSnapshot()
+        uiCallbacks?.onUrlChanged(duplicate.currentUrl)
+        uiCallbacks?.onFocusUrlInput()
+        return duplicate
+    }
+
+    /** Stable reorder; active identity follows the active tab id. */
+    fun moveTab(fromVisibleIndex: Int, toVisibleIndex: Int) {
+        requireMainThread()
+        val workspace = activeWorkspace()
+        workspace.reorderVisible(fromVisibleIndex, toVisibleIndex)
+        notifyToolbarState()
+        persistMetadataSnapshot()
     }
 
     fun switchToTab(newTabIndex: Int) {
         requireMainThread()
         val workspace = activeWorkspace()
         if (newTabIndex !in workspace.tabs.indices) return
+        val target = workspace.tabs[newTabIndex]
+        if (target.pendingDelete) return
         if (workspace.activeTabIndex in workspace.tabs.indices) {
             if (newTabIndex == workspace.activeTabIndex) return
-            workspace.tabs[workspace.activeTabIndex].session.setActive(false)
+            workspace.activeTabOrNull()?.session?.let {
+                try {
+                    it.setActive(false)
+                } catch (_: Exception) {
+                }
+            }
         }
         workspace.activeTabIndex = newTabIndex
-        workspace.tabs[newTabIndex].session.setActive(true)
+        // Nonresident tabs reopen via safe URL; no safe URL -> empty card with URL input.
+        if (target.session == null) {
+            val safe = SafeNavigationUrl.revalidate(target.currentUrl.ifEmpty { null })
+            if (safe != null) {
+                target.currentUrl = safe
+                val session = ensureSessionForTab(workspace, target)
+                if (session != null) {
+                    try {
+                        session.loadUri(safe)
+                    } catch (_: Exception) {
+                    }
+                }
+            } else if (target.currentUrl.isNotEmpty()) {
+                target.currentUrl = ""
+            }
+        }
+        target.lastActiveSeq = ++activeSeq
+        target.session?.let {
+            try {
+                it.setActive(true)
+            } catch (_: Exception) {
+            }
+        }
         notifyToolbarState()
         persistMetadataSnapshot()
-        uiCallbacks?.onUrlChanged(workspace.tabs[newTabIndex].currentUrl)
+        uiCallbacks?.onUrlChanged(target.currentUrl)
+        if (target.session == null) uiCallbacks?.onFocusUrlInput()
     }
 
+    /**
+     * Permanent close with generation gate + durable deletion marker.
+     * Session cleanup runs on Main, file cleanup on IO, then row/pointer
+     * removal. Closing the last tab exposes the empty workspace (zero sessions).
+     */
     fun closeTab(tabIndex: Int) {
         requireMainThread()
         val workspace = activeWorkspace()
         if (tabIndex !in workspace.tabs.indices) return
         val tabToClose = workspace.tabs[tabIndex]
+        if (tabToClose.pendingDelete) return
         val closingActive = tabIndex == workspace.activeTabIndex
+        val tabId = tabToClose.id.toString()
+        val workspaceId = workspace.id.toString()
+        // Invalidate generations so stale callbacks are rejected; hide immediately.
+        tabToClose.generation += 1
+        tabToClose.pendingDelete = true
         if (closingActive) {
-            tabToClose.session.setActive(false)
+            try {
+                tabToClose.session?.setActive(false)
+            } catch (_: Exception) {
+            }
         }
-        tabToClose.session.close()
+        try {
+            tabToClose.session?.close()
+        } catch (_: Exception) {
+        }
+        tabToClose.session = null
         workspace.tabs.removeAt(tabIndex)
         if (workspace.tabs.isEmpty()) {
-            val newTab = Tab(createNewSession(workspace.id), "")
-            workspace.tabs.add(newTab)
             workspace.activeTabIndex = 0
-            newTab.session.setActive(true)
         } else {
             if (closingActive) {
                 workspace.activeTabIndex = maxOf(0, tabIndex - 1)
-                workspace.tabs[workspace.activeTabIndex].session.setActive(true)
+                    .coerceIn(workspace.tabs.indices)
             } else if (tabIndex < workspace.activeTabIndex) {
                 workspace.activeTabIndex -= 1
             }
+            workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(workspace.tabs.indices)
+            if (closingActive) {
+                workspace.tabs.getOrNull(workspace.activeTabIndex)?.let {
+                    it.lastActiveSeq = ++activeSeq
+                    try {
+                        it.session?.setActive(true)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
         }
-        workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(workspace.tabs.indices)
         notifyToolbarState()
         persistMetadataSnapshot()
-        uiCallbacks?.onUrlChanged(workspace.tabs[workspace.activeTabIndex].currentUrl)
+        uiCallbacks?.onUrlChanged(workspace.activeTabOrNull()?.currentUrl ?: "")
+        if (!hasTabs()) uiCallbacks?.onFocusUrlInput()
+        // Durable marker first, then files on IO, then row removal; failures stay tombstoned.
+        val repository = metadataRepository
+        if (repository != null) {
+            metadataScope.launch {
+                runCatching {
+                    tabCoordinator.serialized {
+                        repository.markTabForDeletion(tabId, workspaceId)
+                        cleanupTabFiles(tabToClose.id)
+                        repository.removeDeletedTabRow(tabId)
+                        repository.clearDeletionMarker(tabId)
+                    }
+                }.onFailure {
+                    runCatching { repository.bumpMarkerAttempts(tabId) }
+                }
+            }
+        }
+    }
+
+    private fun cleanupTabFiles(tabId: UUID) {
+        try {
+            val dir = File(filesDir, "sessions/${tabId}")
+            if (dir.exists()) dir.deleteRecursively()
+        } catch (_: Exception) {
+        }
     }
 
     fun createWorkspace(
         name: String = "New Workspace",
-        emoji: String = "\u2620\uFE0F"
+        emoji: String = "\u2620\uFE0F",
     ): Workspace {
         requireMainThread()
-        runCatching { activeTab() }.getOrNull()?.session?.setActive(false)
+        runCatching { activeTabOrNull() }.getOrNull()?.session?.let {
+            try {
+                it.setActive(false)
+            } catch (_: Exception) {
+            }
+        }
         val newWorkspace = Workspace(
             name = name,
             emoji = emoji,
             tabs = mutableListOf(),
-            activeTabIndex = 0
+            activeTabIndex = 0,
         )
         workspaces.add(newWorkspace)
         workspaceIndex = workspaces.lastIndex
-        val newTab = Tab(createNewSession(newWorkspace.id), "")
+        val newTab = Tab(currentUrl = "")
         newWorkspace.tabs.add(newTab)
         newWorkspace.activeTabIndex = 0
-        newTab.session.setActive(true)
+        newTab.lastActiveSeq = ++activeSeq
         notifyToolbarState()
         persistMetadataSnapshot()
         uiCallbacks?.onUrlChanged(newTab.currentUrl)
+        uiCallbacks?.onFocusUrlInput()
         return newWorkspace
     }
 
@@ -295,41 +589,65 @@ class FlowlynxApp : Application() {
         requireMainThread()
         if (newIndex == workspaceIndex) return
         if (newIndex !in workspaces.indices) return
-        runCatching { activeTab() }.getOrNull()?.session?.setActive(false)
+        runCatching { activeTabOrNull() }.getOrNull()?.session?.let {
+            try {
+                it.setActive(false)
+            } catch (_: Exception) {
+            }
+        }
         workspaceIndex = newIndex
         val workspace = activeWorkspace()
         if (workspace.tabs.isEmpty()) {
-            val newTab = Tab(createNewSession(workspace.id), "")
-            workspace.tabs.add(newTab)
+            workspace.tabs.add(Tab(currentUrl = ""))
             workspace.activeTabIndex = 0
         } else {
             workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(workspace.tabs.indices)
         }
-        activeTab().session.setActive(true)
+        activeTabOrNull()?.let {
+            it.lastActiveSeq = ++activeSeq
+            try {
+                it.session?.setActive(true)
+            } catch (_: Exception) {
+            }
+        }
         notifyToolbarState()
         persistMetadataSnapshot()
-        uiCallbacks?.onUrlChanged(activeTab().currentUrl)
+        uiCallbacks?.onUrlChanged(activeTabOrNull()?.currentUrl ?: "")
+        if (activeTabOrNull()?.session == null) uiCallbacks?.onFocusUrlInput()
     }
 
     fun activateForeground() {
         requireMainThread()
         if (workspaces.isEmpty()) return
-        if (activeWorkspace().tabs.isEmpty()) return
-        val foreground = activeTab().session
+        val foreground = activeTabOrNull()?.session ?: return
         for (workspace in workspaces) {
             for (tab in workspace.tabs) {
-                if (tab.session != foreground) {
-                    tab.session.setActive(false)
+                val sess = tab.session ?: continue
+                if (sess != foreground) {
+                    try {
+                        sess.setActive(false)
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
-        foreground.setActive(true)
+        try {
+            foreground.setActive(true)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun visibleTabCount(): Int = try {
+        activeWorkspace().tabs.count { !it.pendingDelete }
+    } catch (_: Exception) {
+        0
     }
 
     fun notifyToolbarState() {
         if (workspaces.isEmpty()) return
         val workspace = activeWorkspace()
-        uiCallbacks?.onToolbarStateChanged(workspace.emoji, workspace.tabs.size)
+        val count = workspace.tabs.count { !it.pendingDelete }
+        uiCallbacks?.onToolbarStateChanged(workspace.emoji, count)
     }
 
     private fun findTab(sess: GeckoSession): Pair<Workspace?, Int> {

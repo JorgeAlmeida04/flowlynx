@@ -19,6 +19,7 @@ class MetadataRepositoryTest {
     private class FakeBrowserDao : BrowserDao {
         val workspaces = LinkedHashMap<String, WorkspaceEntity>()
         val tabs = LinkedHashMap<String, TabEntity>()
+        val markers = LinkedHashMap<String, TabDeletionMarker>()
         var workspaceUpserts = 0
         var bulkUpdates = 0
 
@@ -76,6 +77,33 @@ class MetadataRepositoryTest {
                 tabs[id]?.let { tabs[id] = it.copy(lastAccessedAt = accessedAt) }
             }
         }
+
+        override suspend fun upsertDeletionMarker(marker: TabDeletionMarker) {
+            markers[marker.id] = marker
+        }
+
+        override suspend fun getDeletionMarker(tabId: String): TabDeletionMarker? =
+            markers[tabId]
+
+        override suspend fun listDeletionMarkers(workspaceId: String): List<TabDeletionMarker> =
+            markers.values.filter { it.workspaceId == workspaceId }
+
+        override suspend fun listAllDeletionMarkers(): List<TabDeletionMarker> =
+            markers.values.toList()
+
+        override suspend fun deleteDeletionMarker(tabId: String) {
+            markers.remove(tabId)
+        }
+
+        override suspend fun deleteMarkersForWorkspace(workspaceId: String) {
+            markers.entries.removeIf { it.value.workspaceId == workspaceId }
+        }
+
+        override suspend fun bumpMarkerAttempts(tabId: String) {
+            markers[tabId]?.let { markers[tabId] = it.copy(attempts = it.attempts + 1) }
+        }
+
+        override suspend fun getTab(tabId: String): TabEntity? = tabs[tabId]
 
         private fun listTabsSync(workspaceId: String): List<TabEntity> =
             tabs.values.filter { it.workspaceId == workspaceId }.sortedBy { it.sortOrder }
@@ -145,13 +173,16 @@ class MetadataRepositoryTest {
     fun deleteWorkspace_removesWorkspaceAndItsTabs(): Unit = runBlocking {
         val dao = FakeBrowserDao()
         val repo = repository(dao)
-        repo.saveWorkspaceSnapshot(
+        val ids = repo.saveWorkspaceSnapshot(
             "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
             listOf(snapshot("https://a.example"), snapshot("https://b.example")),
         )
+        repo.markTabForDeletion(ids[0], "ws")
         repo.deleteWorkspace("ws")
         assertTrue(dao.listWorkspaces().isEmpty())
         assertTrue(dao.listTabs("ws").isEmpty())
+        assertTrue(repo.pendingDeletionIds("ws").isEmpty())
+        assertTrue(dao.listDeletionMarkers("ws").isEmpty())
     }
 
     @Test
