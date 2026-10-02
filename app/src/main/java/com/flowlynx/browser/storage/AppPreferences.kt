@@ -132,6 +132,30 @@ class AppPreferences(private val context: Context) {
         }
     }
 
+    /**
+     * Post-delete pointer fixup: drop the per-workspace tab pointer for the
+     * deleted workspace, move the active pointer to the first remaining
+     * standard workspace by order (or remove it when nothing remains), and
+     * clear the Inbox pointer when it named the deleted workspace.
+     */
+    suspend fun clearWorkspacePointerState(
+        deletedWorkspaceId: String,
+        remainingOrderedIds: List<String>,
+    ) = editPreferences { prefs ->
+        prefs.remove(activeTabKey(deletedWorkspaceId))
+        if (prefs[ACTIVE_WORKSPACE_ID] == deletedWorkspaceId) {
+            val fallback = resolvePointer(remainingOrderedIds, null)
+            if (fallback != null) {
+                prefs[ACTIVE_WORKSPACE_ID] = fallback
+            } else {
+                prefs.remove(ACTIVE_WORKSPACE_ID)
+            }
+        }
+        if (prefs[DEFAULT_INBOX_WORKSPACE_ID] == deletedWorkspaceId) {
+            prefs.remove(DEFAULT_INBOX_WORKSPACE_ID)
+        }
+    }
+
     private suspend fun editPreferences(block: (MutablePreferences) -> Unit) =
         withContext(Dispatchers.IO) {
             context.flowlynxStore.edit(block)

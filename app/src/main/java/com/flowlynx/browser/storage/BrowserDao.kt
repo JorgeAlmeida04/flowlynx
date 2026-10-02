@@ -71,6 +71,9 @@ interface BrowserDao {
     suspend fun deleteWorkspaceCoordinated(workspaceId: String) {
         deleteTabsForWorkspace(workspaceId)
         deleteMarkersForWorkspace(workspaceId)
+        // Orphan from 1.8 B9/E3: pending-dismiss holds for the deleted
+        // workspace must go with it so a killed batch never resurrects rows.
+        deletePendingDismissesForWorkspace(workspaceId)
         deleteWorkspaceRow(workspaceId)
     }
 
@@ -125,4 +128,23 @@ interface BrowserDao {
 
     @Query("UPDATE tab_pending_dismiss SET attempts = attempts + 1 WHERE id = :tabId")
     suspend fun bumpPendingDismissAttempts(tabId: String)
+
+    // --- Durable workspace deletion tombstones (replayed before expose). ---
+    // Standard metadata only: workspace UUID plus timestamps/retry counter.
+    // No labels, emoji, URLs, or browsing state.
+
+    @Upsert
+    suspend fun upsertWorkspaceMarker(marker: WorkspaceDeletionMarker)
+
+    @Query("SELECT * FROM workspace_deletion_markers WHERE id = :workspaceId")
+    suspend fun getWorkspaceMarker(workspaceId: String): WorkspaceDeletionMarker?
+
+    @Query("SELECT * FROM workspace_deletion_markers")
+    suspend fun listWorkspaceMarkers(): List<WorkspaceDeletionMarker>
+
+    @Query("DELETE FROM workspace_deletion_markers WHERE id = :workspaceId")
+    suspend fun deleteWorkspaceMarker(workspaceId: String)
+
+    @Query("UPDATE workspace_deletion_markers SET attempts = attempts + 1 WHERE id = :workspaceId")
+    suspend fun bumpWorkspaceMarkerAttempts(workspaceId: String)
 }

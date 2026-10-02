@@ -74,6 +74,25 @@ class MetadataSchemaTest {
         )
     }
 
+    @Test
+    fun database_tracksWorkspaceDeletionTombstone() {
+        // Room's @Database/@Entity annotations are CLASS retention, so the
+        // entity list cannot be read at runtime. Guard the v4 marker table
+        // the same way instead: structural-only columns plus DAO wiring.
+        val fields = instanceFields(WorkspaceDeletionMarker::class.java)
+        assertEquals(setOf("id", "createdAt", "attempts"), fields)
+        assertNoForbiddenColumns(fields)
+        val daoMethods = BrowserDao::class.java.methods.map { it.name }.toSet()
+        assertTrue(
+            "BrowserDao must expose workspace tombstone writes",
+            daoMethods.contains("upsertWorkspaceMarker"),
+        )
+        assertTrue(
+            "BrowserDao must expose workspace tombstone replay",
+            daoMethods.contains("listWorkspaceMarkers"),
+        )
+    }
+
     private fun instanceFields(type: Class<*>): Set<String> =
         type.declaredFields
             .filterNot { it.isSynthetic || Modifier.isStatic(it.modifiers) || it.name == "Companion" }

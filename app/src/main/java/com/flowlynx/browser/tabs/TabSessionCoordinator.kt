@@ -351,6 +351,49 @@ class TabSessionCoordinator(
         markerIds: Set<UUID>,
     ): List<UUID> = orderedIds.filterNot { it in markerIds }
 
+    // --- Workspace-delete generation fencing (story 2.1). ---
+    //
+    // A confirmed workspace delete fences its id before hiding rows: stale
+    // tab callbacks, checkpoint commits, and snapshot writes whose workspace
+    // is fenced are rejected so deleted rows never resurrect. The fence is
+    // permanent for the process; durability comes from the workspace
+    // tombstone markers replayed before exposure.
+
+    private val fencedWorkspaces: MutableSet<String> = mutableSetOf()
+
+    /** Fence a workspace id; stale writers for it are rejected from here on. */
+    fun fenceWorkspaceDelete(workspaceId: String) {
+        synchronized(fencedWorkspaces) { fencedWorkspaces.add(workspaceId) }
+    }
+
+    /** Remove a fence (tests and aborted deletes only; confirmed deletes stay fenced). */
+    fun unfenceWorkspace(workspaceId: String) {
+        synchronized(fencedWorkspaces) { fencedWorkspaces.remove(workspaceId) }
+    }
+
+    fun isWorkspaceFenced(workspaceId: String): Boolean =
+        synchronized(fencedWorkspaces) { workspaceId in fencedWorkspaces }
+
+    fun fencedWorkspaceIds(): Set<String> =
+        synchronized(fencedWorkspaces) { fencedWorkspaces.toSet() }
+
+    /** Deleting the last standard workspace is blocked, even concurrently. */
+    fun canDeleteWorkspace(workspaceCount: Int): Boolean = workspaceCount > 1
+
+    /** Stable workspace reorder; out-of-range input keeps the original order. */
+    fun reorderWorkspaceIds(ids: List<String>, fromIndex: Int, toIndex: Int): List<String> {
+        if (fromIndex !in ids.indices || toIndex !in ids.indices) return ids
+        if (fromIndex == toIndex) return ids
+        val mutable = ids.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        return mutable
+    }
+
+    /** First-by-order fallback after delete, or null when nothing remains. */
+    fun nextWorkspaceAfterDelete(orderedIds: List<String>, deletedId: String): String? =
+        orderedIds.firstOrNull { it != deletedId }
+
     // --- Rolling pending-dismiss batch (story 1.8, pure-JVM). ---
     //
     // Dismiss hides entries behind one 4000 ms monotonic Undo window; a new

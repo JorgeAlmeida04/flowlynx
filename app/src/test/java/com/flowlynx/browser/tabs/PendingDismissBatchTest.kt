@@ -221,6 +221,29 @@ class PendingDismissBatchTest {
         override suspend fun bumpPendingDismissAttempts(tabId: String) {}
 
         override suspend fun getTab(tabId: String): com.flowlynx.browser.storage.TabEntity? = tabs[tabId]
+
+        // Workspace tombstones (story 2.1).
+        val workspaceMarkers = LinkedHashMap<String, com.flowlynx.browser.storage.WorkspaceDeletionMarker>()
+
+        override suspend fun upsertWorkspaceMarker(marker: com.flowlynx.browser.storage.WorkspaceDeletionMarker) {
+            workspaceMarkers[marker.id] = marker
+        }
+
+        override suspend fun getWorkspaceMarker(workspaceId: String): com.flowlynx.browser.storage.WorkspaceDeletionMarker? =
+            workspaceMarkers[workspaceId]
+
+        override suspend fun listWorkspaceMarkers(): List<com.flowlynx.browser.storage.WorkspaceDeletionMarker> =
+            workspaceMarkers.values.toList()
+
+        override suspend fun deleteWorkspaceMarker(workspaceId: String) {
+            workspaceMarkers.remove(workspaceId)
+        }
+
+        override suspend fun bumpWorkspaceMarkerAttempts(workspaceId: String) {
+            workspaceMarkers[workspaceId]?.let {
+                workspaceMarkers[workspaceId] = it.copy(attempts = it.attempts + 1)
+            }
+        }
     }
 
     @Test

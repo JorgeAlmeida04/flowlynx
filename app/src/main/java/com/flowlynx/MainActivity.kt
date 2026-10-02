@@ -448,7 +448,57 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 coordinator.createWorkspace()
                 attachActiveSession()
                 refreshToolbar()
-            }
+            },
+            onCreateWorkspace = { name, emoji ->
+                try {
+                    coordinator.createWorkspace(name, emoji)
+                } catch (_: Exception) {
+                    Toast.makeText(this, "Could not create workspace.", Toast.LENGTH_SHORT).show()
+                }
+                attachActiveSession()
+                refreshToolbar()
+            },
+            onRenameWorkspace = { index, name, emoji ->
+                val id = coordinator.workspaces.getOrNull(index)?.id
+                if (id == null) {
+                    Toast.makeText(this, "Workspace not found.", Toast.LENGTH_SHORT).show()
+                } else if (!coordinator.renameWorkspace(id, name, emoji)) {
+                    Toast.makeText(this, "Could not save workspace.", Toast.LENGTH_SHORT).show()
+                }
+                refreshToolbar()
+            },
+            onMoveWorkspace = { from, to ->
+                coordinator.reorderWorkspaces(from, to)
+                refreshToolbar()
+            },
+            onDeleteWorkspace = { index ->
+                val target = coordinator.workspaces.getOrNull(index)
+                if (target == null) {
+                    Toast.makeText(this, "Workspace not found.", Toast.LENGTH_SHORT).show()
+                } else {
+                    val doomedSession = target.tabs.mapNotNull { it.session }.toSet() +
+                        setOfNotNull(coordinator.activeTabOrNull()?.session)
+                    val deleted = coordinator.deleteWorkspace(target.id)
+                    if (!deleted) {
+                        Toast.makeText(
+                            this,
+                            "Cannot delete the last workspace.",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    } else {
+                        // Detach the view if it showed a session from the deleted workspace.
+                        try {
+                            val current = geckoView.session
+                            if (current != null && current in doomedSession) {
+                                geckoView.releaseSession()
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                attachActiveSession()
+                refreshToolbar()
+            },
         )
         sheet.show(supportFragmentManager, "WorkspacesSheet")
     }

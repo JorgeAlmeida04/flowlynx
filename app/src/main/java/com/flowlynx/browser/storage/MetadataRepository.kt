@@ -1,5 +1,6 @@
 package com.flowlynx.browser.storage
 
+import com.flowlynx.browser.workspaces.WorkspaceManager
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -168,9 +169,139 @@ class MetadataRepository(
         writeGate.withLock { dao.deleteWorkspaceCoordinated(workspaceId) }
     }
 
+    /**
+     * Guarded rename: order-stable metadata update preserving sort order,
+     * theme, and creation time. Callers validate via `WorkspaceManager`
+     * before invoking; blank/oversized input is rejected here too.
+     */
+    suspend fun renameWorkspace(
+        workspaceId: String,
+        name: String,
+        emoji: String,
+        now: Long = System.currentTimeMillis(),
+    ): Boolean = withContext(ioDispatcher) {
+        val trimmedName = name.trim()
+        val trimmedEmoji = emoji.trim()
+        if (trimmedName.isEmpty() || trimmedName.length > 50) return@withContext false
+        if (WorkspaceManager.validateEmoji(trimmedEmoji) != null) return@withContext false
+        writeGate.withLock {
+            val prior = dao.getWorkspace(workspaceId) ?: return@withLock false
+            dao.upsertWorkspace(
+                prior.copy(name = trimmedName, emoji = trimmedEmoji, updatedAt = now),
+            )
+            true
+        }
+    }
+
+    /**
+     * Stable reorder: rewrites `sortOrder` for the given ids in order.
+     * Unknown ids are ignored; workspaces not listed keep their relative
+     * order after the listed ones.
+     */
+    suspend fun reorderWorkspaces(orderedIds: List<String>) = withContext(ioDispatcher) {
+        writeGate.withLock {
+            val existing = dao.listWorkspaces().associateBy { it.id }
+            val now = System.currentTimeMillis()
+            val listed = orderedIds.distinct().filter { it in existing }
+            val unlisted = existing.values
+                .filterNot { it.id in listed.toSet() }
+                .sortedBy { it.sortOrder }
+            val finalOrder = listed + unlisted.map { it.id }
+            finalOrder.forEachIndexed { index, id ->
+                val prior = existing[id] ?: return@forEachIndexed
+                if (prior.sortOrder != index) {
+                    dao.upsertWorkspace(prior.copy(sortOrder = index, updatedAt = now))
+                }
+            }
+        }
+    }
+
+    /** Explicit pending-dismiss cleanup for a deleted workspace (1.8 B9/E3 orphan). */
+    suspend fun deletePendingDismissesForWorkspace(workspaceId: String) =
+        withContext(ioDispatcher) {
+            writeGate.withLock { dao.deletePendingDismissesForWorkspace(workspaceId) }
+        }
+
     suspend fun deleteTab(tabId: String) = withContext(ioDispatcher) {
         writeGate.withLock { dao.deleteTab(tabId) }
     }
+
+    // --- Durable workspace deletion tombstones ---
+
+    /** Write the workspace tombstone before hiding/removing its rows. */
+    suspend fun markWorkspaceForDeletion(
+        workspaceId: String,
+        now: Long = System.currentTimeMillis(),
+    ) = withContext(ioDispatcher) {
+        writeGate.withLock {
+            // Preserve retry attempts across re-marks so repeated deletes
+            // do not reset the hidden retry counter.
+            val priorAttempts = try {
+                dao.getWorkspaceMarker(workspaceId)?.attempts
+            } catch (_: Exception) {
+                null
+            }
+            dao.upsertWorkspaceMarker(
+                WorkspaceDeletionMarker(workspaceId, now, attempts = priorAttempts ?: 0),
+            )
+        }
+    }
+
+    suspend fun clearWorkspaceMarker(workspaceId: String) = withContext(ioDispatcher) {
+        writeGate.withLock { dao.deleteWorkspaceMarker(workspaceId) }
+    }
+
+    suspend fun bumpWorkspaceMarkerAttempts(workspaceId: String) = withContext(ioDispatcher) {
+        writeGate.withLock { dao.bumpWorkspaceMarkerAttempts(workspaceId) }
+    }
+
+    suspend fun pendingWorkspaceDeletionIds(): Set<String> =
+        withContext(ioDispatcher) {
+            dao.listWorkspaceMarkers().map { it.id }.toSet()
+        }
+
+    /**
+     * Replay-before-expose for workspace tombstones: any workspace whose id
+     * is marked has its tabs, pending holds, and tab markers removed with
+     * its row, then stays hidden via the returned id set until
+     * [clearWorkspaceMarker] succeeds. Never resurrects deleted rows.
+     */
+    suspend fun replayWorkspaceMarkers(): Set<String> =
+        withContext(ioDispatcher) {
+            writeGate.withLock {
+                val markers = dao.listWorkspaceMarkers().map { it.id }.toSet()
+                if (markers.isEmpty()) return@withLock emptySet()
+                // Only confirmed deletions (row verifiably gone) are
+                // reported hidden; failed row deletes stay out so the next
+                // replay retries them instead of hiding live rows.
+                val confirmed = LinkedHashSet<String>()
+                for (workspaceId in markers) {
+                    try {
+                        dao.deleteTabsForWorkspace(workspaceId)
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        dao.deletePendingDismissesForWorkspace(workspaceId)
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        dao.deleteMarkersForWorkspace(workspaceId)
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        dao.deleteWorkspaceRow(workspaceId)
+                    } catch (_: Exception) {
+                    }
+                    val gone = try {
+                        dao.getWorkspace(workspaceId) == null
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (gone) confirmed.add(workspaceId)
+                }
+                confirmed
+            }
+        }
 
     // --- Durable deletion/ownership markers ---
 

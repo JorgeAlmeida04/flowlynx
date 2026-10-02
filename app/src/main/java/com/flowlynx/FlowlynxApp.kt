@@ -113,6 +113,15 @@ class FlowlynxApp : Application() {
         val batchEpoch: Long,
     )
 
+    /** Live tab flags snapshotted before a workspace delete closes sessions; restored if the durable last-row guard aborts. */
+    private data class DeletedTabState(
+        val tab: Tab,
+        val pendingDelete: Boolean,
+        val generation: Long,
+        val session: GeckoSession?,
+        val latestStateCopy: String?,
+    )
+
     private val pendingDismissals = mutableListOf<PendingDismissEntry>()
     private var pendingBatchEpoch: Long = 0L
     @Volatile private var pendingExpiryUptime: Long = 0L
@@ -201,7 +210,8 @@ class FlowlynxApp : Application() {
 
     /** Verified-playing entry: preempts any prior pin before acquiring. */
     private fun handleVerifiedAudioPlaying(tabId: UUID, callbackGeneration: Long, media: MediaSession) {
-        val tab = findTabById(tabId)?.second ?: return
+        val (ownerWorkspace, tab) = findTabById(tabId) ?: return
+        if (tabCoordinator.isWorkspaceFenced(ownerWorkspace.id.toString())) return
         if (tab.pendingDelete || tab.pendingDismiss) return
         if (tab.generation != callbackGeneration) return
         audioMediaSessions[tabId] = media
@@ -262,7 +272,8 @@ class FlowlynxApp : Application() {
 
     /** Store the latest media session without pinning (`onActivated` is not playback). */
     private fun trackAudioMediaSession(tabId: UUID, callbackGeneration: Long, media: MediaSession) {
-        val tab = findTabById(tabId)?.second ?: return
+        val (ownerWorkspace, tab) = findTabById(tabId) ?: return
+        if (tabCoordinator.isWorkspaceFenced(ownerWorkspace.id.toString())) return
         if (tab.pendingDelete || tab.pendingDismiss) return
         if (tab.generation != callbackGeneration) return
         audioMediaSessions[tabId] = media
@@ -507,6 +518,69 @@ class FlowlynxApp : Application() {
         }
     }
 
+    /**
+     * Replay durable workspace tombstones before workspaces are exposed.
+     * Fenced workspaces are dropped from memory with resident sessions
+     * closed on Main and files retried on IO; failures keep the hidden
+     * marker for retry and never resurrect rows. Runs first in the startup
+     * dispatcher so deleted workspaces/tabs never appear.
+     */
+    suspend fun replayWorkspaceDeletionsBeforeExpose() {
+        val repository = metadataRepository ?: return
+        val hidden: Set<String> = try {
+            repository.replayWorkspaceMarkers()
+        } catch (_: Exception) {
+            return
+        }
+        if (hidden.isEmpty()) return
+        for (workspaceId in hidden) {
+            tabCoordinator.fenceWorkspaceDelete(workspaceId)
+        }
+        // Never resurrect: drop tombstoned workspaces from memory, close
+        // resident sessions on Main, retry file cleanup on IO.
+        val tombstoned = workspaces.filter { it.id.toString() in hidden }
+        for (workspace in tombstoned) {
+            for (tab in workspace.tabs) {
+                withContext(Dispatchers.Main) {
+                    try {
+                        tab.session?.setActive(false)
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        tab.session?.close()
+                    } catch (_: Exception) {
+                    }
+                    tab.session = null
+                }
+                cleanupTabFiles(tab.id)
+            }
+        }
+        workspaces.removeAll(tombstoned.toSet())
+        pendingDismissals.removeAll { it.workspaceId.toString() in hidden }
+        workspaceIndex = workspaceIndex.coerceIn(
+            0, maxOf(0, workspaces.size - 1),
+        )
+        for (workspace in workspaces) {
+            workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(
+                0, maxOf(0, workspace.tabs.size - 1),
+            )
+        }
+        for (workspaceId in hidden) {
+            // Rows are gone via the coordinated replay above and files were
+            // retried; stray leftovers also fall to the cold-start stray
+            // sweep. Clearing here exposes nothing (rows never resurrect).
+            try {
+                repository.clearWorkspaceMarker(workspaceId)
+            } catch (_: Exception) {
+                // Stays hidden for retry; never resurrects.
+                try {
+                    repository.bumpWorkspaceMarkerAttempts(workspaceId)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     /** Replay durable deletion markers before tabs are exposed; retry failed cleanup. */
     suspend fun replayDeletionMarkersBeforeExpose() {
         val repository = metadataRepository ?: return
@@ -586,6 +660,11 @@ class FlowlynxApp : Application() {
     private fun ensureStartupHandlers() {
         if (startupHandlersRegistered) return
         startupHandlersRegistered = true
+        // Workspace tombstones replay first so deleted workspaces (and
+        // their tabs) never appear; tab markers and pending commits follow.
+        tabCoordinator.registerStartupHandler("workspace-deletion-markers") {
+            replayWorkspaceDeletionsBeforeExpose()
+        }
         tabCoordinator.registerStartupHandler("tab-deletion-markers") {
             replayDeletionMarkersBeforeExpose()
         }
@@ -995,6 +1074,8 @@ class FlowlynxApp : Application() {
             ) {
                 val (workspace, tabIndex) = findTab(sess)
                 if (workspace != null && tabIndex != -1) {
+                    // Fenced workspace: stale callback after delete is rejected.
+                    if (tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return
                     val tab = workspace.tabs[tabIndex]
                     // Generation gate: stale callbacks after close are rejected.
                     if (tab.pendingDelete || tab.pendingDismiss) return
@@ -1013,6 +1094,7 @@ class FlowlynxApp : Application() {
             override fun onTitleChange(sess: GeckoSession, title: String?) {
                 val (workspace, tabIndex) = findTab(sess)
                 if (workspace != null && tabIndex != -1) {
+                    if (tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return
                     val tab = workspace.tabs[tabIndex]
                     if (tab.pendingDelete || tab.pendingDismiss) return
                     if (ownerId != null && tab.id != ownerId) return
@@ -1037,6 +1119,8 @@ class FlowlynxApp : Application() {
                 if (copyString.length > MAX_STATE_COPY_CHARS) return
                 val (workspace, tabIndex) = findTab(sess)
                 val tab = if (workspace != null && tabIndex != -1) {
+                    // Fenced workspace: stale snapshot after delete is rejected.
+                    if (tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return
                     workspace.tabs[tabIndex]
                 } else if (owner != null) {
                     owner
@@ -2286,6 +2370,11 @@ class FlowlynxApp : Application() {
         emoji: String = "\u2620\uFE0F",
     ): Workspace {
         requireMainThread()
+        val validationError =
+            com.flowlynx.browser.workspaces.WorkspaceManager.validateWorkspaceInput(name, emoji)
+        require(validationError == null) { validationError ?: "Invalid workspace" }
+        val validatedName = name.trim()
+        val validatedEmoji = emoji.trim()
         runCatching { activeTabOrNull() }.getOrNull()?.let { previous ->
             try {
                 requestCheckpoint(previous)
@@ -2299,8 +2388,8 @@ class FlowlynxApp : Application() {
             }
         }
         val newWorkspace = Workspace(
-            name = name,
-            emoji = emoji,
+            name = validatedName,
+            emoji = validatedEmoji,
             tabs = mutableListOf(),
             activeTabIndex = 0,
         )
@@ -2352,6 +2441,322 @@ class FlowlynxApp : Application() {
         persistMetadataSnapshot()
         uiCallbacks?.onUrlChanged(activeTabOrNull()?.currentUrl ?: "")
         if (activeTabOrNull()?.session == null) uiCallbacks?.onFocusUrlInput()
+    }
+
+    // --- Standard workspace management (story 2.1). ---
+    //
+    // In-sheet create/rename/reorder with validated labels plus confirmed
+    // deletion backed by coordinated tombstone cleanup. All in-memory ops
+    // are Main-confined; durable work runs serialized off Main. Deletion of
+    // the last standard workspace is blocked, including under concurrent
+    // commands (Main confinement serializes the decision; the IO gate
+    // rechecks before cascading).
+
+    /** First validation error for the pair, or null when both validate. Nothing saves on error. */
+    fun validateWorkspaceInput(name: String, emoji: String): String? =
+        com.flowlynx.browser.workspaces.WorkspaceManager.validateWorkspaceInput(name, emoji)
+
+    /**
+     * Order-stable rename plus emoji edit. Invalid input is rejected with
+     * prior values kept; selection never moves on rename alone.
+     */
+    fun renameWorkspace(workspaceId: UUID, name: String, emoji: String): Boolean {
+        requireMainThread()
+        if (validateWorkspaceInput(name, emoji) != null) return false
+        val workspace = workspaces.firstOrNull { it.id == workspaceId } ?: return false
+        val trimmedName = name.trim()
+        val trimmedEmoji = emoji.trim()
+        if (workspace.name == trimmedName && workspace.emoji == trimmedEmoji) return true
+        workspace.name = trimmedName
+        workspace.emoji = trimmedEmoji
+        notifyToolbarState()
+        persistMetadataSnapshot()
+        val repository = metadataRepository
+        if (repository != null) {
+            metadataScope.launch {
+                runCatching {
+                    tabCoordinator.serialized {
+                        // Fenced workspaces never accept metadata writes.
+                        if (tabCoordinator.isWorkspaceFenced(workspaceId.toString())) return@serialized
+                        repository.renameWorkspace(workspaceId.toString(), trimmedName, trimmedEmoji)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    /**
+     * Stable reorder by position: ids, ownership, and the active selection
+     * are preserved; only order commits.
+     */
+    fun reorderWorkspaces(fromIndex: Int, toIndex: Int) {
+        requireMainThread()
+        if (fromIndex !in workspaces.indices || toIndex !in workspaces.indices) return
+        if (fromIndex == toIndex) return
+        val activeId = runCatching { activeWorkspace().id }.getOrNull()
+        val moved = workspaces.removeAt(fromIndex)
+        workspaces.add(toIndex, moved)
+        if (activeId != null) {
+            val pos = workspaces.indexOfFirst { it.id == activeId }
+            if (pos != -1) workspaceIndex = pos
+        }
+        workspaceIndex = workspaceIndex.coerceIn(workspaces.indices)
+        notifyToolbarState()
+        persistMetadataSnapshot()
+        val repository = metadataRepository
+        if (repository != null) {
+            val ordered = workspaces.map { it.id.toString() }
+            metadataScope.launch {
+                runCatching {
+                    tabCoordinator.serialized { repository.reorderWorkspaces(ordered) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Confirmed deletion with no tab Undo window. Hides the workspace/tabs
+     * immediately behind a durable tombstone that fences every writer,
+     * stops audio, closes all resident sessions on Main, removes
+     * recovery/temp/legacy-preview files on IO, requests a void Gecko
+     * context clear before the DAO cascade, and clears active-tab/Inbox
+     * pointers with first-by-order fallback. Returns false (blocking) when
+     * this is the last standard workspace or the id is unknown.
+     */
+    fun deleteWorkspace(workspaceId: UUID): Boolean {
+        requireMainThread()
+        if (!tabCoordinator.canDeleteWorkspace(workspaces.size)) return false
+        val position = workspaces.indexOfFirst { it.id == workspaceId }
+        if (position == -1) return false
+        if (!tabCoordinator.canDeleteWorkspace(workspaces.size)) return false
+        val wsId = workspaceId.toString()
+        val victim = workspaces[position]
+        val wasActive = position == workspaceIndex
+        // Fence first: stale callbacks/files can never resurrect deleted rows.
+        tabCoordinator.fenceWorkspaceDelete(wsId)
+        // Snapshot live flags before the Main close loop so a durable-guard
+        // abort can restore the workspace with live (not dead) tabs.
+        val victimTabStates = (victim.tabs +
+            pendingDismissals.filter { it.workspaceId == workspaceId }.map { it.tab })
+            .distinctBy { it.id }
+            .map { tab ->
+                DeletedTabState(
+                    tab = tab,
+                    pendingDelete = tab.pendingDelete,
+                    generation = tab.generation,
+                    session = tab.session,
+                    latestStateCopy = tab.latestStateCopy,
+                )
+            }
+        // Main: stop audio, close every resident session, hide immediately.
+        val victimTabIds = (victim.tabs.map { it.id } +
+            pendingDismissals.filter { it.workspaceId == workspaceId }.map { it.tab.id })
+            .distinct()
+        for (tab in victim.tabs.toList()) {
+            pauseAndReleasePinForClosing(tab.id)
+            tab.generation += 1
+            tab.pendingDelete = true
+            tab.pendingDismiss = false
+            tab.latestStateCopy = null
+            pendingCheckpoints.remove(tab.id)
+            try {
+                tab.session?.setActive(false)
+            } catch (_: Exception) {
+            }
+            try {
+                tab.session?.close()
+            } catch (_: Exception) {
+            }
+            tab.session = null
+        }
+        for (entry in pendingDismissals.filter { it.workspaceId == workspaceId }) {
+            pauseAndReleasePinForClosing(entry.tab.id)
+            entry.tab.generation += 1
+            entry.tab.pendingDelete = true
+            entry.tab.pendingDismiss = false
+            entry.tab.latestStateCopy = null
+            pendingCheckpoints.remove(entry.tab.id)
+            try {
+                entry.tab.session?.setActive(false)
+            } catch (_: Exception) {
+            }
+            try {
+                entry.tab.session?.close()
+            } catch (_: Exception) {
+            }
+            entry.tab.session = null
+        }
+        // Workspace deletes carry no tab Undo window: drop holds outright.
+        pendingDismissals.removeAll { it.workspaceId == workspaceId }
+        workspaces.removeAt(position)
+        // Selection fixup: a deleted active workspace falls back to the
+        // first remaining standard workspace by order; otherwise the
+        // selection shifts to track the same workspace.
+        workspaceIndex = when {
+            workspaces.isEmpty() -> 0
+            wasActive -> 0
+            position < workspaceIndex -> (workspaceIndex - 1).coerceIn(workspaces.indices)
+            else -> workspaceIndex.coerceIn(workspaces.indices)
+        }
+        for (workspace in workspaces) {
+            workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(
+                0, maxOf(0, workspace.tabs.size - 1),
+            )
+        }
+        notifyToolbarState()
+        persistMetadataSnapshot()
+        try {
+            uiCallbacks?.onUrlChanged(activeWorkspace().activeTabOrNull()?.currentUrl ?: "")
+        } catch (_: Exception) {
+            uiCallbacks?.onUrlChanged("")
+        }
+        if (!hasTabs()) uiCallbacks?.onFocusUrlInput()
+        // IO under the serialized gate: tombstone, files, void context
+        // clear, cascade, pointer/Inbox fixup. Failures keep the hidden
+        // marker for retry and never resurrect.
+        val repository = metadataRepository
+        val preferences = appPreferences
+        metadataScope.launch {
+            runCatching {
+                tabCoordinator.serialized {
+                    if (repository == null) return@serialized
+                    // Durable tombstone first so an interruption replays.
+                    try {
+                        repository.markWorkspaceForDeletion(wsId)
+                    } catch (_: Exception) {
+                    }
+                    // Defense in depth for concurrent commands: never
+                    // cascade the last durable standard row.
+                    val durable = try {
+                        repository.listWorkspacesOrdered()
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (durable == null) {
+                        // Unreadable durable state: never cascade blind. Keep
+                        // the hidden tombstone and retry on the next attempt.
+                        try {
+                            repository.bumpWorkspaceMarkerAttempts(wsId)
+                        } catch (_: Exception) {
+                        }
+                        return@serialized
+                    }
+                    if (durable.none { it.id == wsId }) {
+                        // Already gone: finish pointers/marker only.
+                        finishWorkspaceDeletePointers(preferences, wsId)
+                        try {
+                            repository.clearWorkspaceMarker(wsId)
+                        } catch (_: Exception) {
+                        }
+                        return@serialized
+                    }
+                    if (durable.size <= 1 && durable.any { it.id == wsId }) {
+                        // Last durable row wins the race: abort the cascade,
+                        // keep the tombstone hidden for retry, and restore
+                        // the in-memory entry on Main to avoid divergence.
+                        try {
+                            repository.bumpWorkspaceMarkerAttempts(wsId)
+                        } catch (_: Exception) {
+                        }
+                        withContext(Dispatchers.Main) {
+                            runCatching { restoreWorkspaceAfterAbortedDelete(victim, position, victimTabStates) }
+                        }
+                        return@serialized
+                    }
+                    for (tabId in victimTabIds) {
+                        try {
+                            cleanupTabFiles(tabId)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    // Void Gecko context clear: fire-and-forget request, never
+                    // presented as awaitable completion (no such API exists).
+                    requestGeckoContextClear(wsId)
+                    try {
+                        repository.deletePendingDismissesForWorkspace(wsId)
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        repository.deleteWorkspace(wsId)
+                    } catch (_: Exception) {
+                        try {
+                            repository.bumpWorkspaceMarkerAttempts(wsId)
+                        } catch (_: Exception) {
+                        }
+                        return@serialized
+                    }
+                    finishWorkspaceDeletePointers(preferences, wsId)
+                    try {
+                        repository.clearWorkspaceMarker(wsId)
+                    } catch (_: Exception) {
+                        try {
+                            repository.bumpWorkspaceMarkerAttempts(wsId)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }.onFailure {
+                if (repository != null) {
+                    runCatching { repository.bumpWorkspaceMarkerAttempts(wsId) }
+                }
+            }
+        }
+        return true
+    }
+
+    /** Restore an in-memory workspace when the durable last-row guard aborts. Must run on Main. */
+    private fun restoreWorkspaceAfterAbortedDelete(
+        victim: Workspace,
+        position: Int,
+        tabStates: List<DeletedTabState>,
+    ) {
+        tabCoordinator.unfenceWorkspace(victim.id.toString())
+        for (state in tabStates) {
+            state.tab.pendingDelete = state.pendingDelete
+            state.tab.generation = state.generation
+            state.tab.session = state.session
+            state.tab.latestStateCopy = state.latestStateCopy
+        }
+        val at = position.coerceIn(0, workspaces.size)
+        if (workspaces.none { it.id == victim.id }) {
+            workspaces.add(at, victim)
+        }
+        workspaceIndex = workspaceIndex.coerceIn(workspaces.indices)
+        notifyToolbarState()
+        persistMetadataSnapshot()
+    }
+
+    private suspend fun finishWorkspaceDeletePointers(
+        preferences: AppPreferences?,
+        wsId: String,
+    ) {
+        if (preferences == null) return
+        // Remaining order is the durable order minus the deleted id; when
+        // durable reads fail, fall back to the in-memory order.
+        val remaining = try {
+            metadataRepository?.listWorkspacesOrdered()?.map { it.id }
+                ?.filterNot { it == wsId }
+        } catch (_: Exception) {
+            null
+        } ?: workspaces.map { it.id.toString() }
+        try {
+            preferences.clearWorkspacePointerState(wsId, remaining)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Void Gecko context-clear request for a deleted workspace id. There is
+     * deliberately no awaitable completion: the result is never observed,
+     * so this is a fire-and-forget request issued before the DAO cascade.
+     * Never throws.
+     */
+    private fun requestGeckoContextClear(contextId: String) {
+        try {
+            runCatching { runtime.storageController.clearDataForSessionContext(contextId) }
+        } catch (_: Exception) {
+        }
     }
 
     fun activateForeground() {
