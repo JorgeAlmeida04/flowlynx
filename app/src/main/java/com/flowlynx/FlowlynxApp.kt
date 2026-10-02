@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import com.flowlynx.browser.NavigationRouter
@@ -35,6 +36,7 @@ import kotlinx.coroutines.withTimeout
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.MediaSession
 import java.io.File
 import java.util.Collections
 import java.util.UUID
@@ -75,6 +77,20 @@ class FlowlynxApp : Application() {
         private set
     /** Future single audio-pin ID protected from eviction (story 1.6 owns media). */
     @Volatile var audioPinTabId: UUID? = null
+    /**
+     * Generation captured when the single audio pin was acquired.
+     * Media-delegate callbacks whose generation drifted are rejected as stale.
+     */
+    @Volatile private var audioPinGeneration: Long = -1L
+    /** Audio wake-lock held only for the pinned tab lifetime (at most one). */
+    private var audioWakeLock: PowerManager.WakeLock? = null
+    /**
+     * Latest verified `MediaSession` per tab, Main-confined. Used to pause
+     * the prior pin on preempt and to pause playback through the earlier
+     * close/evict command before deactivate/detach/close.
+     */
+    private val audioMediaSessions: MutableMap<UUID, MediaSession> =
+        Collections.synchronizedMap(mutableMapOf())
 
     /** Exact pinned engine build checkpoint support is enabled for. */
     val engineBuild: String = SessionCheckpointSanitizer.SUPPORTED_ENGINE_BUILD
@@ -135,6 +151,144 @@ class FlowlynxApp : Application() {
     fun protectedEvictionIds(activeId: UUID?): Set<UUID> {
         val pinned = audioPinTabId
         return if (pinned != null && pinned != activeId) setOf(pinned) else emptySet()
+    }
+
+    /**
+     * Single background-audio pin driven only by verified media-delegate
+     * playback state (`MediaSession.Delegate.onPlay`), never by `setActive`
+     * alone. The pin counts as one ordinary pool slot (still counted by
+     * [residentSessionCount], excluded from victims via
+     * [protectedEvictionIds]); `setActive(false)` stays enforced on the
+     * backgrounded tab. All writers run on Main with generation gating so
+     * stale callbacks after close/evict are rejected.
+     */
+
+    /** Verified-playing entry: preempts any prior pin before acquiring. */
+    private fun handleVerifiedAudioPlaying(tabId: UUID, callbackGeneration: Long, media: MediaSession) {
+        val tab = findTabById(tabId)?.second ?: return
+        if (tab.pendingDelete) return
+        if (tab.generation != callbackGeneration) return
+        audioMediaSessions[tabId] = media
+        val current = audioPinTabId
+        if (current == tabId && audioPinGeneration == tab.generation) {
+            ensureAudioWakeLock()
+            enforceBackgroundInactive(tab)
+            return
+        }
+        if (!tabCoordinator.shouldAcquireAudioPin(
+                currentPinId = current,
+                candidateId = tabId,
+                tabGeneration = tab.generation,
+                callbackGeneration = callbackGeneration,
+                isVerifiedPlaying = true,
+                pendingDelete = tab.pendingDelete,
+            )
+        ) {
+            return
+        }
+        // Preempt: pause the prior stream and release its pin/wake-lock
+        // before the new single pin is set (at most one pin, no dual playback).
+        val prior = tabCoordinator.priorPinToPreempt(current, tabId)
+        if (prior != null) {
+            pauseAudioForTabId(prior)
+            if (audioPinTabId == prior) {
+                audioPinTabId = null
+                audioPinGeneration = -1L
+                audioMediaSessions.remove(prior)
+            }
+            releaseAudioWakeLockIfUnpinned()
+        }
+        // Failed pause still leaves at most one pin: the new verified stream wins.
+        audioPinTabId = tabId
+        audioPinGeneration = tab.generation
+        ensureAudioWakeLock()
+        enforceBackgroundInactive(tab)
+    }
+
+    /** Pause/end/stop/deactivate/close/error clears ownership and releases pin/wake-lock. */
+    private fun handleAudioPlaybackEnded(tabId: UUID, eventGeneration: Long) {
+        val pinned = audioPinTabId ?: return
+        if (!tabCoordinator.shouldClearAudioPin(
+                currentPinId = pinned,
+                eventTabId = tabId,
+                pinGeneration = audioPinGeneration,
+                eventGeneration = eventGeneration,
+                isEndSignal = true,
+            )
+        ) {
+            return
+        }
+        audioPinTabId = null
+        audioPinGeneration = -1L
+        audioMediaSessions.remove(tabId)
+        releaseAudioWakeLockIfUnpinned()
+    }
+
+    /** Store the latest media session without pinning (`onActivated` is not playback). */
+    private fun trackAudioMediaSession(tabId: UUID, callbackGeneration: Long, media: MediaSession) {
+        val tab = findTabById(tabId)?.second ?: return
+        if (tab.pendingDelete) return
+        if (tab.generation != callbackGeneration) return
+        audioMediaSessions[tabId] = media
+    }
+
+    /** Pause via the stored verified media session; never throws. */
+    private fun pauseAudioForTabId(tabId: UUID) {
+        try {
+            audioMediaSessions[tabId]?.pause()
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Earlier close/evict command: pause playback and release pin/wake-lock
+     * before deactivate/detach/close. Unconditional for the closing victim
+     * (its generation was already bumped); late media callbacks afterwards
+     * are rejected by generation gating.
+     */
+    private fun pauseAndReleasePinForClosing(tabId: UUID) {
+        pauseAudioForTabId(tabId)
+        if (audioPinTabId == tabId) {
+            audioPinTabId = null
+            audioPinGeneration = -1L
+        }
+        audioMediaSessions.remove(tabId)
+        releaseAudioWakeLockIfUnpinned()
+    }
+
+    /** Pinned background playback keeps `setActive(false)` enforced. */
+    private fun enforceBackgroundInactive(tab: Tab) {
+        val activeId = runCatching { activeTabOrNull()?.id }.getOrNull()
+        if (tab.id != activeId) {
+            try {
+                tab.session?.setActive(false)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun ensureAudioWakeLock() {
+        try {
+            if (audioWakeLock?.isHeld == true) return
+            val manager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val lock = manager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Flowlynx:audio")
+            lock.setReferenceCounted(false)
+            // Held for the pin lifetime: every exit path (pause/end/stop/
+            // deactivate/close/evict) releases it, so no timeout is used.
+            lock.acquire()
+            audioWakeLock = lock
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseAudioWakeLockIfUnpinned() {
+        if (audioPinTabId != null) return
+        try {
+            audioWakeLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {
+        } finally {
+            audioWakeLock = null
+        }
     }
 
     override fun onCreate() {
@@ -240,6 +394,10 @@ class FlowlynxApp : Application() {
 
     private fun evictVictimForPressure(victim: Tab) {
         if (victim.session == null || victim.pendingDelete) return
+        // Earlier pressure command pauses pinned playback and releases
+        // pin/wake-lock before deactivate/close (pin is normally protected;
+        // this covers generation-drift races).
+        pauseAndReleasePinForClosing(victim.id)
         try {
             requestCheckpoint(victim)
         } catch (_: Exception) {
@@ -444,6 +602,10 @@ class FlowlynxApp : Application() {
         requireMainThread()
         val settings = GeckoSessionSettings.Builder()
             .contextId(contextId.toString())
+            // Explicit background-media config: verified playback may continue
+            // while `setActive(false)` stays enforced; ownership still comes
+            // only from the media-session delegate below, never from setActive.
+            .suspendMediaWhenInactive(false)
             .build()
         val newSession = GeckoSession(settings)
         val ownerId = owner?.id
@@ -510,6 +672,46 @@ class FlowlynxApp : Application() {
                 if (tab.generation != creationGeneration) return
                 if (tab.isPrivate) return
                 tab.latestStateCopy = copyString
+            }
+        }
+        // Verified single background-audio pin: only `onPlay` acquires
+        // ownership; `onActivated`/metadata alone never pins. Pause/stop/
+        // deactivate clear ownership and release pin/wake-lock. Every callback
+        // is generation-gated so stale events after close/evict are rejected.
+        newSession.mediaSessionDelegate = object : MediaSession.Delegate {
+            override fun onActivated(sess: GeckoSession, media: MediaSession) {
+                val id = ownerId ?: findTab(sess).let { (workspace, index) ->
+                    if (workspace != null && index != -1) workspace.tabs[index].id else return
+                }
+                trackAudioMediaSession(id, creationGeneration, media)
+            }
+
+            override fun onPlay(sess: GeckoSession, media: MediaSession) {
+                val id = ownerId ?: findTab(sess).let { (workspace, index) ->
+                    if (workspace != null && index != -1) workspace.tabs[index].id else return
+                }
+                handleVerifiedAudioPlaying(id, creationGeneration, media)
+            }
+
+            override fun onPause(sess: GeckoSession, media: MediaSession) {
+                val id = ownerId ?: findTab(sess).let { (workspace, index) ->
+                    if (workspace != null && index != -1) workspace.tabs[index].id else return
+                }
+                handleAudioPlaybackEnded(id, creationGeneration)
+            }
+
+            override fun onStop(sess: GeckoSession, media: MediaSession) {
+                val id = ownerId ?: findTab(sess).let { (workspace, index) ->
+                    if (workspace != null && index != -1) workspace.tabs[index].id else return
+                }
+                handleAudioPlaybackEnded(id, creationGeneration)
+            }
+
+            override fun onDeactivated(sess: GeckoSession, media: MediaSession) {
+                val id = ownerId ?: findTab(sess).let { (workspace, index) ->
+                    if (workspace != null && index != -1) workspace.tabs[index].id else return
+                }
+                handleAudioPlaybackEnded(id, creationGeneration)
             }
         }
         newSession.open(runtime)
@@ -885,6 +1087,9 @@ class FlowlynxApp : Application() {
         }
         // Victim close completes on Main before the replacement opens.
         // Deactivate-before-activate ordering is preserved by callers.
+        // Earlier evict command pauses pinned playback and releases
+        // pin/wake-lock before deactivate/close (pin is normally protected).
+        pauseAndReleasePinForClosing(victim.id)
         try {
             victim.session?.setActive(false)
         } catch (_: Exception) {
@@ -1262,6 +1467,10 @@ class FlowlynxApp : Application() {
         tabToClose.pendingDelete = true
         tabToClose.latestStateCopy = null
         pendingCheckpoints.remove(tabToClose.id)
+        // Earlier close command pauses playback and releases pin/wake-lock
+        // before deactivate/detach/close. Undo restores entries without
+        // resuming audio (no auto-resume path exists).
+        pauseAndReleasePinForClosing(tabToClose.id)
         if (closingActive) {
             try {
                 tabToClose.session?.setActive(false)

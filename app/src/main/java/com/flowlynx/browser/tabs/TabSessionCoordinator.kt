@@ -190,6 +190,70 @@ class TabSessionCoordinator(
     fun isRecoveryStale(tabGeneration: Long, checkpointGeneration: Long): Boolean =
         tabGeneration != checkpointGeneration
 
+    /**
+     * Single background-audio pin ownership (story 1.6, pure-JVM so the
+     * at-most-one rule is unit-testable without a device audio harness).
+     *
+     * Ownership comes only from verified media-delegate playback state
+     * ([isVerifiedPlaying], i.e. `MediaSession.Delegate.onPlay`), never from
+     * `setActive` alone. The pin consumes one ordinary pool slot: callers
+     * keep it counted in residency and exclude it from victims via the
+     * existing [protectedIds] path ([selectEvictionCandidate]).
+     */
+
+    /** Generation-gated acquire: verified playing, live owner, fresh generation. */
+    fun shouldAcquireAudioPin(
+        currentPinId: UUID?,
+        candidateId: UUID,
+        tabGeneration: Long,
+        callbackGeneration: Long,
+        isVerifiedPlaying: Boolean,
+        pendingDelete: Boolean,
+    ): Boolean {
+        if (!isVerifiedPlaying) return false
+        if (pendingDelete) return false
+        if (tabGeneration != callbackGeneration) return false
+        // Already the single pin: idempotent, no state change.
+        if (currentPinId == candidateId) return false
+        return true
+    }
+
+    /**
+     * Generation-gated clear on pause/end/stop/deactivate/close/error.
+     * Stale events whose generation drifted are rejected; events for a
+     * non-pinned tab never clear another owner's pin.
+     */
+    fun shouldClearAudioPin(
+        currentPinId: UUID?,
+        eventTabId: UUID,
+        pinGeneration: Long,
+        eventGeneration: Long,
+        isEndSignal: Boolean,
+    ): Boolean {
+        if (!isEndSignal) return false
+        val pinned = currentPinId ?: return false
+        if (pinned != eventTabId) return false
+        if (pinGeneration != eventGeneration) return false
+        return true
+    }
+
+    /**
+     * Preempt predecessor: the prior pin whose playback must pause (via its
+     * stored `MediaSession`) and whose pin/wake-lock releases before the new
+     * single pin is set. Null means no predecessor (first pin or reaffirm).
+     */
+    fun priorPinToPreempt(currentPinId: UUID?, newId: UUID): UUID? =
+        if (currentPinId != null && currentPinId != newId) currentPinId else null
+
+    /**
+     * Undo/batch restore never auto-resumes audio: restored entries return
+     * as suspended/reload treatment and wait for explicit user playback.
+     */
+    fun shouldResumeAudioOnUndoRestore(): Boolean = false
+
+    /** Private pins stay RAM-only: no durable exemption is ever granted. */
+    fun shouldPersistAudioPin(isPrivate: Boolean): Boolean = !isPrivate
+
     /** Private snapshot writes are rejected before serialization. */
     fun shouldRejectPrivateWrite(isPrivate: Boolean): Boolean = isPrivate
 
