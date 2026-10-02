@@ -14,6 +14,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.shape.CornerFamily
 import com.google.android.material.shape.ShapeAppearanceModel
+import com.flowlynx.browser.storage.SafeNavigationUrl
 
 // Notice we use BottomSheetDialogFragment here!
 class TabsSheet(
@@ -43,11 +44,26 @@ class TabsSheet(
 
         for ((position, entry) in visible.withIndex()) {
             val (index, tab) = entry
-            val label = if (tab.title.isEmpty()) {
-                if (tab.currentUrl.isEmpty()) "New Tab" else tab.currentUrl
+            val baseLabel = if (tab.title.isEmpty()) {
+                if (tab.currentUrl.isEmpty()) {
+                    "New Tab"
+                } else {
+                    // Never show raw URLs (query/fragment); domain labels only.
+                    val domain = SafeNavigationUrl.domainLabel(
+                        SafeNavigationUrl.produce(tab.currentUrl),
+                    )
+                    if (domain.isEmpty()) "New Tab" else domain
+                }
             } else {
                 tab.title
             }
+            // Recovery quality is independent of residency; surface it honestly.
+            val qualitySuffix = when (tab.recoveryQuality) {
+                com.flowlynx.browser.recovery.RecoveryQuality.CHECKPOINT -> " • Restoring"
+                com.flowlynx.browser.recovery.RecoveryQuality.RELOAD_ONLY -> " • Reloading"
+                else -> ""
+            }
+            val label = baseLabel + qualitySuffix
 
             val tabRow = LinearLayout(requireContext()).apply {
                 orientation = LinearLayout.HORIZONTAL

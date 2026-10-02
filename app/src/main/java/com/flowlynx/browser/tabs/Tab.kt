@@ -1,5 +1,6 @@
 package com.flowlynx.browser.tabs
 
+import com.flowlynx.browser.recovery.RecoveryQuality
 import org.mozilla.geckoview.GeckoSession
 import java.util.UUID
 
@@ -15,6 +16,14 @@ import java.util.UUID
  *   generation mismatches are rejected without UI mutation.
  * - Only safe reopen identifiers derived via SafeNavigationUrl are persisted;
  *   [currentUrl]/[title] (full URLs, titles) are never stored.
+ * - [recoveryQuality] is independent of residency ([session] nullability):
+ *   it records whether an encrypted sanitized checkpoint (CHECKPOINT), a
+ *   safe-URL reload (RELOAD_ONLY), or nothing (NONE) backs recovery.
+ *   [recoveryFallbackUrl] holds only a revalidated safe URL or empty.
+ * - [isPrivate] marks the private privacy class: private snapshots are
+ *   rejected before serialization and never reach file/cache/backup/log.
+ * - [latestStateCopy] is a transient in-memory engine snapshot copy taken on
+ *   Main; it is never persisted, logged, or used as a residency signal.
  */
 data class Tab(
     val id: UUID = UUID.randomUUID(),
@@ -24,6 +33,10 @@ data class Tab(
     var generation: Long = 0L,
     var pendingDelete: Boolean = false,
     var lastActiveSeq: Long = 0L,
+    var isPrivate: Boolean = false,
+    var recoveryQuality: RecoveryQuality = RecoveryQuality.NONE,
+    var recoveryFallbackUrl: String = "",
+    @Transient var latestStateCopy: String? = null,
 ) {
     val hasSession: Boolean get() = session != null
 }

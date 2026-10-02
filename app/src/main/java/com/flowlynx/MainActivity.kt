@@ -16,6 +16,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private lateinit var coordinator: FlowlynxApp
     private lateinit var geckoView: GeckoView
     private lateinit var toolbarFragment: ToolbarFragment
+    private var recoveryStatus: android.widget.TextView? = null
+    private var emptyRecoveryCard: android.view.View? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -27,6 +29,15 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         coordinator.uiCallbacks = this
 
         geckoView = findViewById(R.id.my_geckoview)
+        recoveryStatus = findViewById(R.id.recovery_status)
+        emptyRecoveryCard = findViewById(R.id.empty_recovery_card)
+        findViewById<android.view.View>(R.id.btn_recovery_close)?.setOnClickListener {
+            showEmptyRecovery(false)
+            try {
+                toolbarFragment.focusUrlInput()
+            } catch (_: Exception) {
+            }
+        }
         toolbarFragment =
             supportFragmentManager.findFragmentById(R.id.toolbar_fragment) as ToolbarFragment
         toolbarFragment.listener = this
@@ -129,12 +140,45 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
     private fun attachActiveSession() {
         attachSession(coordinator.activeTabOrNull()?.session)
+        refreshRecoveryUi()
     }
 
     private fun refreshToolbar() {
         val workspace = coordinator.activeWorkspace()
         toolbarFragment.updateUrlText(coordinator.activeTabOrNull()?.currentUrl ?: "")
         toolbarFragment.updateToolbarButtons(workspace.emoji, coordinator.visibleTabCount())
+        refreshRecoveryUi()
+    }
+
+    /** Honest loading text by actual recovery quality; empty card when NONE. */
+    private fun refreshRecoveryUi() {
+        val tab = coordinator.activeTabOrNull()
+        val quality = tab?.recoveryQuality
+        val text = quality?.let { coordinator.loadingTextFor(it) }
+        showRecoveryLoading(text)
+        val showEmpty = tab != null && tab.session == null &&
+            (quality == null || quality == com.flowlynx.browser.recovery.RecoveryQuality.NONE)
+        showEmptyRecovery(showEmpty)
+    }
+
+    private fun showRecoveryLoading(text: String?) {
+        runOnUiThread {
+            val view = recoveryStatus ?: return@runOnUiThread
+            if (text.isNullOrEmpty()) {
+                view.visibility = android.view.View.GONE
+            } else {
+                view.text = text
+                view.contentDescription = text
+                view.visibility = android.view.View.VISIBLE
+            }
+        }
+    }
+
+    private fun showEmptyRecovery(show: Boolean) {
+        runOnUiThread {
+            val card = emptyRecoveryCard ?: return@runOnUiThread
+            card.visibility = if (show) android.view.View.VISIBLE else android.view.View.GONE
+        }
     }
 
     override fun onGoCLicked(url: String) {
@@ -240,5 +284,13 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             } catch (_: Exception) {
             }
         }
+    }
+
+    override fun onRecoveryLoading(text: String?) {
+        showRecoveryLoading(text)
+    }
+
+    override fun onEmptyRecoveryChanged(show: Boolean) {
+        showEmptyRecovery(show)
     }
 }

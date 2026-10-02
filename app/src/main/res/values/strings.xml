@@ -7,4 +7,9 @@
     <string name="desc_menu">Menu</string>
     <string name="url_hint">Search or enter address</string>
     <string name="desc_url">Search or enter address</string>
+    <string name="recovery_restoring">Restoring page…</string>
+    <string name="recovery_reloading">Reloading page…</string>
+    <string name="recovery_empty_title">Nothing to restore</string>
+    <string name="recovery_empty_body">Enter an address above to start browsing.</string>
+    <string name="recovery_close">Close recovery message</string>
 </resources>

@@ -41,6 +41,8 @@ class TabFlowsTest {
         override fun onDuplicateBlocked(reason: String) {
             blockedReasons.add(reason)
         }
+        override fun onRecoveryLoading(text: String?) {}
+        override fun onEmptyRecoveryChanged(show: Boolean) {}
     }
 
     private fun withCallbacks(block: (RecordingCallbacks) -> Unit) {

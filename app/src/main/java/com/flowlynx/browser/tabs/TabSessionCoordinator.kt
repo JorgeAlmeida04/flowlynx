@@ -1,5 +1,6 @@
 package com.flowlynx.browser.tabs
 
+import com.flowlynx.browser.recovery.RecoveryQuality
 import com.flowlynx.browser.storage.SafeNavigationUrl
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -121,6 +122,39 @@ class TabSessionCoordinator(
     /** Stale location/title callbacks (old generation) are rejected. */
     fun isStaleCallback(tabGeneration: Long, callbackGeneration: Long): Boolean =
         tabGeneration != callbackGeneration
+
+    /** Late checkpoint writes whose generation drifted are rejected. */
+    fun isRecoveryStale(tabGeneration: Long, checkpointGeneration: Long): Boolean =
+        tabGeneration != checkpointGeneration
+
+    /** Private snapshot writes are rejected before serialization. */
+    fun shouldRejectPrivateWrite(isPrivate: Boolean): Boolean = isPrivate
+
+    /**
+     * Commit gate for sanitized checkpoints: needs sanitized state, a live
+     * (non-deleted) owner, matching generations, and a standard privacy
+     * class. Residency is intentionally not consulted here.
+     */
+    fun shouldCommitCheckpoint(
+        hasSanitizedState: Boolean,
+        isPrivate: Boolean,
+        tabGeneration: Long,
+        writeGeneration: Long,
+        pendingDelete: Boolean,
+    ): Boolean =
+        hasSanitizedState && !isPrivate && !pendingDelete && tabGeneration == writeGeneration
+
+    /**
+     * Recovery-quality classifier, independent of residency flags: a durable
+     * checkpoint file means CHECKPOINT, otherwise a safe URL means
+     * RELOAD_ONLY, otherwise NONE (empty recovery card).
+     */
+    fun classifyRecovery(hasCheckpointFile: Boolean, hasSafeUrl: Boolean): RecoveryQuality =
+        when {
+            hasCheckpointFile -> RecoveryQuality.CHECKPOINT
+            hasSafeUrl -> RecoveryQuality.RELOAD_ONLY
+            else -> RecoveryQuality.NONE
+        }
 
     /** Marker replay: hide marked ids before tabs are exposed. */
     fun applyMarkerReplay(

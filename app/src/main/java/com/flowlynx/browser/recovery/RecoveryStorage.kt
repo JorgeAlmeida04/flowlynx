@@ -1,0 +1,282 @@
+package com.flowlynx.browser.recovery
+
+import com.flowlynx.browser.storage.SafeNavigationUrl
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.Base64
+import java.util.UUID
+
+/**
+ * Ciphertext-only durable checkpoint store.
+ *
+ * Pure-JVM apart from [File]: crypto goes through [CryptoProvider] so unit
+ * tests inject a fake while production uses Android Keystore AES-GCM. Files
+ * live under `noBackupFilesDir/sessions/<tab-UUID>.state` (never backup,
+ * never Room, never logs).
+ *
+ * Guarantees:
+ * - Private writes rejected before serialization/crypto/file work.
+ * - AES-GCM over UTF-8 sanitized state with fresh nonce; AAD binds
+ *   envelope version, policy version, exact engine build, tab, workspace,
+ *   and generation.
+ * - Temp-file flush + atomic replace; the final rename runs only when the
+ *   caller's liveness check (owner/generation, same serialized gate as
+ *   timeout/deletion) still passes. Failures retain the prior commit and
+ *   reject late writes; timeouts are never labeled success.
+ */
+class RecoveryStorage(
+    private val sessionsDir: File,
+    private val crypto: CryptoProvider,
+    private val policyVersion: Int = SafeNavigationUrl.POLICY_VERSION,
+    private val engineBuild: String = SessionCheckpointSanitizer.SUPPORTED_ENGINE_BUILD,
+) {
+
+    interface CryptoProvider {
+        data class Payload(val nonce: ByteArray, val ciphertext: ByteArray)
+
+        fun encrypt(plaintext: ByteArray, aad: ByteArray): Payload
+
+        /** Returns null on any failure (corrupt, tamper, lost key). */
+        fun decrypt(nonce: ByteArray, ciphertext: ByteArray, aad: ByteArray): ByteArray?
+    }
+
+    sealed interface CommitResult {
+        data object Committed : CommitResult
+        data class Rejected(val reason: String) : CommitResult
+        data class Failed(val reason: String) : CommitResult
+    }
+
+    sealed interface LoadResult {
+        data class Hit(
+            val sanitizedState: String,
+            val safeFallbackUrl: String,
+            val tabId: String,
+            val workspaceId: String,
+            val generation: Long,
+        ) : LoadResult
+
+        data class Miss(val reason: String) : LoadResult
+    }
+
+    companion object {
+        const val ENVELOPE_VERSION: Int = 1
+        const val STATE_SUFFIX: String = ".state"
+        const val TEMP_SUFFIX: String = ".tmp"
+
+        /** Reject oversized state files instead of reading them unbounded. */
+        const val MAX_FILE_BYTES: Long = 2L * 1024 * 1024
+
+        fun stateFileName(tabId: String): String = "$tabId$STATE_SUFFIX"
+
+        /** Tab ids are(UUID) stable identities; anything else is never a state file. */
+        fun isValidTabId(tabId: String): Boolean {
+            if (tabId.isEmpty()) return false
+            return try {
+                UUID.fromString(tabId)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun aad(
+            envelopeVersion: Int,
+            policyVersion: Int,
+            engineBuild: String,
+            tabId: String,
+            workspaceId: String,
+            generation: Long,
+        ): ByteArray =
+            "$envelopeVersion|$policyVersion|$engineBuild|$tabId|$workspaceId|$generation"
+                .toByteArray(Charsets.UTF_8)
+    }
+
+    fun dir(): File = sessionsDir
+
+    fun stateFile(tabId: String): File = File(sessionsDir, stateFileName(tabId))
+
+    fun commit(
+        tabId: String,
+        workspaceId: String,
+        generation: Long,
+        isPrivate: Boolean,
+        sanitizedState: String,
+        isLive: () -> Boolean = { true },
+    ): CommitResult {
+        // Private or empty payloads are rejected before serialization/crypto/file.
+        if (isPrivate) return CommitResult.Rejected("private")
+        if (tabId.isBlank() || workspaceId.isBlank()) return CommitResult.Rejected("context")
+        if (!isValidTabId(tabId)) return CommitResult.Rejected("bad-tab-id")
+        if (sanitizedState.isBlank()) return CommitResult.Rejected("empty-state")
+        if (!isLive()) return CommitResult.Rejected("stale")
+
+        val aadBytes = aad(ENVELOPE_VERSION, policyVersion, engineBuild, tabId, workspaceId, generation)
+        val payload = try {
+            crypto.encrypt(sanitizedState.toByteArray(Charsets.UTF_8), aadBytes)
+        } catch (_: Exception) {
+            return CommitResult.Failed("encrypt-failed")
+        }
+
+        return try {
+            if (!sessionsDir.exists()) sessionsDir.mkdirs()
+            val target = stateFile(tabId)
+            val temp = File(sessionsDir, stateFileName(tabId) + TEMP_SUFFIX)
+            val envelope = linkedMapOf<String, Any?>(
+                "data" to Base64.getEncoder().encodeToString(payload.ciphertext),
+                "engine" to engineBuild,
+                "gen" to generation,
+                "nonce" to Base64.getEncoder().encodeToString(payload.nonce),
+                "policy" to policyVersion,
+                "tab" to tabId,
+                "v" to ENVELOPE_VERSION,
+                "ws" to workspaceId,
+            )
+            FileOutputStream(temp).use { out ->
+                out.write(RecoveryJson.stringify(envelope).toByteArray(Charsets.UTF_8))
+                out.flush()
+                out.fd.sync()
+            }
+            // Owner/generation gate: reject late writes before replacing.
+            if (!isLive()) {
+                try {
+                    temp.delete()
+                } catch (_: Exception) {
+                }
+                return CommitResult.Rejected("stale")
+            }
+            val replaced = try {
+                // Atomic replace: the prior commit survives unless the move succeeds.
+                try {
+                    Files.move(
+                        temp.toPath(),
+                        target.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                } catch (_: Exception) {
+                    Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+            if (!replaced) {
+                try {
+                    temp.delete()
+                } catch (_: Exception) {
+                }
+                CommitResult.Failed("replace-failed")
+            } else {
+                CommitResult.Committed
+            }
+        } catch (_: Exception) {
+            CommitResult.Failed("io-failed")
+        }
+    }
+
+    fun load(
+        tabId: String,
+        workspaceId: String,
+        generation: Long,
+        engineBuild: String = this.engineBuild,
+        isPrivate: Boolean = false,
+    ): LoadResult {
+        if (isPrivate) {
+            // Defensive: private contexts never restore opaque state; drop stray files.
+            try {
+                stateFile(tabId).delete()
+            } catch (_: Exception) {
+            }
+            return LoadResult.Miss("private")
+        }
+        if (!isValidTabId(tabId)) return LoadResult.Miss("bad-tab-id")
+        val file = stateFile(tabId)
+        if (!file.isFile) return LoadResult.Miss("none")
+        if (file.length() > MAX_FILE_BYTES) return LoadResult.Miss("too-large")
+        val envelopeText = try {
+            file.readText(Charsets.UTF_8)
+        } catch (_: Exception) {
+            return LoadResult.Miss("unreadable")
+        }
+        val envelope = RecoveryJson.parseObject(envelopeText) ?: return LoadResult.Miss("corrupt")
+        val version = (envelope["v"] as? Number)?.toInt() ?: return LoadResult.Miss("corrupt")
+        if (version != ENVELOPE_VERSION) return LoadResult.Miss("version")
+        val policy = (envelope["policy"] as? Number)?.toInt() ?: return LoadResult.Miss("corrupt")
+        if (policy != policyVersion) return LoadResult.Miss("policy")
+        val storedEngine = envelope["engine"] as? String ?: return LoadResult.Miss("corrupt")
+        if (storedEngine != engineBuild) return LoadResult.Miss("engine")
+        val storedTab = envelope["tab"] as? String ?: return LoadResult.Miss("corrupt")
+        val storedWs = envelope["ws"] as? String ?: return LoadResult.Miss("corrupt")
+        val storedGen = (envelope["gen"] as? Number)?.toLong() ?: return LoadResult.Miss("corrupt")
+        if (storedTab != tabId || storedWs != workspaceId || storedGen != generation) {
+            return LoadResult.Miss("context-mismatch")
+        }
+        val nonceB64 = envelope["nonce"] as? String ?: return LoadResult.Miss("corrupt")
+        val dataB64 = envelope["data"] as? String ?: return LoadResult.Miss("corrupt")
+        val nonce = try {
+            Base64.getDecoder().decode(nonceB64)
+        } catch (_: Exception) {
+            return LoadResult.Miss("corrupt")
+        }
+        val ciphertext = try {
+            Base64.getDecoder().decode(dataB64)
+        } catch (_: Exception) {
+            return LoadResult.Miss("corrupt")
+        }
+        val aadBytes = aad(version, policy, storedEngine, storedTab, storedWs, storedGen)
+        val plaintext = try {
+            crypto.decrypt(nonce, ciphertext, aadBytes)
+        } catch (_: Exception) {
+            null
+        } ?: return LoadResult.Miss("decrypt-failed")
+
+        val sanitizedState = try {
+            plaintext.toString(Charsets.UTF_8)
+        } catch (_: Exception) {
+            return LoadResult.Miss("corrupt")
+        }
+        // Re-derive the safe fallback from the decrypted checkpoint; the
+        // stored file never carries full URLs, titles, or credentials.
+        val parsed = try {
+            RecoveryJson.parse(sanitizedState)
+        } catch (_: Exception) {
+            return LoadResult.Miss("corrupt")
+        }
+        @Suppress("UNCHECKED_CAST")
+        val root = parsed as? Map<String, Any?> ?: return LoadResult.Miss("corrupt")
+        val history = root["history"] as? List<*> ?: return LoadResult.Miss("corrupt")
+        if (history.isEmpty()) return LoadResult.Miss("corrupt")
+        val index = (root["currentIndex"] as? Number)?.toInt()?.coerceIn(0, history.size - 1)
+            ?: (history.size - 1)
+        val entry = history[index] as? Map<*, *> ?: return LoadResult.Miss("corrupt")
+        @Suppress("UNCHECKED_CAST")
+        val typed = entry as Map<String, Any?>
+        val fallback = SafeNavigationUrl.revalidate(typed["url"] as? String)
+            ?: return LoadResult.Miss("unsafe-fallback")
+
+        return LoadResult.Hit(
+            sanitizedState = sanitizedState,
+            safeFallbackUrl = fallback,
+            tabId = storedTab,
+            workspaceId = storedWs,
+            generation = storedGen,
+        )
+    }
+
+    fun delete(tabId: String): Boolean {
+        if (!isValidTabId(tabId)) return false
+        var removed = false
+        try {
+            removed = stateFile(tabId).delete() || removed
+        } catch (_: Exception) {
+        }
+        try {
+            val tmp = File(sessionsDir, stateFileName(tabId) + TEMP_SUFFIX)
+            tmp.delete()
+        } catch (_: Exception) {
+        }
+        return removed
+    }
+}

@@ -4,12 +4,54 @@
     android:layout_height="match_parent"
     android:orientation="vertical">
 
+    <!-- Recovery loading status: Restoring page… vs Reloading page… by actual quality. -->
+    <TextView
+        android:id="@+id/recovery_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:visibility="gone"
+        android:padding="8dp"
+        android:textSize="13sp"
+        android:contentDescription="@string/recovery_restoring" />
+
     <!-- The Browser Engine -->
     <org.mozilla.geckoview.GeckoView
         android:id="@+id/my_geckoview"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1" />
+
+    <!-- Empty recovery card: shown when no checkpoint and no safe URL. -->
+    <LinearLayout
+        android:id="@+id/empty_recovery_card"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:visibility="gone"
+        android:padding="12dp">
+
+        <TextView
+            android:id="@+id/empty_recovery_text"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/recovery_empty_body"
+            android:contentDescription="@string/recovery_empty_title" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_recovery_close"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:minWidth="48dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:padding="0dp"
+            android:text="X"
+            android:contentDescription="@string/recovery_close"
+            android:tooltipText="@string/recovery_close"
+            android:focusable="true" />
+    </LinearLayout>
 
     <androidx.fragment.app.FragmentContainerView
         android:id="@+id/toolbar_fragment"

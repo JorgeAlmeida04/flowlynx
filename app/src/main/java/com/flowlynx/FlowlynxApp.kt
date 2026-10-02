@@ -4,6 +4,10 @@ import android.app.Application
 import android.os.Looper
 import android.util.Log
 import com.flowlynx.browser.NavigationRouter
+import com.flowlynx.browser.recovery.AndroidKeystoreCrypto
+import com.flowlynx.browser.recovery.RecoveryQuality
+import com.flowlynx.browser.recovery.RecoveryStorage
+import com.flowlynx.browser.recovery.SessionCheckpointSanitizer
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.storage.BrowserDatabase
 import com.flowlynx.browser.storage.MetadataRepository
@@ -25,6 +29,7 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import java.io.File
+import java.util.Collections
 import java.util.UUID
 
 class FlowlynxApp : Application() {
@@ -34,6 +39,8 @@ class FlowlynxApp : Application() {
         fun onToolbarStateChanged(emoji: String, tabCount: Int)
         fun onFocusUrlInput()
         fun onDuplicateBlocked(reason: String)
+        fun onRecoveryLoading(text: String?)
+        fun onEmptyRecoveryChanged(show: Boolean)
     }
 
     var uiCallbacks: UiCallbacks? = null
@@ -56,12 +63,68 @@ class FlowlynxApp : Application() {
     private var poolOverride: Int = 0
     private var activeSeq: Long = 0L
 
+    /** Exact pinned engine build checkpoint support is enabled for. */
+    val engineBuild: String = SessionCheckpointSanitizer.SUPPORTED_ENGINE_BUILD
+
+    var recoveryStorage: RecoveryStorage? = null
+        private set
+    private val pendingCheckpoints: MutableSet<UUID> =
+        Collections.synchronizedSet(mutableSetOf())
+
+    /** Snapshot of Main-confined tab fields taken before off-Main checkpoint IO. */
+    private data class CheckpointWork(
+        val tabId: UUID,
+        val workspaceId: UUID,
+        val generation: Long,
+        val rawCopy: String,
+        val currentUrl: String,
+        val isPrivate: Boolean,
+        val pendingDelete: Boolean,
+    )
+
+    fun sessionsDir(): File = File(noBackupFilesDir, "sessions")
+
+    fun checkpointFile(tabId: UUID): File = File(sessionsDir(), "${tabId}.state")
+
     fun effectiveSessionBound(): Int = tabCoordinator.effectiveBound(poolOverride)
 
     override fun onCreate() {
         super.onCreate()
         ensureDefaultWorkspace()
+        initRecoveryStorage()
         initMetadataStore()
+    }
+
+    private fun initRecoveryStorage() {
+        recoveryStorage = try {
+            RecoveryStorage(sessionsDir(), AndroidKeystoreCrypto())
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        checkpointAllResident()
+        persistMetadataSnapshot()
+    }
+
+    /** Coalesced commit for every resident tab with a snapshot copy. */
+    fun checkpointAllResident() {
+        requireMainThread()
+        for (workspace in workspaces) {
+            for (tab in workspace.tabs) {
+                if (!tab.latestStateCopy.isNullOrEmpty() && !tab.pendingDelete && !tab.isPrivate) {
+                    pendingCheckpoints.add(tab.id)
+                }
+            }
+        }
+        if (pendingCheckpoints.isEmpty()) return
+        metadataScope.launch {
+            runCatching {
+                tabCoordinator.serialized { commitPendingCheckpoints() }
+            }
+        }
     }
 
     private fun initMetadataStore() {
@@ -251,6 +314,8 @@ class FlowlynxApp : Application() {
                 }
                 if (runCatching { sess == activeTabOrNull()?.session }.getOrDefault(false)) {
                     uiCallbacks?.onUrlChanged(url)
+                    // Committed location: any recovery loading state is resolved.
+                    uiCallbacks?.onRecoveryLoading(null)
                 }
             }
         }
@@ -266,8 +331,310 @@ class FlowlynxApp : Application() {
                 }
             }
         }
+        newSession.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onSessionStateChange(
+                sess: GeckoSession,
+                state: GeckoSession.SessionState,
+            ) {
+                // Copy-on-Main: snapshot the latest engine state without blocking.
+                // Never calls saveState(); never waits for a new callback.
+                val copyString = try {
+                    GeckoSession.SessionState(state).toString()
+                } catch (_: Exception) {
+                    null
+                } ?: return
+                // Bound in-memory retention; oversized snapshots skip checkpointing.
+                if (copyString.length > MAX_STATE_COPY_CHARS) return
+                val (workspace, tabIndex) = findTab(sess)
+                val tab = if (workspace != null && tabIndex != -1) {
+                    workspace.tabs[tabIndex]
+                } else if (owner != null) {
+                    owner
+                } else {
+                    return
+                }
+                if (tab.pendingDelete) return
+                if (ownerId != null && tab.id != ownerId) return
+                if (tab.generation != creationGeneration) return
+                if (tab.isPrivate) return
+                tab.latestStateCopy = copyString
+            }
+        }
         newSession.open(runtime)
         return newSession
+    }
+
+    /**
+     * Coalesced checkpoint request: marks [tab] pending and drains the queue
+     * off Main under the coordinator [TabSessionCoordinator.serialized] gate.
+     * Snapshot copy already happened on Main; sanitization, crypto, and file
+     * work run off Main with no indefinite wait for a new callback.
+     */
+    fun requestCheckpoint(tab: Tab) {
+        requireMainThread()
+        if (tab.pendingDelete || tab.isPrivate) return
+        if (tab.latestStateCopy.isNullOrEmpty()) return
+        pendingCheckpoints.add(tab.id)
+        metadataScope.launch {
+            runCatching {
+                tabCoordinator.serialized { commitPendingCheckpoints() }
+            }
+        }
+    }
+
+    /** Drain [pendingCheckpoints] off Main; retains prior commits on failure. */
+    suspend fun commitPendingCheckpoints() {
+        val storage = recoveryStorage ?: run {
+            synchronized(pendingCheckpoints) { pendingCheckpoints.clear() }
+            return
+        }
+        val queued = synchronized(pendingCheckpoints) {
+            pendingCheckpoints.toList().also { pendingCheckpoints.clear() }
+        }
+        if (queued.isEmpty()) return
+        // Snapshot needed tab fields on Main before any off-Main IO.
+        val due = withContext(Dispatchers.Main) {
+            queued.mapNotNull { id ->
+                val (workspace, tab) = findTabById(id) ?: return@mapNotNull null
+                val raw = tab.latestStateCopy ?: return@mapNotNull null
+                CheckpointWork(
+                    tabId = id,
+                    workspaceId = workspace.id,
+                    generation = tab.generation,
+                    rawCopy = raw,
+                    currentUrl = tab.currentUrl,
+                    isPrivate = tab.isPrivate,
+                    pendingDelete = tab.pendingDelete,
+                )
+            }
+        }
+        for (work in due) {
+            if (work.pendingDelete) continue
+            if (work.isPrivate) {
+                // Rejected before serialization: no opaque state may remain.
+                runCatching { storage.delete(work.tabId.toString()) }
+                markReloadOnly(work)
+                continue
+            }
+            val sanitized = try {
+                SessionCheckpointSanitizer.sanitize(
+                    rawState = work.rawCopy,
+                    tabId = work.tabId.toString(),
+                    workspaceId = work.workspaceId.toString(),
+                    generation = work.generation,
+                    engineBuild = engineBuild,
+                    isPrivate = false,
+                )
+            } catch (_: Exception) {
+                SessionCheckpointSanitizer.Result.ReloadOnly("sanitizer-threw")
+            }
+            when (sanitized) {
+                is SessionCheckpointSanitizer.Result.ReloadOnly -> {
+                    // Downgrade must not leave a stale checkpoint behind.
+                    runCatching { storage.delete(work.tabId.toString()) }
+                    markReloadOnly(work)
+                }
+                is SessionCheckpointSanitizer.Result.Allowed -> {
+                    val checkpoint = sanitized.checkpoint
+                    // Re-verify the owner/generation gate on Main before committing.
+                    val gateOk = withContext(Dispatchers.Main) {
+                        val cur = findTabById(work.tabId)?.second
+                        cur != null && tabCoordinator.shouldCommitCheckpoint(
+                            hasSanitizedState = true,
+                            isPrivate = cur.isPrivate,
+                            tabGeneration = cur.generation,
+                            writeGeneration = work.generation,
+                            pendingDelete = cur.pendingDelete,
+                        )
+                    }
+                    if (!gateOk) {
+                        runCatching { storage.delete(work.tabId.toString()) }
+                        markReloadOnly(work)
+                        continue
+                    }
+                    val outcome = try {
+                        storage.commit(
+                            tabId = work.tabId.toString(),
+                            workspaceId = work.workspaceId.toString(),
+                            generation = work.generation,
+                            isPrivate = false,
+                            sanitizedState = checkpoint.sanitizedState,
+                            isLive = {
+                                val cur = runCatching { findTabById(work.tabId)?.second }.getOrNull()
+                                cur != null && cur.generation == work.generation &&
+                                    !cur.pendingDelete && !cur.isPrivate
+                            },
+                        )
+                    } catch (_: Exception) {
+                        RecoveryStorage.CommitResult.Failed("commit-threw")
+                    }
+                    withContext(Dispatchers.Main) {
+                        val cur = findTabById(work.tabId)?.second
+                        if (cur == null || cur.generation != work.generation || cur.pendingDelete) {
+                            return@withContext
+                        }
+                        when (outcome) {
+                            is RecoveryStorage.CommitResult.Committed -> {
+                                cur.recoveryQuality = RecoveryQuality.CHECKPOINT
+                                cur.recoveryFallbackUrl = checkpoint.safeFallbackUrl
+                            }
+                            else -> {
+                                // Failure retains the prior commit; never labeled success.
+                                if (cur.recoveryQuality != RecoveryQuality.CHECKPOINT) {
+                                    cur.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+                                    cur.recoveryFallbackUrl =
+                                        SafeNavigationUrl.produce(cur.currentUrl) ?: ""
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Downgrade path: no opaque state on disk, safe fallback only. */
+    private suspend fun markReloadOnly(work: CheckpointWork) {
+        withContext(Dispatchers.Main) {
+            val cur = findTabById(work.tabId)?.second ?: return@withContext
+            // Stale-generation fencing: ignore late results.
+            if (cur.generation != work.generation || cur.pendingDelete) return@withContext
+            cur.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+            cur.recoveryFallbackUrl = SafeNavigationUrl.produce(cur.currentUrl) ?: ""
+        }
+    }
+
+    /**
+     * Restore entry point: call only after `open(runtime)` on [session].
+     * Attempts compatible checkpoint restore into the original
+     * tab/workspace/privacy class, else falls back to a revalidated safe-URL
+     * reload or the empty recovery card. Never blocks Main on file/crypto.
+     */
+    fun restoreAfterOpen(workspace: Workspace, tab: Tab, session: GeckoSession) {
+        requireMainThread()
+        val storage = recoveryStorage
+        val targetSession = session
+        val qualityHint = tab.recoveryQuality
+        val hintedText = loadingTextFor(qualityHint.takeIf { it != RecoveryQuality.NONE })
+        if (hintedText != null) uiCallbacks?.onRecoveryLoading(hintedText)
+        if (storage == null) {
+            fallbackReloadOrEmpty(workspace, tab, session)
+            return
+        }
+        metadataScope.launch {
+            val loaded = try {
+                tabCoordinator.serialized {
+                    storage.load(
+                        tabId = tab.id.toString(),
+                        workspaceId = workspace.id.toString(),
+                        generation = tab.generation,
+                        engineBuild = engineBuild,
+                        isPrivate = tab.isPrivate,
+                    )
+                }
+            } catch (_: Exception) {
+                RecoveryStorage.LoadResult.Miss("load-threw")
+            }
+            withContext(Dispatchers.Main) {
+                // Restore only into the live original owner/generation/session.
+                val live = findTabById(tab.id)?.second
+                if (live == null || live !== tab || live.pendingDelete ||
+                    live.generation != tab.generation || live.session !== targetSession
+                ) {
+                    return@withContext
+                }
+                when (loaded) {
+                    is RecoveryStorage.LoadResult.Hit -> {
+                        val restored = tryRestoreEngineState(session, loaded.sanitizedState)
+                        if (restored) {
+                            tab.recoveryQuality = RecoveryQuality.CHECKPOINT
+                            tab.recoveryFallbackUrl = loaded.safeFallbackUrl
+                            uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.CHECKPOINT))
+                            uiCallbacks?.onEmptyRecoveryChanged(false)
+                        } else {
+                            // Compatible state unusable: honest safe-URL reload.
+                            tab.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+                            val safe = SafeNavigationUrl.revalidate(loaded.safeFallbackUrl)
+                                ?: SafeNavigationUrl.revalidate(tab.currentUrl)
+                            if (safe != null) {
+                                tab.recoveryFallbackUrl = safe
+                                try {
+                                    session.loadUri(safe)
+                                } catch (_: Exception) {
+                                }
+                                tab.currentUrl = safe
+                                uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.RELOAD_ONLY))
+                                uiCallbacks?.onEmptyRecoveryChanged(false)
+                            } else {
+                                tab.recoveryFallbackUrl = ""
+                                uiCallbacks?.onRecoveryLoading(null)
+                                uiCallbacks?.onEmptyRecoveryChanged(true)
+                            }
+                        }
+                    }
+                    is RecoveryStorage.LoadResult.Miss -> {
+                        fallbackReloadOrEmpty(workspace, tab, session)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun tryRestoreEngineState(session: GeckoSession, sanitizedState: String): Boolean {
+        return try {
+            val state = GeckoSession.SessionState.fromString(sanitizedState) ?: return false
+            session.restoreState(state)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun fallbackReloadOrEmpty(workspace: Workspace, tab: Tab, session: GeckoSession) {
+        // Must run on Main; callers guarantee Main.
+        val safe = SafeNavigationUrl.revalidate(tab.currentUrl.ifEmpty { null })
+            ?: SafeNavigationUrl.revalidate(tab.recoveryFallbackUrl.ifEmpty { null })
+        if (safe != null) {
+            tab.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+            tab.recoveryFallbackUrl = safe
+            try {
+                session.loadUri(safe)
+            } catch (_: Exception) {
+            }
+            tab.currentUrl = safe
+            uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.RELOAD_ONLY))
+            uiCallbacks?.onEmptyRecoveryChanged(false)
+        } else {
+            if (tab.currentUrl.isNotEmpty() &&
+                SafeNavigationUrl.revalidate(tab.currentUrl) == null
+            ) {
+                tab.currentUrl = ""
+            }
+            if (tab.recoveryQuality != RecoveryQuality.CHECKPOINT) {
+                tab.recoveryQuality =
+                    if (tab.recoveryFallbackUrl.isNotEmpty()) RecoveryQuality.RELOAD_ONLY
+                    else RecoveryQuality.NONE
+            }
+            uiCallbacks?.onRecoveryLoading(null)
+            // Empty recovery card retains URL input and Close (no safe URL here).
+            uiCallbacks?.onEmptyRecoveryChanged(true)
+            if (tab.session == null) uiCallbacks?.onFocusUrlInput()
+        }
+    }
+
+    fun loadingTextFor(quality: RecoveryQuality?): String? = when (quality) {
+        RecoveryQuality.CHECKPOINT -> "Restoring page…"
+        RecoveryQuality.RELOAD_ONLY -> "Reloading page…"
+        else -> null
+    }
+
+    private fun findTabById(tabId: UUID): Pair<Workspace, Tab>? {
+        for (workspace in workspaces) {
+            for (tab in workspace.tabs) {
+                if (tab.id == tabId) return workspace to tab
+            }
+        }
+        return null
     }
 
     /** Ensure [tab] has a live session, evicting the oldest inactive one at the bound. */
@@ -283,6 +650,11 @@ class FlowlynxApp : Application() {
                 ?: workspaces.flatMap { it.tabs }
                     .firstOrNull { it.session != null && !it.pendingDelete && it.id != tab.id && it.id != activeId }
                 ?: return null
+            // Checkpoint the victim before eviction when a snapshot exists.
+            try {
+                requestCheckpoint(victim)
+            } catch (_: Exception) {
+            }
             // Victim close completes before the replacement opens.
             try {
                 victim.session?.setActive(false)
@@ -300,6 +672,14 @@ class FlowlynxApp : Application() {
             return null
         }
         tab.session = session
+        // Restore-after-open: compatible checkpoint or safe-URL fallback.
+        // open(runtime) has completed inside createNewSession before this call.
+        if (tab.latestStateCopy != null || checkpointFile(tab.id).isFile) {
+            try {
+                restoreAfterOpen(workspace, tab, session)
+            } catch (_: Exception) {
+            }
+        }
         return session
     }
 
@@ -354,10 +734,16 @@ class FlowlynxApp : Application() {
     fun createTab(): Tab {
         requireMainThread()
         val workspace = activeWorkspace()
-        workspace.activeTabOrNull()?.session?.let {
+        workspace.activeTabOrNull()?.let { previous ->
             try {
-                it.setActive(false)
+                requestCheckpoint(previous)
             } catch (_: Exception) {
+            }
+            previous.session?.let {
+                try {
+                    it.setActive(false)
+                } catch (_: Exception) {
+                }
             }
         }
         val newTab = Tab(currentUrl = "")
@@ -389,9 +775,13 @@ class FlowlynxApp : Application() {
             uiCallbacks?.onDuplicateBlocked(reason)
             return null
         }
-        workspace.activeTabOrNull()?.session?.let {
+        workspace.activeTabOrNull()?.let { previous ->
             try {
-                it.setActive(false)
+                requestCheckpoint(previous)
+            } catch (_: Exception) {
+            }
+            try {
+                previous.session?.setActive(false)
             } catch (_: Exception) {
             }
         }
@@ -439,29 +829,67 @@ class FlowlynxApp : Application() {
         if (target.pendingDelete) return
         if (workspace.activeTabIndex in workspace.tabs.indices) {
             if (newTabIndex == workspace.activeTabIndex) return
-            workspace.activeTabOrNull()?.session?.let {
+            workspace.activeTabOrNull()?.let { previous ->
                 try {
-                    it.setActive(false)
+                    requestCheckpoint(previous)
                 } catch (_: Exception) {
+                }
+                previous.session?.let {
+                    try {
+                        it.setActive(false)
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
         workspace.activeTabIndex = newTabIndex
-        // Nonresident tabs reopen via safe URL; no safe URL -> empty card with URL input.
+        // Nonresident tabs: prefer encrypted checkpoint restore; else safe-URL
+        // reload; no safe URL -> empty card with URL input.
         if (target.session == null) {
-            val safe = SafeNavigationUrl.revalidate(target.currentUrl.ifEmpty { null })
-            if (safe != null) {
-                target.currentUrl = safe
-                val session = ensureSessionForTab(workspace, target)
-                if (session != null) {
-                    try {
-                        session.loadUri(safe)
-                    } catch (_: Exception) {
-                    }
-                }
-            } else if (target.currentUrl.isNotEmpty()) {
-                target.currentUrl = ""
+            val hasCheckpoint = try {
+                checkpointFile(target.id).isFile
+            } catch (_: Exception) {
+                false
             }
+            if (hasCheckpoint || target.recoveryQuality == RecoveryQuality.CHECKPOINT) {
+                val session = ensureSessionForTab(workspace, target)
+                // restoreAfterOpen (async) owns navigation; show honest loading text now.
+                if (session == null) {
+                    uiCallbacks?.onRecoveryLoading(null)
+                    uiCallbacks?.onEmptyRecoveryChanged(true)
+                } else {
+                    uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.CHECKPOINT))
+                }
+            } else {
+                val safe = SafeNavigationUrl.revalidate(target.currentUrl.ifEmpty { null })
+                    ?: SafeNavigationUrl.revalidate(target.recoveryFallbackUrl.ifEmpty { null })
+                if (safe != null) {
+                    target.currentUrl = safe
+                    target.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+                    target.recoveryFallbackUrl = safe
+                    val session = ensureSessionForTab(workspace, target)
+                    if (session != null && !checkpointFile(target.id).isFile) {
+                        try {
+                            session.loadUri(safe)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.RELOAD_ONLY))
+                    uiCallbacks?.onEmptyRecoveryChanged(false)
+                } else {
+                    if (target.currentUrl.isNotEmpty()) {
+                        target.currentUrl = ""
+                    }
+                    target.recoveryQuality = RecoveryQuality.NONE
+                    uiCallbacks?.onRecoveryLoading(null)
+                    uiCallbacks?.onEmptyRecoveryChanged(true)
+                }
+            }
+        } else {
+            uiCallbacks?.onEmptyRecoveryChanged(false)
+            uiCallbacks?.onRecoveryLoading(
+                loadingTextFor(target.recoveryQuality.takeIf { it != RecoveryQuality.NONE }),
+            )
         }
         target.lastActiveSeq = ++activeSeq
         target.session?.let {
@@ -493,6 +921,8 @@ class FlowlynxApp : Application() {
         // Invalidate generations so stale callbacks are rejected; hide immediately.
         tabToClose.generation += 1
         tabToClose.pendingDelete = true
+        tabToClose.latestStateCopy = null
+        pendingCheckpoints.remove(tabToClose.id)
         if (closingActive) {
             try {
                 tabToClose.session?.setActive(false)
@@ -548,9 +978,23 @@ class FlowlynxApp : Application() {
     }
 
     private fun cleanupTabFiles(tabId: UUID) {
+        // Ciphertext-only checkpoints under noBackupFilesDir; never backed up.
         try {
-            val dir = File(filesDir, "sessions/${tabId}")
-            if (dir.exists()) dir.deleteRecursively()
+            File(sessionsDir(), "${tabId}.state").delete()
+        } catch (_: Exception) {
+        }
+        try {
+            File(sessionsDir(), "${tabId}.state.tmp").delete()
+        } catch (_: Exception) {
+        }
+        // Legacy migration: old filesDir/sessions locations.
+        try {
+            val legacyDir = File(filesDir, "sessions/${tabId}")
+            if (legacyDir.exists()) legacyDir.deleteRecursively()
+        } catch (_: Exception) {
+        }
+        try {
+            File(File(filesDir, "sessions"), "${tabId}.state").delete()
         } catch (_: Exception) {
         }
     }
@@ -560,10 +1004,16 @@ class FlowlynxApp : Application() {
         emoji: String = "\u2620\uFE0F",
     ): Workspace {
         requireMainThread()
-        runCatching { activeTabOrNull() }.getOrNull()?.session?.let {
+        runCatching { activeTabOrNull() }.getOrNull()?.let { previous ->
             try {
-                it.setActive(false)
+                requestCheckpoint(previous)
             } catch (_: Exception) {
+            }
+            previous.session?.let {
+                try {
+                    it.setActive(false)
+                } catch (_: Exception) {
+                }
             }
         }
         val newWorkspace = Workspace(
@@ -589,10 +1039,16 @@ class FlowlynxApp : Application() {
         requireMainThread()
         if (newIndex == workspaceIndex) return
         if (newIndex !in workspaces.indices) return
-        runCatching { activeTabOrNull() }.getOrNull()?.session?.let {
+        runCatching { activeTabOrNull() }.getOrNull()?.let { previous ->
             try {
-                it.setActive(false)
+                requestCheckpoint(previous)
             } catch (_: Exception) {
+            }
+            previous.session?.let {
+                try {
+                    it.setActive(false)
+                } catch (_: Exception) {
+                }
             }
         }
         workspaceIndex = newIndex
@@ -668,6 +1124,9 @@ class FlowlynxApp : Application() {
 
     companion object {
         private const val TAG = "FlowlynxApp"
+
+        /** Bound on retained engine snapshot copies; oversized copies skip checkpointing. */
+        const val MAX_STATE_COPY_CHARS: Int = 500_000
 
         @JvmStatic
         fun toSearchUrl(query: String): String = NavigationRouter.toSearchUrl(query)
