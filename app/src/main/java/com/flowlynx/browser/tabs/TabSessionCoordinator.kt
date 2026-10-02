@@ -2,6 +2,7 @@ package com.flowlynx.browser.tabs
 
 import com.flowlynx.browser.recovery.RecoveryQuality
 import com.flowlynx.browser.storage.SafeNavigationUrl
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
@@ -30,6 +31,53 @@ class TabSessionCoordinator(
     val gate = Mutex()
 
     suspend fun <T> serialized(block: suspend () -> T): T = gate.withLock { block() }
+
+    // --- Startup dispatcher: operation-specific handler registry. ---
+    //
+    // The cold-start orchestrator replays committed cleanup through these
+    // handlers instead of a hardcoded replay body, so story 1.8 (Undo) and
+    // future move commands register their own operation kind without
+    // rewriting replay. Handlers run sequentially in registration order,
+    // each inside the single [serialized] admission gate that owns startup
+    // select/evict/restore ordering.
+
+    private val startupHandlers: LinkedHashMap<String, suspend () -> Unit> = LinkedHashMap()
+
+    /** Register (or replace) the replay handler for one operation kind. */
+    fun registerStartupHandler(kind: String, handler: suspend () -> Unit) {
+        synchronized(startupHandlers) {
+            startupHandlers[kind] = handler
+        }
+    }
+
+    fun unregisterStartupHandler(kind: String) {
+        synchronized(startupHandlers) {
+            startupHandlers.remove(kind)
+        }
+    }
+
+    fun registeredStartupKinds(): Set<String> = synchronized(startupHandlers) {
+        startupHandlers.keys.toSet()
+    }
+
+    /**
+     * Replay every registered operation handler in registration order, each
+     * under the single [serialized] gate. A throwing handler does not stop
+     * later kinds; cleanup failures stay hidden retryable tombstones owned
+     * by the handler itself. Cancellation is never absorbed.
+     */
+    suspend fun replayStartupHandlers() {
+        val snapshot: List<suspend () -> Unit> = synchronized(startupHandlers) {
+            startupHandlers.values.toList()
+        }
+        for (handler in snapshot) {
+            try {
+                serialized { handler() }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+            }
+        }
+    }
 
     private var suspendEpoch: Long = 0L
 

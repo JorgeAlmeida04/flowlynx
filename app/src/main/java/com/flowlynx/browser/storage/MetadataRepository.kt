@@ -37,6 +37,12 @@ class MetadataRepository(
 
     fun observeWorkspaces(): Flow<List<WorkspaceEntity>> = dao.observeWorkspaces()
 
+    /** Ordered standard workspaces for cold-start hydration (marker replay filters tabs). */
+    suspend fun listWorkspacesOrdered(): List<WorkspaceEntity> =
+        withContext(ioDispatcher) {
+            writeGate.withLock { dao.listWorkspaces() }
+        }
+
     fun observeTabs(workspaceId: String): Flow<List<TabEntity>> = dao.observeTabs(workspaceId)
 
     suspend fun saveWorkspace(workspace: WorkspaceEntity) = withContext(ioDispatcher) {

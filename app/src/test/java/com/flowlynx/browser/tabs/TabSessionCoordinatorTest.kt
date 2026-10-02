@@ -1,6 +1,7 @@
 package com.flowlynx.browser.tabs
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
@@ -172,6 +173,22 @@ class TabSessionCoordinatorTest {
         assertEquals(50, closes)
         assertEquals(0, c.residentCount(tabs))
         assertTrue(tabs.none { it.hasSession })
+    }
+
+    @Test
+    fun dispatcher_propagatesCancellationInsteadOfAbsorbing(): Unit = runBlocking {
+        val c = coordinator()
+        var secondRan = false
+        c.registerStartupHandler("cancel") { throw CancellationException("gone") }
+        c.registerStartupHandler("next") { secondRan = true }
+        var cancelled = false
+        try {
+            c.replayStartupHandlers()
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled)
+        assertFalse(secondRan)
     }
 
     @Test

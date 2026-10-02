@@ -13,6 +13,7 @@ import com.flowlynx.browser.recovery.AndroidKeystoreCrypto
 import com.flowlynx.browser.recovery.RecoveryQuality
 import com.flowlynx.browser.recovery.RecoveryStorage
 import com.flowlynx.browser.recovery.SessionCheckpointSanitizer
+import com.flowlynx.browser.recovery.StartupRecovery
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.storage.BrowserDatabase
 import com.flowlynx.browser.storage.MetadataRepository
@@ -29,6 +30,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -459,7 +461,10 @@ class FlowlynxApp : Application() {
         metadataScope.launch {
             runCatching { repository.seedDefaultWorkspace(seedId, seedName, seedEmoji) }
             runCatching { appPreferences?.ensureActiveWorkspacePointer(seedId) }
-            runCatching { replayDeletionMarkersBeforeExpose() }
+            ensureStartupHandlers()
+            // Committed cleanup replays through the dispatcher before tabs
+            // are exposed; failures stay hidden retryable tombstones.
+            runCatching { tabCoordinator.replayStartupHandlers() }
             // Pool override (0 = Automatic) only lowers the tiered bound, never raises it.
             try {
                 appPreferences?.maxActiveSessions?.collect { poolOverride = it }
@@ -499,6 +504,335 @@ class FlowlynxApp : Application() {
                 0, maxOf(0, workspace.tabs.size - 1),
             )
         }
+    }
+
+    // --- Cold-start recovery orchestrator (story 1-7). ---
+    //
+    // Honest single-foreground restart: hydrate standard Room metadata into
+    // memory, replay committed cleanup through the dispatcher before tabs
+    // are exposed, resolve DataStore pointers with first-by-order fallback,
+    // create the default workspace when absent, skip private state, and
+    // initiate at most one foreground session while background tabs stay
+    // SUSPENDED. Timings are local sanitized outcome codes only.
+
+    /** Sanitized cold-start verdict for the 800 ms reference target. */
+    @Volatile var lastColdStartOutcome: String? = null
+        private set
+
+    /** Measured wall time for the last cold-start run (diagnostic only). */
+    @Volatile var lastColdStartElapsedMillis: Long = -1L
+        private set
+
+    /** Sanitized verdict for recent suspended-tab restore initiation (500 ms). */
+    @Volatile var lastSuspendedRestoreOutcome: String? = null
+        private set
+
+    /** Measured wall time for the last suspended restore initiation. */
+    @Volatile var lastSuspendedRestoreElapsedMillis: Long = -1L
+        private set
+
+    private var startupHandlersRegistered: Boolean = false
+
+    /**
+     * Expose operation-specific handler registration: 1.8 Undo and future
+     * move commands add handlers here without rewriting replay. The default
+     * tab-deletion-marker handler is always registered first.
+     */
+    fun registerStartupHandler(kind: String, handler: suspend () -> Unit) {
+        tabCoordinator.registerStartupHandler(kind, handler)
+    }
+
+    fun unregisterStartupHandler(kind: String) {
+        tabCoordinator.unregisterStartupHandler(kind)
+    }
+
+    fun registeredStartupKinds(): Set<String> = tabCoordinator.registeredStartupKinds()
+
+    @Synchronized
+    private fun ensureStartupHandlers() {
+        if (startupHandlersRegistered) return
+        startupHandlersRegistered = true
+        tabCoordinator.registerStartupHandler("tab-deletion-markers") {
+            replayDeletionMarkersBeforeExpose()
+        }
+    }
+
+    /**
+     * Cold-start entry point. Safe to call from Main (e.g. MainActivity
+     * after the fast interactive toolbar path): IO runs off Main, the single
+     * foreground session is initiated on Main. Never throws; failures keep
+     * the in-memory default with zero sessions and focused URL input.
+     */
+    suspend fun performColdStartRecovery() {
+        ensureStartupHandlers()
+        val start = SystemClock.elapsedRealtime()
+        try {
+            hydrateWorkspacesFromMetadata()
+            // Committed standard cleanup resolves before affected entries
+            // are exposed; tombstoned rows never appear.
+            runCatching { tabCoordinator.replayStartupHandlers() }
+            resolveStartupPointersAndSelect()
+            deleteStrayCheckpointFiles()
+            withContext(Dispatchers.Main) {
+                runCatching { initiateSingleForegroundRestore() }
+            }
+        } catch (_: Exception) {
+        } finally {
+            val elapsed = SystemClock.elapsedRealtime() - start
+            lastColdStartElapsedMillis = elapsed
+            lastColdStartOutcome = StartupRecovery.coldStartOutcome(elapsed)
+        }
+    }
+
+    /**
+     * Hydrate standard Room metadata into memory with residency rebuilt, not
+     * trusted: every tab starts SUSPENDED (`session == null`); recovery
+     * quality comes from checkpoint-file presence plus safe-URL validity.
+     * Private state is never hydrated (all entries are standard); rows with
+     * non-UUID ids are skipped defensively.
+     */
+    private suspend fun hydrateWorkspacesFromMetadata() {
+        val repository = metadataRepository ?: return
+        val entities = try {
+            repository.listWorkspacesOrdered()
+        } catch (_: Exception) {
+            return
+        }
+        if (entities.isEmpty()) return
+        val hydrated = ArrayList<Workspace>(entities.size)
+        for (entity in entities) {
+            val workspaceId = try {
+                UUID.fromString(entity.id)
+            } catch (_: Exception) {
+                continue
+            }
+            val visible = try {
+                repository.listVisibleTabs(entity.id)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val tabs = ArrayList<Tab>(visible.size)
+            for (row in visible) {
+                val hydrated = StartupRecovery.hydrateTab(
+                    row.id,
+                    row.safeUrl,
+                    hasCheckpointFileFor(row.id),
+                ) ?: continue
+                tabs.add(
+                    Tab(
+                        id = hydrated.tabId,
+                        session = null,
+                        currentUrl = hydrated.currentUrl,
+                        title = "",
+                        recoveryQuality = hydrated.quality,
+                        recoveryFallbackUrl = hydrated.fallbackUrl,
+                    ),
+                )
+            }
+            hydrated.add(
+                Workspace(
+                    name = entity.name,
+                    emoji = entity.emoji,
+                    tabs = tabs.toMutableList(),
+                    activeTabIndex = 0,
+                    id = workspaceId,
+                ),
+            )
+        }
+        if (hydrated.isEmpty()) return
+        workspaces.clear()
+        workspaces.addAll(hydrated)
+        workspaceIndex = workspaceIndex.coerceIn(workspaces.indices)
+        for (workspace in workspaces) {
+            workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(
+                0, maxOf(0, workspace.tabs.size - 1),
+            )
+        }
+    }
+
+    /** Checkpoint-file presence for one row id; invalid ids never touch disk. */
+    private fun hasCheckpointFileFor(rowId: String): Boolean = try {
+        checkpointFile(UUID.fromString(rowId)).isFile
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * Resolve DataStore pointers via `resolvePointer` with invalid-pointer
+     * fallback to the first standard workspace by order, then its first tab.
+     * An empty workspace keeps a null tab (zero sessions); an absent standard
+     * workspace creates the default before navigation. Private pointers are
+     * never recovered: only ids present in the hydrated standard order win.
+     */
+    private suspend fun resolveStartupPointersAndSelect() {
+        if (workspaces.isEmpty()) {
+            withContext(Dispatchers.Main) { ensureDefaultWorkspace() }
+            val seed = workspaces.firstOrNull() ?: return
+            try {
+                metadataRepository?.seedDefaultWorkspace(
+                    seed.id.toString(), seed.name, seed.emoji,
+                )
+            } catch (_: Exception) {
+            }
+            try {
+                appPreferences?.ensureActiveWorkspacePointer(seed.id.toString())
+            } catch (_: Exception) {
+            }
+            return
+        }
+        val preferences = appPreferences
+        val orderedWorkspaces = workspaces.map { it.id.toString() }
+        val storedWorkspace: String? = try {
+            preferences?.activeWorkspaceId?.first()
+        } catch (_: Exception) {
+            null
+        }
+        val tabsByWorkspace =
+            workspaces.associate { it.id.toString() to it.tabs.map { tab -> tab.id.toString() } }
+        // Suspend reads of the per-workspace tab pointers with the same
+        // first-by-order fallback; private ids never match standard order.
+        val layout = StartupRecovery.resolveStartupLayout(
+            orderedWorkspaces,
+            storedWorkspace,
+            tabsByWorkspace,
+        ) { workspaceId ->
+            try {
+                preferences?.resolvedActiveTabId(
+                    workspaceId,
+                    tabsByWorkspace[workspaceId] ?: emptyList(),
+                )
+            } catch (_: Exception) {
+                tabsByWorkspace[workspaceId]?.firstOrNull()
+            }
+        }
+        workspaceIndex = layout.workspaceIndex.coerceIn(workspaces.indices)
+        for (workspace in workspaces) {
+            workspace.activeTabIndex =
+                (layout.tabIndexByWorkspaceId[workspace.id.toString()] ?: 0)
+                    .coerceIn(0, maxOf(0, workspace.tabs.size - 1))
+        }
+        workspaceIndex = workspaceIndex.coerceIn(workspaces.indices)
+    }
+
+    /**
+     * Delete stray checkpoint files: tmp leftovers plus any `.state` file
+     * whose tab id is not a hydrated standard tab (includes stray private
+     * files, which are never recovered). Never touches non-state files.
+     */
+    private fun deleteStrayCheckpointFiles() {
+        val known = workspaces.flatMap { it.tabs }.map { it.id.toString() }.toSet()
+        val dir = try {
+            sessionsDir()
+        } catch (_: Exception) {
+            return
+        }
+        val files = try {
+            dir.listFiles()
+        } catch (_: Exception) {
+            null
+        } ?: return
+        for (file in files) {
+            if (!StartupRecovery.shouldDeleteCheckpointFile(file.name, known)) continue
+            try {
+                file.delete()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Initiate at most one foreground restore on Main. Background tabs stay
+     * SUSPENDED with no network/DOM wait. Uses `ensureSessionForTab` plus
+     * `restoreAfterOpen` so compatible authenticated checkpoints restore,
+     * else a safe-URL reload or the empty recovery card. URL input, tab
+     * selection, and Close stay operational in every branch.
+     */
+    private fun initiateSingleForegroundRestore() {
+        if (workspaces.isEmpty()) return
+        val workspace = activeWorkspace()
+        val tab = workspace.activeTabOrNull()
+        val hasCheckpoint = try {
+            tab != null && checkpointFile(tab.id).isFile
+        } catch (_: Exception) {
+            false
+        }
+        when (val decision = StartupRecovery.decideForegroundRestore(
+            hasTab = tab != null,
+            pendingDelete = tab?.pendingDelete == true,
+            isPrivate = tab?.isPrivate == true,
+            hasSession = tab?.session != null,
+            hasCheckpointFile = hasCheckpoint,
+            hasLiveStateCopy = !tab?.latestStateCopy.isNullOrEmpty(),
+            currentUrl = tab?.currentUrl ?: "",
+            fallbackUrl = tab?.recoveryFallbackUrl ?: "",
+        )) {
+            StartupRecovery.ForegroundRestoreDecision.EmptyWorkspace -> {
+                // Empty workspace opens zero sessions and focuses URL input.
+                uiCallbacks?.onRecoveryLoading(null)
+                uiCallbacks?.onEmptyRecoveryChanged(false)
+                uiCallbacks?.onFocusUrlInput()
+                return
+            }
+            StartupRecovery.ForegroundRestoreDecision.Skip -> return
+            StartupRecovery.ForegroundRestoreDecision.EmptyCard -> {
+                val live = tab ?: return
+                if (live.currentUrl.isNotEmpty()) live.currentUrl = ""
+                if (live.recoveryQuality != RecoveryQuality.CHECKPOINT) {
+                    live.recoveryQuality = RecoveryQuality.NONE
+                }
+                uiCallbacks?.onRecoveryLoading(null)
+                uiCallbacks?.onEmptyRecoveryChanged(true)
+                uiCallbacks?.onFocusUrlInput()
+                return
+            }
+            is StartupRecovery.ForegroundRestoreDecision.Reload -> {
+                val live = tab ?: return
+                live.currentUrl = decision.safeUrl
+                live.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+                live.recoveryFallbackUrl = decision.safeUrl
+            }
+            StartupRecovery.ForegroundRestoreDecision.CheckpointRestore -> {
+                if (tab == null) return
+            }
+        }
+        val triggeredRestore = hasCheckpoint || !tab?.latestStateCopy.isNullOrEmpty()
+        if (tab == null) return
+        val session = try {
+            ensureSessionForTab(workspace, tab)
+        } catch (_: Exception) {
+            null
+        }
+        if (session == null) {
+            uiCallbacks?.onRecoveryLoading(null)
+            uiCallbacks?.onEmptyRecoveryChanged(true)
+            uiCallbacks?.onFocusUrlInput()
+            return
+        }
+        if (!triggeredRestore) {
+            // No checkpoint path owned navigation; do the honest safe-URL reload.
+            val safe = SafeNavigationUrl.revalidate(tab.currentUrl.ifEmpty { null })
+                ?: SafeNavigationUrl.revalidate(tab.recoveryFallbackUrl.ifEmpty { null })
+            if (safe != null) {
+                try {
+                    session.loadUri(safe)
+                } catch (_: Exception) {
+                }
+                uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.RELOAD_ONLY))
+                uiCallbacks?.onEmptyRecoveryChanged(false)
+            }
+        }
+        // Deactivate-before-activate: background sessions off, foreground on.
+        activateForeground()
+        notifyToolbarState()
+        uiCallbacks?.onUrlChanged(tab.currentUrl)
+        if (tab.session == null) uiCallbacks?.onFocusUrlInput()
+    }
+
+    /** Record a suspended-restore initiation verdict, kept separate from cold start. */
+    fun recordSuspendedRestoreTiming(startMillis: Long) {
+        val elapsed = SystemClock.elapsedRealtime() - startMillis
+        lastSuspendedRestoreElapsedMillis = elapsed
+        lastSuspendedRestoreOutcome = StartupRecovery.suspendedRestoreOutcome(elapsed)
     }
 
     private data class PersistedWorkspace(
@@ -1390,13 +1724,20 @@ class FlowlynxApp : Application() {
         // Nonresident tabs: prefer encrypted checkpoint restore; else safe-URL
         // reload; no safe URL -> empty card with URL input.
         if (target.session == null) {
+            // Suspended-restore initiation budget (500 ms reference target,
+            // recorded separately from the 800 ms cold-start path).
+            val restoreStart = SystemClock.elapsedRealtime()
             val hasCheckpoint = try {
                 checkpointFile(target.id).isFile
             } catch (_: Exception) {
                 false
             }
             if (hasCheckpoint || target.recoveryQuality == RecoveryQuality.CHECKPOINT) {
-                val session = ensureSessionForTab(workspace, target)
+                val session = try {
+                    ensureSessionForTab(workspace, target)
+                } finally {
+                    recordSuspendedRestoreTiming(restoreStart)
+                }
                 // restoreAfterOpen (async) owns navigation; show honest loading text now.
                 if (session == null) {
                     uiCallbacks?.onRecoveryLoading(null)
@@ -1411,7 +1752,11 @@ class FlowlynxApp : Application() {
                     target.currentUrl = safe
                     target.recoveryQuality = RecoveryQuality.RELOAD_ONLY
                     target.recoveryFallbackUrl = safe
-                    val session = ensureSessionForTab(workspace, target)
+                    val session = try {
+                        ensureSessionForTab(workspace, target)
+                    } finally {
+                        recordSuspendedRestoreTiming(restoreStart)
+                    }
                     if (session != null && !checkpointFile(target.id).isFile) {
                         try {
                             session.loadUri(safe)

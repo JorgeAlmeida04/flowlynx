@@ -54,6 +54,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             supportFragmentManager.findFragmentById(R.id.toolbar_fragment) as ToolbarFragment
         toolbarFragment.listener = this
 
+        // Fast interactive path: toolbar/URL input render immediately from
+        // in-memory state without waiting for Room/DataStore/file IO,
+        // network, or background hydration (800 ms reference target excludes
+        // page completion and full DOM recovery).
         attachActiveSession()
         toolbarFragment.updateUrlText(coordinator.activeTabOrNull()?.currentUrl ?: "")
         toolbarFragment.updateToolbarButtons(
@@ -62,6 +66,27 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         )
         if (coordinator.activeTabOrNull()?.session == null) {
             toolbarFragment.focusUrlInput()
+        }
+        // Cold-start orchestrator runs off the fast path: hydrate standard
+        // metadata, replay committed cleanup before exposing tabs, resolve
+        // pointers with fallback, and initiate at most one foreground
+        // session (background tabs stay SUSPENDED). Foreground attach with
+        // deactivate-before-activate happens when ready.
+        lifecycleScope.launch {
+            runCatching { coordinator.performColdStartRecovery() }
+            if (isFinishing || isDestroyed) return@launch
+            attachActiveSession()
+            toolbarFragment.updateUrlText(coordinator.activeTabOrNull()?.currentUrl ?: "")
+            toolbarFragment.updateToolbarButtons(
+                coordinator.activeWorkspace().emoji,
+                coordinator.visibleTabCount()
+            )
+            if (coordinator.activeTabOrNull()?.session == null) {
+                try {
+                    toolbarFragment.focusUrlInput()
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
