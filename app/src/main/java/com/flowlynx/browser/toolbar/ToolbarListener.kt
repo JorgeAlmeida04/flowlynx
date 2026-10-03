@@ -4,6 +4,12 @@ interface ToolbarListener {
     fun onGoCLicked(url: String)
     fun onBackClicked()
     fun onForwardClicked()
+
+    /** Back long-press: open the chronological history sheet. */
+    fun onBackLongPress() {}
+
+    /** Forward long-press: open the chronological history sheet. */
+    fun onForwardLongPress() {}
     fun onMenuClick()
     fun onTabsClick()
     fun onWorkspaceClick()

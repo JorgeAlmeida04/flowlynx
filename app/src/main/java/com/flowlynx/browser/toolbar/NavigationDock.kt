@@ -42,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -71,6 +72,9 @@ object NavigationDockConfig {
     const val DOCK_HEIGHT_DP = 64
     const val MIN_TARGET_DP = 48
     const val SIDEBAR_WIDTH_DP = 88
+
+    /** Dimmed alpha for a Back/Forward direction whose tap cannot go. */
+    const val NAV_DISABLED_ALPHA = 0.38f
 
     /** Compact (< 600 dp) renders the bottom dock; wide renders the sidebar. */
     fun isWide(widthDp: Int): Boolean = widthDp >= WIDTH_BREAKPOINT_DP
@@ -285,6 +289,8 @@ data class DockTabEntry(
 data class DockCallbacks(
     val onBack: () -> Unit = {},
     val onForward: () -> Unit = {},
+    val onBackLongPress: () -> Unit = {},
+    val onForwardLongPress: () -> Unit = {},
     val onUrlClick: () -> Unit = {},
     val onWorkspaceClick: () -> Unit = {},
     val onWorkspaceLongPress: () -> Unit = {},
@@ -342,23 +348,36 @@ fun CompactDock(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             IconButton(
-                onClick = callbacks.onBack,
-                enabled = state.canGoBack,
-                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                onClick = {},
+                modifier = Modifier
+                    .combinedClickable(
+                        // Spec 3.4: long-press stays reachable even when the
+                        // tap direction is disabled; taps keep gating, and
+                        // the dimmed alpha keeps disabled visuals.
+                        onClick = { if (state.canGoBack) callbacks.onBack() },
+                        onLongClick = callbacks.onBackLongPress,
+                    )
+                    .alpha(if (state.canGoBack) 1f else NavigationDockConfig.NAV_DISABLED_ALPHA)
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
             ) {
                 Icon(
                     painter = androidx.compose.ui.res.painterResource(android.R.drawable.ic_menu_revert),
-                    contentDescription = stringResource(R.string.desc_back),
+                    contentDescription = stringResource(R.string.tooltip_back_history),
                 )
             }
             IconButton(
-                onClick = callbacks.onForward,
-                enabled = state.canGoForward,
-                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                onClick = {},
+                modifier = Modifier
+                    .combinedClickable(
+                        onClick = { if (state.canGoForward) callbacks.onForward() },
+                        onLongClick = callbacks.onForwardLongPress,
+                    )
+                    .alpha(if (state.canGoForward) 1f else NavigationDockConfig.NAV_DISABLED_ALPHA)
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
             ) {
                 Icon(
                     painter = androidx.compose.ui.res.painterResource(android.R.drawable.ic_media_next),
-                    contentDescription = stringResource(R.string.desc_forward),
+                    contentDescription = stringResource(R.string.tooltip_forward_history),
                 )
             }
             AssistChip(
@@ -693,23 +712,33 @@ fun SideRail(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
-                    onClick = callbacks.onBack,
-                    enabled = state.canGoBack,
-                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                    onClick = {},
+                    modifier = Modifier
+                        .combinedClickable(
+                            onClick = { if (state.canGoBack) callbacks.onBack() },
+                            onLongClick = callbacks.onBackLongPress,
+                        )
+                        .alpha(if (state.canGoBack) 1f else NavigationDockConfig.NAV_DISABLED_ALPHA)
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                 ) {
                     Icon(
                         painter = androidx.compose.ui.res.painterResource(android.R.drawable.ic_menu_revert),
-                        contentDescription = stringResource(R.string.desc_back),
+                        contentDescription = stringResource(R.string.tooltip_back_history),
                     )
                 }
                 IconButton(
-                    onClick = callbacks.onForward,
-                    enabled = state.canGoForward,
-                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                    onClick = {},
+                    modifier = Modifier
+                        .combinedClickable(
+                            onClick = { if (state.canGoForward) callbacks.onForward() },
+                            onLongClick = callbacks.onForwardLongPress,
+                        )
+                        .alpha(if (state.canGoForward) 1f else NavigationDockConfig.NAV_DISABLED_ALPHA)
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                 ) {
                     Icon(
                         painter = androidx.compose.ui.res.painterResource(android.R.drawable.ic_media_next),
-                        contentDescription = stringResource(R.string.desc_forward),
+                        contentDescription = stringResource(R.string.tooltip_forward_history),
                     )
                 }
             }

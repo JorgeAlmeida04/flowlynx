@@ -11,7 +11,6 @@ import android.view.ViewConfiguration
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.TextView
-import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
 import androidx.fragment.app.Fragment
 import com.flowlynx.R
@@ -62,20 +61,13 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
     /** Collapsed (pill) vs expanded (editor) state. */
     private var expanded: Boolean = false
 
+    companion object {
+        /** Dimmed alpha for a Back/Forward direction whose tap cannot go. */
+        private const val NAV_DISABLED_ALPHA = 0.38f
+    }
+
     /** Monotonic time of the last expand request (timing-contract probe). */
     private var expandRequestUptime: Long = -1L
-
-    /**
-     * Back-cancel: enabled only while expanded. First Back cancels editing
-     * and hides the keyboard with no page-history or workspace change.
-     */
-    private val backCallback = object : OnBackPressedCallback(false) {
-        override fun handleOnBackPressed() {
-            if (UrlPill.shouldConsumeBack(expanded)) {
-                cancelExpandedInput()
-            }
-        }
-    }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -94,11 +86,9 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         // Query text stays volatile: never in saved state.
         urlBar.isSaveEnabled = false
 
-        try {
-            requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, backCallback)
-        } catch (_: Exception) {
-        }
-        backCallback.isEnabled = expanded
+        // Spec 3.4: system Back ordering lives in the single Activity
+        // callback (editor -> sheet -> page -> system); the fragment owns no
+        // competing dispatcher callback so LIFO order stays deterministic.
 
         // Editor owns horizontal selection/cursor drags: disallow ancestors
         // (dock gesture detectors) from intercepting, but return false so the
@@ -175,8 +165,8 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
                 btnTabs.text = count.toString()
             }
             applyWorkspaceTint(btnWorkspaces, pendingTheme, pendingPrivate)
-            pendingCanGoBack?.let { btnBack.isEnabled = it }
-            pendingCanGoForward?.let { btnForward.isEnabled = it }
+            pendingCanGoBack?.let { applyHistoryNavEnabled(btnBack, it) }
+            pendingCanGoForward?.let { applyHistoryNavEnabled(btnForward, it) }
             pendingEmoji = null
             pendingTabCount = null
             pendingCanGoBack = null
@@ -184,8 +174,8 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
             pendingTheme = com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM
             pendingPrivate = false
         } else {
-            pendingCanGoBack?.let { btnBack.isEnabled = it }
-            pendingCanGoForward?.let { btnForward.isEnabled = it }
+            pendingCanGoBack?.let { applyHistoryNavEnabled(btnBack, it) }
+            pendingCanGoForward?.let { applyHistoryNavEnabled(btnForward, it) }
             if (pendingCanGoBack != null || pendingCanGoForward != null) {
                 pendingCanGoBack = null
                 pendingCanGoForward = null
@@ -227,9 +217,25 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         btnBack.setOnClickListener {
             listener?.onBackClicked()
         }
+        btnBack.setOnLongClickListener {
+            listener?.onBackLongPress()
+            true
+        }
+        try {
+            btnBack.tooltipText = getString(R.string.tooltip_back_history)
+        } catch (_: Exception) {
+        }
 
         btnForward.setOnClickListener {
             listener?.onForwardClicked()
+        }
+        btnForward.setOnLongClickListener {
+            listener?.onForwardLongPress()
+            true
+        }
+        try {
+            btnForward.tooltipText = getString(R.string.tooltip_forward_history)
+        } catch (_: Exception) {
         }
 
         btnMenu.setOnClickListener {
@@ -435,6 +441,31 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
                 listener?.onNextTab()
                 true
             }
+            val historyLabel = try {
+                getString(R.string.action_show_history)
+            } catch (_: Exception) {
+                "Show history"
+            }
+            try {
+                val back = view?.findViewById<MaterialButton>(R.id.btn_back)
+                if (back != null) {
+                    ViewCompat.addAccessibilityAction(back, historyLabel) { _, _ ->
+                        listener?.onBackLongPress()
+                        true
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            try {
+                val forward = view?.findViewById<MaterialButton>(R.id.btn_forward)
+                if (forward != null) {
+                    ViewCompat.addAccessibilityAction(forward, historyLabel) { _, _ ->
+                        listener?.onForwardLongPress()
+                        true
+                    }
+                }
+            } catch (_: Exception) {
+            }
             ViewCompat.addAccessibilityAction(
                 btnWorkspaces,
                 getString(R.string.action_prev_workspace),
@@ -538,11 +569,6 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         resetGestureState()
         dockTargets.clear()
         listener = null
-        try {
-            backCallback.isEnabled = false
-            backCallback.remove()
-        } catch (_: Exception) {
-        }
         super.onDestroyView()
     }
 
@@ -570,6 +596,9 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
 
     /** True while the expanded editor owns input. */
     fun isUrlExpanded(): Boolean = expanded
+
+    /** Spec 3.4 Activity-ordering entry point: true while the editor owns input. */
+    fun isExpanded(): Boolean = expanded
 
     /** Last expand request time (monotonic ms); -1 before the first expand. */
     fun lastExpandRequestUptime(): Long = expandRequestUptime
@@ -600,10 +629,6 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         if (!::urlBar.isInitialized) return
         expanded = true
         applyExpandedVisibility()
-        try {
-            backCallback.isEnabled = true
-        } catch (_: Exception) {
-        }
         urlBar.post {
             try {
                 urlBar.requestFocus()
@@ -625,10 +650,6 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
     private fun collapseAfterSubmit() {
         expanded = false
         applyExpandedVisibility()
-        try {
-            backCallback.isEnabled = false
-        } catch (_: Exception) {
-        }
         hideKeyboard()
         try {
             urlBar.clearFocus()
@@ -638,7 +659,7 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
     }
 
     /** Back/cancel: restore the committed URL, hide keyboard, no history change. */
-    private fun cancelExpandedInput() {
+    fun cancelExpandedInput() {
         try {
             urlBar.setText(lastUrl)
         } catch (_: Exception) {
@@ -773,11 +794,27 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         val back = view?.findViewById<MaterialButton>(R.id.btn_back)
         val forward = view?.findViewById<MaterialButton>(R.id.btn_forward)
         if (back != null && forward != null) {
-            back.isEnabled = canGoBack
-            forward.isEnabled = canGoForward
+            applyHistoryNavEnabled(back, canGoBack)
+            applyHistoryNavEnabled(forward, canGoForward)
         } else {
             pendingCanGoBack = canGoBack
             pendingCanGoForward = canGoForward
+        }
+    }
+
+    /**
+     * Spec 3.4 tap/long-press split: the view stays enabled so long-press
+     * (and its TalkBack action) always fires — even at the oldest position or
+     * on single-page tabs where the empty/current-only sheet is the only
+     * history surface. Taps keep disabled visuals (dimmed) and gating
+     * (non-clickable) when the direction cannot go.
+     */
+    private fun applyHistoryNavEnabled(button: MaterialButton, canGo: Boolean) {
+        try {
+            button.isEnabled = true
+            button.isClickable = canGo
+            button.alpha = if (canGo) 1f else NAV_DISABLED_ALPHA
+        } catch (_: Exception) {
         }
     }
 

@@ -1860,6 +1860,75 @@ class FlowlynxApp : Application() {
         }
     }
 
+    /**
+     * Spec 3.4 sanitized in-memory history for the active tab's sheet.
+     * Parses `latestStateCopy` through the [SafeNavigationUrl] allowlist
+     * (safe URLs + domain labels only, no query/fragment/userinfo/form data);
+     * fallback selection (parsed vs current-URL-only vs empty) routes through
+     * the pure [HistoryInspector.resolveSnapshot]. Volatile: never persisted,
+     * logged, or written to saved state.
+     */
+    fun historyEntriesFor(tabId: UUID): com.flowlynx.browser.history.HistoryInspector.HistorySnapshot {
+        val tab = workspaces.flatMap { it.tabs }.firstOrNull { it.id == tabId }
+            ?: return com.flowlynx.browser.history.HistoryInspector.HistorySnapshot(emptyList(), 0)
+        val parsed = try {
+            com.flowlynx.browser.history.HistoryInspector.parseSnapshot(tab.latestStateCopy)
+        } catch (_: Exception) {
+            null
+        }
+        return try {
+            com.flowlynx.browser.history.HistoryInspector.resolveSnapshot(parsed, tab.currentUrl)
+        } catch (_: Exception) {
+            com.flowlynx.browser.history.HistoryInspector.HistorySnapshot(emptyList(), 0)
+        }
+    }
+
+    /**
+     * Spec 3.4 delta-stepped in-history jump on the same session: steps
+     * `goBack()`/`goForward()` from the shown [snapshot]'s engine position to
+     * the displayed row [displayedIndex] (deltas use raw engine offsets so
+     * omitted unsafe entries still step correctly), never `loadUri`, never a
+     * new tab or session. The snapshot is never re-parsed here, so selection
+     * cannot drift from what the sheet showed. Same-row and unknown rows are
+     * no-ops. Returns completed signed steps (partial progress when the
+     * engine throws mid-loop).
+     */
+    fun goToHistoryIndex(
+        tabId: UUID,
+        snapshot: com.flowlynx.browser.history.HistoryInspector.HistorySnapshot,
+        displayedIndex: Int,
+    ): Int {
+        requireMainThread()
+        val target = snapshot.entries.getOrNull(displayedIndex) ?: return 0
+        val steps = com.flowlynx.browser.history.HistoryInspector.stepsDelta(
+            snapshot.currentEngineOffset,
+            target.engineIndex,
+        )
+        if (steps == 0) return 0
+        val session = try {
+            workspaces.flatMap { it.tabs }.firstOrNull { it.id == tabId }?.session
+        } catch (_: Exception) {
+            null
+        } ?: return 0
+        var completed = 0
+        try {
+            if (steps < 0) {
+                repeat(-steps) {
+                    session.goBack()
+                    completed--
+                }
+            } else {
+                repeat(steps) {
+                    session.goForward()
+                    completed++
+                }
+            }
+        } catch (_: Exception) {
+            return completed
+        }
+        return completed
+    }
+
     /** New tab: empty entry with focused URL input, no session until navigation. */
     fun createTab(): Tab {
         requireMainThread()

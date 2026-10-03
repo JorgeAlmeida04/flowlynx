@@ -49,4 +49,12 @@
     <string name="scrub_preview_desc">Tab preview, %1$s</string>
     <string name="announce_tab">Tab %1$d of %2$d, %3$s</string>
     <string name="announce_workspace">%1$s, workspace %2$d of %3$d</string>
+    <string name="history_sheet_title">History</string>
+    <string name="history_sheet_entry">%1$d. %2$s</string>
+    <string name="history_sheet_entry_current">%1$d. %2$s (current page)</string>
+    <string name="history_sheet_entry_desc">Go to %1$s</string>
+    <string name="history_sheet_empty">No earlier pages in this tab</string>
+    <string name="tooltip_back_history">Back. Long press to show history</string>
+    <string name="tooltip_forward_history">Forward. Long press to show history</string>
+    <string name="action_show_history">Show history. Long press Back or Forward for page history</string>
 </resources>

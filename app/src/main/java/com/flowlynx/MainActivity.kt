@@ -3,6 +3,7 @@ package com.flowlynx
 import android.os.Bundle
 import android.view.View
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,6 +24,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.flowlynx.browser.tabs.TabSessionCoordinator
 import com.flowlynx.browser.tabs.TabsSheet
+import com.flowlynx.browser.history.HistoryInspector
+import com.flowlynx.browser.history.HistorySheet
 import com.flowlynx.browser.toolbar.ToolbarFragment
 import com.flowlynx.browser.toolbar.ToolbarListener
 import com.flowlynx.browser.workspaces.WorkspaceSheet
@@ -75,6 +78,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         toolbarFragment =
             supportFragmentManager.findFragmentById(R.id.toolbar_fragment) as ToolbarFragment
         toolbarFragment.listener = this
+        try {
+            onBackPressedDispatcher.addCallback(this, orderedBackCallback)
+        } catch (_: Exception) {
+        }
 
         // Fast interactive path: toolbar/URL input render immediately from
         // in-memory state without waiting for Room/DataStore/file IO,
@@ -283,6 +290,115 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
     }
 
+    /** Invoking Back/Forward control for focus-return on history dismiss. */
+    private var historyInvokerViewId: Int = R.id.btn_back
+
+    /**
+     * Spec 3.4 single ordered Activity Back handler: cancel the expanded
+     * editor first, else dismiss the open sheet, else go back in page
+     * history, else leave Back to the system (leave/background). No
+     * screen-edge or Predictive Back interception; cancelled gestures arrive
+     * as no call and change nothing.
+     */
+    private val orderedBackCallback = object : OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() {
+            val editorExpanded = try {
+                toolbarFragment.isExpanded()
+            } catch (_: Exception) {
+                false
+            }
+            val sheetVisible = visibleSheet() != null
+            val canGoBack = try {
+                coordinator.canGoBack
+            } catch (_: Exception) {
+                false
+            }
+            when (HistoryInspector.resolveBack(editorExpanded, sheetVisible, canGoBack)) {
+                HistoryInspector.BackResolution.CANCEL_EDITOR -> {
+                    try {
+                        toolbarFragment.cancelExpandedInput()
+                    } catch (_: Exception) {
+                    }
+                }
+                HistoryInspector.BackResolution.DISMISS_SHEET -> dismissVisibleSheet()
+                HistoryInspector.BackResolution.GO_BACK -> {
+                    try {
+                        coordinator.goBack()
+                    } catch (_: Exception) {
+                    }
+                }
+                HistoryInspector.BackResolution.SYSTEM -> {
+                    // System owns Back: temporarily yield so the press falls
+                    // through to leave/background, then re-arm for the next press.
+                    isEnabled = false
+                    try {
+                        onBackPressedDispatcher.onBackPressed()
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        isEnabled = true
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * The single visible transient sheet, if any. History, tabs, workspace,
+     * and move pickers share this lookup so [showSingleSheet] never stacks.
+     */
+    private fun visibleSheet(): com.google.android.material.bottomsheet.BottomSheetDialogFragment? {
+        val tags = listOf("HistorySheet", "TabsSheet", "WorkspacesSheet", "MoveDestinationSheet")
+        for (tag in tags) {
+            try {
+                val found = supportFragmentManager.findFragmentByTag(tag)
+                    as? com.google.android.material.bottomsheet.BottomSheetDialogFragment
+                if (found != null && found.isAdded && !found.isRemoving) return found
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    private fun dismissVisibleSheet() {
+        val sheet = visibleSheet() ?: return
+        try {
+            sheet.dismissAllowingStateLoss()
+        } catch (_: Exception) {
+        }
+        focusHistoryInvoker()
+    }
+
+    /**
+     * Single-sheet invariant: dismiss any open sheet before showing the next
+     * one, so transient sheets never stack. Shows nothing when the second
+     * show cannot commit.
+     */
+    private fun showSingleSheet(
+        sheet: com.google.android.material.bottomsheet.BottomSheetDialogFragment,
+        tag: String,
+    ) {
+        try {
+            visibleSheet()?.dismissAllowingStateLoss()
+        } catch (_: Exception) {
+        }
+        try {
+            sheet.show(supportFragmentManager, tag)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Focus returns to the invoking Back/Forward control on dismissal. */
+    private fun focusHistoryInvoker() {
+        runOnUiThread {
+            try {
+                findViewById<View>(historyInvokerViewId)?.requestFocus()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     /** No private ID/label/tab/pointer in saved-instance-state. */
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -480,6 +596,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         val callbacks = DockCallbacks(
             onBack = { onBackClicked() },
             onForward = { onForwardClicked() },
+            onBackLongPress = { onBackLongPress() },
+            onForwardLongPress = { onForwardLongPress() },
             onUrlClick = {
                 try {
                     toolbarFragment.focusUrlInput()
@@ -640,11 +758,74 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     override fun onBackClicked() {
-        coordinator.goBack()
+        // Tap navigates once only when delegate-derived state allows; the
+        // buttons stay disabled otherwise via updateNavigationEnabled.
+        try {
+            if (coordinator.canGoBack) coordinator.goBack()
+        } catch (_: Exception) {
+        }
     }
 
     override fun onForwardClicked() {
-        coordinator.goForward()
+        try {
+            if (coordinator.canGoForward) coordinator.goForward()
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Spec 3.4 long-press: one chronological history sheet for the active
+     * tab; entries navigate the same session via delta-stepped
+     * goBack/goForward and focus returns to the invoker on dismissal.
+     */
+    override fun onBackLongPress() {
+        showHistorySheet(R.id.btn_back)
+    }
+
+    override fun onForwardLongPress() {
+        showHistorySheet(R.id.btn_forward)
+    }
+
+    private fun showHistorySheet(invokerViewId: Int) {
+        // Record the invoker before anything fallible: every exit path below
+        // must return focus to the control that opened the sheet.
+        historyInvokerViewId = invokerViewId
+        val tab = try {
+            coordinator.activeTabOrNull()
+        } catch (_: Exception) {
+            null
+        } ?: return
+        val tabId = tab.id
+        val snapshot = try {
+            coordinator.historyEntriesFor(tabId)
+        } catch (_: Exception) {
+            return
+        }
+        val sheet = HistorySheet.newInstance(snapshot).apply {
+            onEntrySelected = entry@{ index ->
+                // Navigate from the shown snapshot's position (never
+                // re-parsed), so selection cannot drift from the sheet.
+                val target = snapshot.entries.getOrNull(index) ?: run {
+                    focusHistoryInvoker()
+                    return@entry
+                }
+                try {
+                    coordinator.goToHistoryIndex(tabId, snapshot, index)
+                } catch (_: Exception) {
+                }
+                focusHistoryInvoker()
+                // Recovery-state announcement: identity of the landed entry.
+                try {
+                    val label = target.domain.ifEmpty { getString(R.string.side_rail_new_tab) }
+                    announceForToolbar(
+                        getString(R.string.history_sheet_entry_desc, label),
+                    )
+                } catch (_: Exception) {
+                }
+            }
+            onDismissed = { focusHistoryInvoker() }
+        }
+        showSingleSheet(sheet, "HistorySheet")
     }
 
     override fun onMenuClick() {
@@ -1045,7 +1226,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 }
             },
         )
-        sheet.show(supportFragmentManager, "MoveDestinationSheet")
+        showSingleSheet(sheet, "MoveDestinationSheet")
     }
 
     /** Overflow menu entry: downward-only resident-pool override (UX-DR25). */
@@ -1229,7 +1410,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             },
             isPrivateWorkspace = workspace.isPrivate,
         )
-        sheet.show(supportFragmentManager, "TabsSheet")
+        showSingleSheet(sheet, "TabsSheet")
     }
 
     /**
@@ -1425,7 +1606,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 }
             },
         )
-        sheet.show(supportFragmentManager, "WorkspacesSheet")
+        showSingleSheet(sheet, "WorkspacesSheet")
         try {
             // Mixed-sheet retention clears back to active-workspace state on dismiss.
             sheet.dialog?.setOnDismissListener { updateSecureFlag() }
