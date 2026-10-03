@@ -62,6 +62,8 @@ class FlowlynxApp : Application() {
         fun onEmptyRecoveryChanged(show: Boolean)
         /** Back/Forward enabled state from the navigation delegate. */
         fun onNavigationStateChanged(canGoBack: Boolean, canGoForward: Boolean) {}
+        /** Spec 3.5 confirmation for an external link routed to a workspace. */
+        fun onExternalLinkRouted(workspaceName: String) {}
     }
 
     var uiCallbacks: UiCallbacks? = null
@@ -2400,6 +2402,134 @@ class FlowlynxApp : Application() {
     fun markDestinationFailedForTest(tabId: UUID) {
         val tab = findTabById(tabId)?.second ?: return
         tab.loadFailed = true
+    }
+
+    // --- External web-link routing (spec 3.5). ---
+    //
+    // ACTION_VIEW http(s) links resolve to the active workspace, a designated
+    // standard Inbox, or a one-shot destination prompt. New tabs store only
+    // SafeNavigationUrl.produce fallbacks; the live load uses the validated
+    // full http(s) URI (query/fragment preserved in the live load only).
+    // Credential-bearing (userinfo) and non-http(s) inputs are rejected with
+    // no implicit launch. Cold routing reuses the cold-start ordering:
+    // background tabs stay suspended and the routed link replaces (reuses) an
+    // empty foreground placeholder rather than duplicating recovery.
+
+    /**
+     * Destination resolution over standard workspaces in order. Unknown modes
+     * fall back to the active workspace; a missing/deleted Inbox falls back
+     * to Prompt without dropping the link. Private IDs never resolve: only
+     * ids present in the standard order win.
+     */
+    fun resolveExternalDestination(
+        modeRaw: String?,
+        inboxId: String?,
+    ): com.flowlynx.browser.storage.ExternalIntentRouting.ExternalDestination {
+        val sanitized = AppPreferences.sanitizeExternalRouting(modeRaw)
+        val orderedStandard = workspaces.filterNot { it.isPrivate }.map { it.id.toString() }
+        val activeId = try {
+            workspaces.getOrNull(workspaceIndex)?.id?.toString()?.takeIf { id ->
+                workspaces.getOrNull(workspaceIndex)?.isPrivate != true &&
+                    orderedStandard.contains(id)
+            }
+        } catch (_: Exception) {
+            null
+        }
+        return com.flowlynx.browser.storage.ExternalIntentRouting.resolveDestination(
+            sanitizedMode = sanitized,
+            inboxId = inboxId,
+            orderedStandardIds = orderedStandard,
+            activeId = activeId,
+        )
+    }
+
+    /**
+     * Open one validated external URL in the given standard destination.
+     * Reuses an empty foreground placeholder (cold-start replace semantics),
+     * else creates one new tab and selects it. Stores only the safe fallback;
+     * loads the validated full URI. Returns the new/reused tab, or null when
+     * the destination is unknown. Never throws; a failed load keeps exactly
+     * one retryable destination tab with prior tabs intact.
+     */
+    fun openExternalTab(fullValidatedUrl: String, destWorkspaceId: UUID): Tab? {
+        requireMainThread()
+        val destIndex = workspaces.indexOfFirst { it.id == destWorkspaceId && !it.isPrivate }
+        if (destIndex == -1) return null
+        val safe = SafeNavigationUrl.produce(fullValidatedUrl) ?: return null
+        if (destIndex != workspaceIndex) {
+            try {
+                switchToWorkspace(destIndex)
+            } catch (_: Exception) {
+                return null
+            }
+        }
+        val workspace = try {
+            activeWorkspace()
+        } catch (_: Exception) {
+            return null
+        }
+        if (workspace.isPrivate) return null
+        // Cold-start replace: reuse the empty foreground placeholder instead
+        // of duplicating recovery with a second tab/session.
+        val placeholder = workspace.activeTabOrNull()?.takeIf {
+            !it.pendingDelete && !it.pendingDismiss &&
+                it.session == null && it.currentUrl.isEmpty() &&
+                it.recoveryQuality == RecoveryQuality.NONE
+        }
+        val target: Tab = if (placeholder != null) {
+            placeholder
+        } else {
+            workspace.activeTabOrNull()?.let { previous ->
+                try {
+                    requestCheckpoint(previous)
+                } catch (_: Exception) {
+                }
+                try {
+                    previous.session?.setActive(false)
+                } catch (_: Exception) {
+                }
+            }
+            val fresh = Tab(
+                currentUrl = "",
+                isPrivate = false,
+                recoveryQuality = RecoveryQuality.RELOAD_ONLY,
+                recoveryFallbackUrl = safe,
+            )
+            workspace.tabs.add(fresh)
+            workspace.activeTabIndex = workspace.tabs.lastIndex
+            fresh.lastActiveSeq = ++activeSeq
+            fresh
+        }
+        target.recoveryFallbackUrl = safe
+        target.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+        target.loadFailed = false
+        target.retryInFlight = false
+        target.isReloading = true
+        val session = try {
+            ensureSessionForTab(workspace, target)
+        } catch (_: Exception) {
+            null
+        }
+        if (session != null) {
+            try {
+                session.loadUri(fullValidatedUrl)
+            } catch (_: Exception) {
+                target.loadFailed = true
+            }
+            target.currentUrl = fullValidatedUrl
+        } else {
+            // Pool-bound: stay suspended with Will-reload treatment.
+            target.currentUrl = fullValidatedUrl
+        }
+        target.isReloading = false
+        notifyToolbarState()
+        persistMetadataSnapshot()
+        uiCallbacks?.onUrlChanged(target.currentUrl)
+        try {
+            uiCallbacks?.onExternalLinkRouted(workspace.name.ifBlank { "Workspace" })
+        } catch (_: Exception) {
+        }
+        return target
     }
 
     fun switchToTab(newTabIndex: Int) {

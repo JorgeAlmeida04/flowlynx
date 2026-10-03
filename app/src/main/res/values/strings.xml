@@ -57,4 +57,16 @@
     <string name="tooltip_back_history">Back. Long press to show history</string>
     <string name="tooltip_forward_history">Forward. Long press to show history</string>
     <string name="action_show_history">Show history. Long press Back or Forward for page history</string>
+    <string name="external_routing_title">External links</string>
+    <string name="external_routing_active">Open in active workspace</string>
+    <string name="external_routing_inbox">Open in Inbox workspace</string>
+    <string name="external_routing_prompt">Ask where to open</string>
+    <string name="external_inbox_title">Inbox workspace</string>
+    <string name="external_inbox_none">No Inbox</string>
+    <string name="external_prompt_title">Open link in</string>
+    <string name="external_prompt_open">Open</string>
+    <string name="external_prompt_cancel">Cancel</string>
+    <string name="external_link_invalid">Couldn’t open that link</string>
+    <string name="external_no_destination">No workspace available for that link</string>
+    <string name="external_opened_in">Opened in %1$s</string>
 </resources>

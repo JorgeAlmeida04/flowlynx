@@ -43,6 +43,11 @@ class AppPreferences(private val context: Context) {
 
         const val DEFAULT_TAB_SWITCHER_MODE = "COMPACT_LIST"
         const val DEFAULT_EXTERNAL_INTENT_ROUTING = "ACTIVE_WORKSPACE"
+
+        /** External-link routing modes: active workspace, designated Inbox, or one-shot prompt. */
+        const val ROUTING_ACTIVE_WORKSPACE = "ACTIVE_WORKSPACE"
+        const val ROUTING_DEFAULT_INBOX = "DEFAULT_INBOX"
+        const val ROUTING_PROMPT = "PROMPT"
         const val DEFAULT_SEARCH_ENGINE_URL_VALUE = "https://duckduckgo.com/?q={searchTerms}"
         const val DEFAULT_DESKTOP_SITE = false
 
@@ -114,6 +119,27 @@ class AppPreferences(private val context: Context) {
             requested: String?,
             isPrivate: Boolean,
         ): String? = if (isPrivate) current else requested
+
+        /**
+         * Spec 3.5 routing-mode sanitizer: unknown/blank modes fall back to
+         * the active workspace. Unit-testable with no Android deps.
+         */
+        fun sanitizeExternalRouting(raw: String?): String =
+            ExternalIntentRouting.sanitizeRoutingMode(raw)
+
+        /** Private IDs are never a valid Inbox: true means reject before DataStore. */
+        fun shouldRejectInboxPointer(isPrivate: Boolean): Boolean =
+            ExternalIntentRouting.shouldRejectInboxPointer(isPrivate)
+
+        /**
+         * Pure next-value for the Inbox pointer: a private selection never
+         * changes the durable pointer. The DataStore writers delegate here.
+         */
+        fun nextInboxPointer(
+            current: String?,
+            requested: String?,
+            isPrivate: Boolean,
+        ): String? = ExternalIntentRouting.nextInboxPointer(current, requested, isPrivate)
     }
 
     val activeWorkspaceId: Flow<String?> =
@@ -171,13 +197,17 @@ class AppPreferences(private val context: Context) {
         if (next == null) it.remove(key) else it[key] = next
     }
 
-    suspend fun setDefaultInboxWorkspaceId(workspaceId: String?) = editPreferences {
-        if (workspaceId == null) it.remove(DEFAULT_INBOX_WORKSPACE_ID) else it[DEFAULT_INBOX_WORKSPACE_ID] = workspaceId
+    /** Guarded Inbox writer: private IDs never reach durable settings. */
+    suspend fun setDefaultInboxWorkspaceId(workspaceId: String?, isPrivate: Boolean) = editPreferences {
+        val next = nextInboxPointer(it[DEFAULT_INBOX_WORKSPACE_ID], workspaceId, isPrivate)
+        if (next == null) it.remove(DEFAULT_INBOX_WORKSPACE_ID) else it[DEFAULT_INBOX_WORKSPACE_ID] = next
     }
 
     suspend fun setTabSwitcherMode(mode: String) = editPreferences { it[TAB_SWITCHER_MODE] = mode }
 
-    suspend fun setExternalIntentRouting(routing: String) = editPreferences { it[EXTERNAL_INTENT_ROUTING] = routing }
+    suspend fun setExternalIntentRouting(routing: String) = editPreferences {
+        it[EXTERNAL_INTENT_ROUTING] = sanitizeExternalRouting(routing)
+    }
 
     suspend fun setDefaultSearchEngineUrl(url: String) = editPreferences { it[DEFAULT_SEARCH_ENGINE_URL] = url }
 

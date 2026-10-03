@@ -1,5 +1,6 @@
 package com.flowlynx
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.Toast
@@ -115,6 +116,13 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         // pointers with fallback, and initiate at most one foreground
         // session (background tabs stay SUSPENDED). Foreground attach with
         // deactivate-before-activate happens when ready.
+        // Delivery-scoped consumption: claim the VIEW delivery synchronously
+        // before any async work. Recreation re-delivers the original launch
+        // intent, so only a fresh launch (null saved state) may claim the
+        // cold delivery; rotation/fold keeps the already-routed tab and a
+        // later re-share arrives as a new delivery.
+        val coldExternalIntent =
+            if (savedInstanceState == null) claimAndClearExternalDelivery(intent) else null
         lifecycleScope.launch {
             runCatching { coordinator.performColdStartRecovery() }
             if (isFinishing || isDestroyed) return@launch
@@ -134,7 +142,197 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 } catch (_: Exception) {
                 }
             }
+            // Cold external link: route after recovery ordering so background
+            // tabs stay suspended and the link replaces (reuses) the empty
+            // foreground placeholder instead of duplicating recovery.
+            coldExternalIntent?.let { claimed ->
+                runCatching { handleExternalIntent(claimed) }
+            }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // Warm link into singleTask: claim this delivery and clear it in the
+        // synchronous section so re-delivery of the same object never
+        // re-routes, while a later re-share arrives as a new delivery.
+        val claimed = claimAndClearExternalDelivery(intent)
+        claimed?.let { runCatching { handleExternalIntent(it) } }
+    }
+
+    /**
+     * Delivery-scoped claim for one incoming intent: returns the VIEW
+     * delivery to route and synchronously clears the activity intent so the
+     * same delivery is never routed twice. Non-VIEW intents return null and
+     * leave the activity intent untouched. The raw URI is never persisted,
+     * logged, or written to saved state.
+     */
+    private fun claimAndClearExternalDelivery(incoming: Intent?): Intent? {
+        if (incoming?.action != Intent.ACTION_VIEW) return null
+        val claimed = try {
+            Intent(incoming)
+        } catch (_: Exception) {
+            incoming
+        }
+        try {
+            setIntent(Intent(incoming).setAction(Intent.ACTION_MAIN).setData(null))
+        } catch (_: Exception) {
+        }
+        return claimed
+    }
+
+    /**
+     * Spec 3.5 single-dispatch router for a claimed cold or warm `ACTION_VIEW`
+     * delivery. Malformed input is a local error with no tab and no launch.
+     */
+    private fun handleExternalIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val dataString = try {
+            intent.dataString ?: intent.data?.toString()
+        } catch (_: Exception) {
+            null
+        } ?: return
+        val validated = com.flowlynx.browser.storage.ExternalIntentRouting
+            .validateExternalUrl(dataString)
+        if (validated == null) {
+            try {
+                Toast.makeText(this, getString(R.string.external_link_invalid), Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+            }
+            return
+        }
+        lifecycleScope.launch {
+            val prefs = coordinator.appPreferences
+            val modeRaw = try {
+                prefs?.externalIntentRouting?.first()
+            } catch (_: Exception) {
+                null
+            } ?: AppPreferences.DEFAULT_EXTERNAL_INTENT_ROUTING
+            val inboxId = try {
+                prefs?.defaultInboxWorkspaceId?.first()
+            } catch (_: Exception) {
+                null
+            }
+            val dest = try {
+                coordinator.resolveExternalDestination(modeRaw, inboxId)
+            } catch (_: Exception) {
+                com.flowlynx.browser.storage.ExternalIntentRouting.ExternalDestination.Prompt
+            }
+            if (isFinishing || isDestroyed) return@launch
+            when (dest) {
+                is com.flowlynx.browser.storage.ExternalIntentRouting.ExternalDestination.ToWorkspace -> {
+                    val uuid = try {
+                        java.util.UUID.fromString(dest.workspaceId)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (uuid == null) {
+                        showExternalPrompt(validated)
+                        return@launch
+                    }
+                    val opened = try {
+                        coordinator.openExternalTab(validated, uuid)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (opened == null) {
+                        // Deleted/ineligible destination: fall back to choice
+                        // without losing the link.
+                        showExternalPrompt(validated)
+                        return@launch
+                    }
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+                is com.flowlynx.browser.storage.ExternalIntentRouting.ExternalDestination.Prompt -> {
+                    showExternalPrompt(validated)
+                }
+                is com.flowlynx.browser.storage.ExternalIntentRouting.ExternalDestination.None -> {
+                    try {
+                        Toast.makeText(
+                            this@MainActivity,
+                            getString(R.string.external_no_destination),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Spec 3.5 one-shot destination sheet: exactly one surface via
+     * [showSingleSheet] with Cancel/Open in the same sheet. Cancel creates
+     * no tab. Standard workspaces only; no eligible destination is a local
+     * error with no tab. Source label is domain-only, never the full URI.
+     */
+    private fun showExternalPrompt(fullValidatedUrl: String) {
+        val rows = com.flowlynx.browser.workspaces.MoveDestinationSheet
+            .externalRowsFor(coordinator.workspaces)
+        if (rows.isEmpty()) {
+            try {
+                Toast.makeText(this, getString(R.string.external_no_destination), Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+            }
+            return
+        }
+        val safe = com.flowlynx.browser.storage.SafeNavigationUrl.produce(fullValidatedUrl)
+        val domain = com.flowlynx.browser.storage.SafeNavigationUrl.domainLabel(safe)
+        val sourceLabel = domain.ifEmpty { getString(R.string.side_rail_new_tab) }
+        val sheet = com.flowlynx.browser.workspaces.MoveDestinationSheet(
+            sourceLabel = sourceLabel,
+            destinations = rows,
+            onConfirm = { destId ->
+                val uuid = try {
+                    java.util.UUID.fromString(destId)
+                } catch (_: Exception) {
+                    null
+                } ?: return@MoveDestinationSheet
+                val opened = try {
+                    coordinator.openExternalTab(fullValidatedUrl, uuid)
+                } catch (_: Exception) {
+                    null
+                }
+                if (opened == null) {
+                    try {
+                        Toast.makeText(
+                            this,
+                            getString(R.string.external_no_destination),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    } catch (_: Exception) {
+                    }
+                    return@MoveDestinationSheet
+                }
+                attachActiveSession()
+                refreshToolbar()
+            },
+            onCancel = {
+                // Cancel creates nothing; focus returns to the invoking
+                // surface (toolbar/url entry stays as it was).
+                try {
+                    refreshToolbar()
+                } catch (_: Exception) {
+                }
+            },
+            titlePrefix = try {
+                getString(R.string.external_prompt_title)
+            } catch (_: Exception) {
+                "Open link in"
+            },
+            confirmLabel = try {
+                getString(R.string.external_prompt_open)
+            } catch (_: Exception) {
+                "Open"
+            },
+            cancelLabel = try {
+                getString(R.string.external_prompt_cancel)
+            } catch (_: Exception) {
+                "Cancel"
+            },
+        )
+        showSingleSheet(sheet, "MoveDestinationSheet")
     }
 
     override fun onResume() {
@@ -1071,15 +1269,18 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     /**
-     * Overflow menu: `Move Tab to Workspace…`, `Sidebar position`, plus the
-     * resident-pool override. One dialog, no stacked modals; the destination
-     * picker opens only after this dialog dismisses.
+     * Overflow menu: `Move Tab to Workspace…`, `Sidebar position`, the
+     * resident-pool override, plus external-link routing mode and Inbox
+     * designation. One dialog, no stacked modals; destination pickers open
+     * only after this dialog dismisses.
      */
     private fun showOverflowMenu() {
         val items = arrayOf(
             getString(R.string.overflow_move_tab),
             getString(R.string.overflow_sidebar_position),
             "Resident sessions",
+            getString(R.string.external_routing_title),
+            getString(R.string.external_inbox_title),
         )
         MaterialAlertDialogBuilder(this)
             .setTitle("Menu")
@@ -1088,10 +1289,105 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 when (which) {
                     0 -> showMoveForActiveTab()
                     1 -> showSideRailPositionPicker()
-                    else -> showPoolSettings()
+                    2 -> showPoolSettings()
+                    3 -> showRoutingModePicker()
+                    else -> showInboxPicker()
                 }
             }
             .show()
+    }
+
+    /** Spec 3.5 routing-mode picker: Active / Inbox / Prompt, sanitized on write. */
+    private fun showRoutingModePicker() {
+        val prefs = coordinator.appPreferences
+        if (prefs == null) {
+            Toast.makeText(this, "Settings unavailable right now.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        lifecycleScope.launch {
+            val stored = try {
+                prefs.externalIntentRouting.first()
+            } catch (_: Exception) {
+                AppPreferences.DEFAULT_EXTERNAL_INTENT_ROUTING
+            }
+            if (isFinishing || isDestroyed) return@launch
+            val sanitized = AppPreferences.sanitizeExternalRouting(stored)
+            val options = arrayOf(
+                getString(R.string.external_routing_active),
+                getString(R.string.external_routing_inbox),
+                getString(R.string.external_routing_prompt),
+            )
+            val modes = arrayOf(
+                AppPreferences.ROUTING_ACTIVE_WORKSPACE,
+                AppPreferences.ROUTING_DEFAULT_INBOX,
+                AppPreferences.ROUTING_PROMPT,
+            )
+            val checked = modes.indexOf(sanitized).takeIf { it >= 0 } ?: 0
+            MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle(getString(R.string.external_routing_title))
+                .setSingleChoiceItems(options, checked) { dialog, which ->
+                    dialog.dismiss()
+                    val next = modes.getOrNull(which) ?: AppPreferences.ROUTING_ACTIVE_WORKSPACE
+                    lifecycleScope.launch {
+                        runCatching { prefs.setExternalIntentRouting(next) }
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+    }
+
+    /**
+     * Spec 3.5 Inbox designation picker: standard workspaces only plus a
+     * clear entry. Private IDs never persist (standard-only list with the
+     * guarded writer).
+     */
+    private fun showInboxPicker() {
+        val prefs = coordinator.appPreferences
+        if (prefs == null) {
+            Toast.makeText(this, "Settings unavailable right now.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        lifecycleScope.launch {
+            val standards = try {
+                coordinator.workspaces.filterNot { it.isPrivate }
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val current = try {
+                prefs.defaultInboxWorkspaceId.first()
+            } catch (_: Exception) {
+                null
+            }
+            if (isFinishing || isDestroyed) return@launch
+            val noneLabel = try {
+                getString(R.string.external_inbox_none)
+            } catch (_: Exception) {
+                "No Inbox"
+            }
+            val options = mutableListOf(noneLabel)
+            val ids = mutableListOf<String?>(null)
+            for (ws in standards) {
+                val emoji = ws.emoji.ifEmpty { "•" }
+                val name = ws.name.ifEmpty { getString(R.string.desc_workspace) }
+                options.add("$emoji $name")
+                ids.add(ws.id.toString())
+            }
+            val checked = ids.indexOf(current).takeIf { it >= 0 } ?: 0
+            MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle(getString(R.string.external_inbox_title))
+                .setSingleChoiceItems(options.toTypedArray(), checked) { dialog, which ->
+                    dialog.dismiss()
+                    val next = ids.getOrNull(which)
+                    lifecycleScope.launch {
+                        // Standard-only by construction; guarded writer keeps
+                        // private IDs out even if the list ever drifts.
+                        runCatching { prefs.setDefaultInboxWorkspaceId(next, isPrivate = false) }
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
     }
 
     /**
@@ -1651,6 +1947,19 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         runOnUiThread {
             try {
                 Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun onExternalLinkRouted(workspaceName: String) {
+        runOnUiThread {
+            try {
+                Toast.makeText(
+                    this,
+                    getString(R.string.external_opened_in, workspaceName),
+                    Toast.LENGTH_SHORT,
+                ).show()
             } catch (_: Exception) {
             }
         }

@@ -27,6 +27,9 @@ class MoveDestinationSheet(
     private val destinations: List<DestinationRow>,
     private val onConfirm: (String) -> Unit,
     private val onCancel: () -> Unit = {},
+    private val titlePrefix: String = "Move",
+    private val confirmLabel: String = "Move",
+    private val cancelLabel: String = "Cancel",
 ) : BottomSheetDialogFragment() {
 
     data class DestinationRow(
@@ -60,6 +63,18 @@ class MoveDestinationSheet(
                 )
             }
         }
+
+        /** Spec 3.5 prompt rows: standard workspaces only, no private Inbox. */
+        fun externalRowsFor(workspaces: List<Workspace>): List<DestinationRow> =
+            workspaces.filterNot { it.isPrivate }.map { ws ->
+                val emoji = ws.emoji.ifEmpty { "•" }
+                val name = ws.name.ifEmpty { "Untitled" }
+                DestinationRow(
+                    workspaceId = ws.id.toString(),
+                    label = "$emoji $name · ${WorkspaceManager.STANDARD_BADGE}",
+                    blockReason = null,
+                )
+            }
     }
 
     private var selectedId: String? = null
@@ -89,8 +104,8 @@ class MoveDestinationSheet(
 
         root.addView(
             TextView(ctx).apply {
-                text = "Move $sourceLabel"
-                contentDescription = "Move $sourceLabel to another workspace"
+                text = "$titlePrefix $sourceLabel"
+                contentDescription = "$titlePrefix $sourceLabel to another workspace"
                 textSize = 16f
                 setTypeface(null, android.graphics.Typeface.BOLD)
                 setPadding(0, 0, 0, dpToPx(4))
@@ -190,8 +205,8 @@ class MoveDestinationSheet(
             gravity = Gravity.END
         }
         val cancelBtn = MaterialButton(ctx).apply {
-            text = "Cancel"
-            contentDescription = "Cancel move without changing anything"
+            text = cancelLabel
+            contentDescription = "$cancelLabel without changing anything"
             insetTop = 0
             insetBottom = 0
             minimumHeight = dpToPx(48)
@@ -207,8 +222,8 @@ class MoveDestinationSheet(
             }
         }
         val moveBtn = MaterialButton(ctx).apply {
-            text = "Move"
-            contentDescription = "Confirm move to the selected workspace"
+            text = confirmLabel
+            contentDescription = "Confirm $confirmLabel to the selected workspace"
             insetTop = 0
             insetBottom = 0
             minimumHeight = dpToPx(48)
