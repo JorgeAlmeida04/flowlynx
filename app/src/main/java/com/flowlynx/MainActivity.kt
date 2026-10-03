@@ -34,6 +34,11 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private var poolDialogShown: Boolean = false
     /** Single rolling Undo banner: at most one, reset per dismissal. */
     private var undoSnackbar: Snackbar? = null
+    /**
+     * Per-workspace selected-tab RAM map (private selections never reach
+     * DataStore/Bundle; standard pointers stay owned by AppPreferences).
+     */
+    private val workspaceTabSelectionRam: MutableMap<String, Int> = mutableMapOf()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -141,6 +146,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     private fun attachSession(session: GeckoSession?) {
+        // FLAG_SECURE precedes the first private frame: enable before attach
+        // when the active workspace is private, retain while any private
+        // content/preview is visible.
+        updateSecureFlag()
         if (session == null) {
             try {
                 geckoView.session?.setActive(false)
@@ -185,8 +194,70 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     private fun attachActiveSession() {
+        rememberWorkspaceSelectionRam()
         attachSession(coordinator.activeTabOrNull()?.session)
         refreshRecoveryUi()
+    }
+
+    /**
+     * FLAG_SECURE wiring: enabled before the first private frame and retained
+     * while any private content/preview is visible (active private workspace
+     * or active private tab). Fail closed: lookup failure defaults to secure.
+     * Ordinary backgrounding retains RAM state (no purge here).
+     */
+    private fun updateSecureFlag(forceSecure: Boolean = false) {
+        val activePrivate = try {
+            val ws = coordinator.workspaces.getOrNull(coordinator.workspaceIndex)
+                ?: return setSecure(true)
+            ws.isPrivate || ws.activeTabOrNull()?.isPrivate == true
+        } catch (_: Exception) {
+            true
+        }
+        val secure = forceSecure || activePrivate
+        setSecure(secure)
+    }
+
+    private fun setSecure(secure: Boolean) {
+        try {
+            if (secure) {
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Record the per-workspace selected-tab index in RAM only. */
+    private fun rememberWorkspaceSelectionRam() {
+        try {
+            val ws = coordinator.workspaces.getOrNull(coordinator.workspaceIndex) ?: return
+            workspaceTabSelectionRam[ws.id.toString()] = ws.activeTabIndex
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Drop a closed workspace id from the RAM selection map. */
+    fun evictWorkspaceSelectionRam(workspaceId: String) {
+        try {
+            workspaceTabSelectionRam.remove(workspaceId)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** No private ID/label/tab/pointer in saved-instance-state. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        try {
+            val activePrivate = coordinator.workspaces
+                .getOrNull(coordinator.workspaceIndex)?.isPrivate == true
+            if (activePrivate) {
+                // Process death discards private without callback: drop any
+                // retained view-hierarchy state that could carry private URLs.
+                outState.clear()
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun refreshToolbar() {
@@ -436,6 +507,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     override fun onWorkspaceClick() {
+        // Mixed-sheet secure retention: any private row keeps FLAG_SECURE
+        // while the sheet (with private previews/rows) is visible.
+        val hasPrivateRow = coordinator.workspaces.any { it.isPrivate }
+        if (hasPrivateRow) updateSecureFlag(forceSecure = true)
         val sheet = WorkspaceSheet(
             workspaces = coordinator.workspaces,
             activeWorkspaceIndex = coordinator.workspaceIndex,
@@ -452,6 +527,15 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             onCreateWorkspace = { name, emoji ->
                 try {
                     coordinator.createWorkspace(name, emoji)
+                } catch (_: Exception) {
+                    Toast.makeText(this, "Could not create workspace.", Toast.LENGTH_SHORT).show()
+                }
+                attachActiveSession()
+                refreshToolbar()
+            },
+            onCreatePrivateWorkspace = { name, emoji ->
+                try {
+                    coordinator.createPrivateWorkspace(name, emoji)
                 } catch (_: Exception) {
                     Toast.makeText(this, "Could not create workspace.", Toast.LENGTH_SHORT).show()
                 }
@@ -475,9 +559,32 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 val target = coordinator.workspaces.getOrNull(index)
                 if (target == null) {
                     Toast.makeText(this, "Workspace not found.", Toast.LENGTH_SHORT).show()
+                    false
+                } else if (target.isPrivate) {
+                    // Private confirm-close lives in-sheet; this path is a
+                    // fallback that purges RAM-only with no disk artifact.
+                    val isActiveTarget = index == coordinator.workspaceIndex
+                    val doomed = target.tabs.mapNotNull { it.session }.toSet() +
+                        setOfNotNull(coordinator.activeTabOrNull()?.session?.takeIf { isActiveTarget })
+                    val closed = coordinator.closePrivateWorkspace(target.id)
+                    if (!closed) {
+                        Toast.makeText(this, "Could not close private workspace.", Toast.LENGTH_SHORT).show()
+                        false
+                    } else {
+                        evictWorkspaceSelectionRam(target.id.toString())
+                        try {
+                            val current = geckoView.session
+                            if (current != null && current in doomed) geckoView.releaseSession()
+                        } catch (_: Exception) {
+                        }
+                        attachActiveSession()
+                        refreshToolbar()
+                        true
+                    }
                 } else {
+                    val isActiveTarget = index == coordinator.workspaceIndex
                     val doomedSession = target.tabs.mapNotNull { it.session }.toSet() +
-                        setOfNotNull(coordinator.activeTabOrNull()?.session)
+                        setOfNotNull(coordinator.activeTabOrNull()?.session?.takeIf { isActiveTarget })
                     val deleted = coordinator.deleteWorkspace(target.id)
                     if (!deleted) {
                         Toast.makeText(
@@ -485,6 +592,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                             "Cannot delete the last workspace.",
                             Toast.LENGTH_SHORT,
                         ).show()
+                        false
                     } else {
                         // Detach the view if it showed a session from the deleted workspace.
                         try {
@@ -494,13 +602,45 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                             }
                         } catch (_: Exception) {
                         }
+                        attachActiveSession()
+                        refreshToolbar()
+                        true
                     }
                 }
-                attachActiveSession()
-                refreshToolbar()
+            },
+            onClosePrivateWorkspace = { index ->
+                val target = coordinator.workspaces.getOrNull(index)
+                if (target == null) {
+                    Toast.makeText(this, "Workspace not found.", Toast.LENGTH_SHORT).show()
+                    false
+                } else {
+                    val isActiveTarget = index == coordinator.workspaceIndex
+                    val doomed = target.tabs.mapNotNull { it.session }.toSet() +
+                        setOfNotNull(coordinator.activeTabOrNull()?.session?.takeIf { isActiveTarget })
+                    val closed = coordinator.closePrivateWorkspace(target.id)
+                    if (!closed) {
+                        Toast.makeText(this, "Could not close private workspace.", Toast.LENGTH_SHORT).show()
+                        false
+                    } else {
+                        evictWorkspaceSelectionRam(target.id.toString())
+                        try {
+                            val current = geckoView.session
+                            if (current != null && current in doomed) geckoView.releaseSession()
+                        } catch (_: Exception) {
+                        }
+                        attachActiveSession()
+                        refreshToolbar()
+                        true
+                    }
+                }
             },
         )
         sheet.show(supportFragmentManager, "WorkspacesSheet")
+        try {
+            // Mixed-sheet retention clears back to active-workspace state on dismiss.
+            sheet.dialog?.setOnDismissListener { updateSecureFlag() }
+        } catch (_: Exception) {
+        }
     }
 
     override fun onUrlChanged(url: String?) {

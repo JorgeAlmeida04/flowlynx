@@ -38,6 +38,10 @@ class MetadataRepository(
 
     fun observeWorkspaces(): Flow<List<WorkspaceEntity>> = dao.observeWorkspaces()
 
+    /** Private IDs/labels/tabs never reach Room: true means reject before writeGate/DAO. */
+    fun shouldRejectPrivateWrite(isPrivate: Boolean): Boolean =
+        !WorkspaceManager.allowsPrivateDurableWrite(isPrivate)
+
     /** Ordered standard workspaces for cold-start hydration (marker replay filters tabs). */
     suspend fun listWorkspacesOrdered(): List<WorkspaceEntity> =
         withContext(ioDispatcher) {
@@ -46,11 +50,13 @@ class MetadataRepository(
 
     fun observeTabs(workspaceId: String): Flow<List<TabEntity>> = dao.observeTabs(workspaceId)
 
-    suspend fun saveWorkspace(workspace: WorkspaceEntity) = withContext(ioDispatcher) {
+    suspend fun saveWorkspace(workspace: WorkspaceEntity, isPrivate: Boolean = false) = withContext(ioDispatcher) {
+        if (shouldRejectPrivateWrite(isPrivate)) return@withContext
         writeGate.withLock { dao.upsertWorkspace(workspace) }
     }
 
-    suspend fun saveTab(tab: TabEntity) = withContext(ioDispatcher) {
+    suspend fun saveTab(tab: TabEntity, isPrivate: Boolean = false) = withContext(ioDispatcher) {
+        if (shouldRejectPrivateWrite(isPrivate)) return@withContext
         writeGate.withLock { dao.upsertTab(tab) }
     }
 
@@ -62,7 +68,10 @@ class MetadataRepository(
         sortOrder: Int,
         tabs: List<TabSnapshot>,
         now: Long = System.currentTimeMillis(),
+        isPrivate: Boolean = false,
     ): List<String> = withContext(ioDispatcher) {
+        // RAM-only gate: private workspaces never reach Room before writeGate/DAO.
+        if (shouldRejectPrivateWrite(isPrivate)) return@withContext emptyList()
         writeGate.withLock {
             dao.upsertWorkspace(
                 WorkspaceEntity(
@@ -232,7 +241,10 @@ class MetadataRepository(
     suspend fun markWorkspaceForDeletion(
         workspaceId: String,
         now: Long = System.currentTimeMillis(),
+        isPrivate: Boolean = false,
     ) = withContext(ioDispatcher) {
+        // No durable tombstone/marker file for private IDs.
+        if (shouldRejectPrivateWrite(isPrivate)) return@withContext
         writeGate.withLock {
             // Preserve retry attempts across re-marks so repeated deletes
             // do not reset the hidden retry counter.
@@ -310,7 +322,9 @@ class MetadataRepository(
         tabId: String,
         workspaceId: String,
         now: Long = System.currentTimeMillis(),
+        isPrivate: Boolean = false,
     ) = withContext(ioDispatcher) {
+        if (shouldRejectPrivateWrite(isPrivate)) return@withContext
         writeGate.withLock {
             dao.upsertDeletionMarker(TabDeletionMarker(tabId, workspaceId, now))
         }
@@ -374,7 +388,9 @@ class MetadataRepository(
         workspaceId: String,
         originalIndex: Int = -1,
         now: Long = System.currentTimeMillis(),
+        isPrivate: Boolean = false,
     ) = withContext(ioDispatcher) {
+        if (shouldRejectPrivateWrite(isPrivate)) return@withContext
         writeGate.withLock {
             dao.upsertPendingDismiss(TabPendingDismiss(tabId, workspaceId, now, originalIndex))
         }

@@ -69,6 +69,30 @@ class AppPreferences(private val context: Context) {
             if (stored != null && orderedIds.contains(stored)) return stored
             return orderedIds.firstOrNull()
         }
+
+        /** Private pointers are never stored: true means reject before DataStore. */
+        fun shouldRejectPrivatePointer(isPrivate: Boolean): Boolean = isPrivate
+
+        /** Selecting private leaves last-standard pointers unchanged. */
+        fun shouldUpdatePointersOnSelect(isPrivate: Boolean): Boolean = !isPrivate
+
+        /**
+         * Pure next-value for the active-workspace pointer: a private
+         * selection never changes the last-standard pointer. The DataStore
+         * writers below delegate here so the rule stays unit-testable.
+         */
+        fun nextActiveWorkspacePointer(
+            current: String?,
+            requested: String?,
+            isPrivate: Boolean,
+        ): String? = if (isPrivate) current else requested
+
+        /** Pure next-value for a per-workspace tab pointer: private never changes it. */
+        fun nextActiveTabPointer(
+            current: String?,
+            requested: String?,
+            isPrivate: Boolean,
+        ): String? = if (isPrivate) current else requested
     }
 
     val activeWorkspaceId: Flow<String?> =
@@ -95,13 +119,18 @@ class AppPreferences(private val context: Context) {
     val maxActiveSessions: Flow<Int> =
         context.flowlynxStore.data.map { it[MAX_ACTIVE_SESSIONS] ?: DEFAULT_MAX_ACTIVE_SESSIONS }
 
-    suspend fun setActiveWorkspaceId(workspaceId: String?) = editPreferences {
-        if (workspaceId == null) it.remove(ACTIVE_WORKSPACE_ID) else it[ACTIVE_WORKSPACE_ID] = workspaceId
+    suspend fun setActiveWorkspaceId(workspaceId: String?, isPrivate: Boolean = false) = editPreferences {
+        // Never store private ACTIVE_WORKSPACE_ID: the pure next-value keeps
+        // the last-standard pointer unchanged.
+        val next = nextActiveWorkspacePointer(it[ACTIVE_WORKSPACE_ID], workspaceId, isPrivate)
+        if (next == null) it.remove(ACTIVE_WORKSPACE_ID) else it[ACTIVE_WORKSPACE_ID] = next
     }
 
-    suspend fun setActiveTabId(workspaceId: String, tabId: String?) = editPreferences {
+    suspend fun setActiveTabId(workspaceId: String, tabId: String?, isPrivate: Boolean = false) = editPreferences {
+        // Never store private active_tab_<uuid>.
         val key = activeTabKey(workspaceId)
-        if (tabId == null) it.remove(key) else it[key] = tabId
+        val next = nextActiveTabPointer(it[key], tabId, isPrivate)
+        if (next == null) it.remove(key) else it[key] = next
     }
 
     suspend fun setDefaultInboxWorkspaceId(workspaceId: String?) = editPreferences {

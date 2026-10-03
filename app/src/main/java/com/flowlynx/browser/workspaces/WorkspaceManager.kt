@@ -90,4 +90,89 @@ object WorkspaceManager {
 
     /** Private state is never written to durable storage. */
     fun allowsPrivateDurableWrite(isPrivate: Boolean): Boolean = !isPrivate
+
+    /** Last-standard-workspace guard is standard-scoped: private closes are always allowed. */
+    fun shouldBlockStandardDelete(standardCount: Int): Boolean = standardCount <= 1
+
+    /** Private workspaces close explicitly with no durable guard; always allowed. */
+    fun canClosePrivateWorkspace(): Boolean = true
+
+    /**
+     * In-place standard/private conversion is forbidden: an existing row can
+     * never change privacy class. True means the requested conversion must
+     * be blocked (caller must create a new workspace instead).
+     */
+    fun shouldBlockPrivacyConversion(fromIsPrivate: Boolean, toIsPrivate: Boolean): Boolean =
+        fromIsPrivate != toIsPrivate
+
+    /** Graphite-purple private identity plus lifetime notice for distinct chrome. */
+    const val PRIVATE_BADGE: String = "private"
+    const val STANDARD_BADGE: String = "standard"
+    const val PRIVATE_LIFETIME_NOTICE: String =
+        "Private workspace — tabs exist only in memory and disappear when closed."
+
+    // --- RAM-only snapshot projection (pure-JVM). ---
+    //
+    // `FlowlynxApp.persistMetadataSnapshot` delegates its privacy filtering
+    // here so the mixed-fixture matrix proves private workspaces, tabs, and
+    // pointers never reach the durable projection. Pending holds (`hidden`)
+    // stay excluded through the same projection.
+
+    data class SnapshotTabInput(
+        val stableId: String,
+        val safeUrl: String,
+        val domainLabel: String,
+        val isPrivate: Boolean,
+        val hidden: Boolean,
+    )
+
+    data class SnapshotWorkspaceInput(
+        val id: String,
+        val name: String,
+        val emoji: String,
+        val sortOrder: Int,
+        val isPrivate: Boolean,
+        val tabs: List<SnapshotTabInput>,
+        val activeTabStableId: String?,
+        val activeTabIsPrivate: Boolean,
+    )
+
+    data class SnapshotTabOutput(
+        val safeUrl: String,
+        val domainLabel: String,
+        val stableId: String,
+    )
+
+    data class SnapshotWorkspaceOutput(
+        val id: String,
+        val name: String,
+        val emoji: String,
+        val sortOrder: Int,
+        val tabs: List<SnapshotTabOutput>,
+        val activeTabStableId: String?,
+    )
+
+    /**
+     * Durable projection: standard workspaces only, with hidden and private
+     * tabs removed. The returned active pointer is null when the active
+     * workspace is private, so the last-standard pointer stays unchanged.
+     */
+    fun projectStandardSnapshot(
+        inputs: List<SnapshotWorkspaceInput>,
+        activeWorkspaceId: String?,
+        activeWorkspaceIsPrivate: Boolean,
+    ): Pair<List<SnapshotWorkspaceOutput>, String?> {
+        val persisted = inputs.filterNot { it.isPrivate }.map { ws ->
+            SnapshotWorkspaceOutput(
+                id = ws.id,
+                name = ws.name,
+                emoji = ws.emoji,
+                sortOrder = ws.sortOrder,
+                tabs = ws.tabs.filterNot { it.hidden || it.isPrivate }
+                    .map { SnapshotTabOutput(it.safeUrl, it.domainLabel, it.stableId) },
+                activeTabStableId = ws.activeTabStableId?.takeIf { !ws.activeTabIsPrivate },
+            )
+        }
+        return persisted to activeWorkspaceId?.takeIf { !activeWorkspaceIsPrivate }
+    }
 }

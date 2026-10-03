@@ -8,7 +8,8 @@ data class Workspace(
     var emoji: String,
     val tabs: MutableList<Tab> = mutableListOf(),
     var activeTabIndex: Int = 0,
-    val id: UUID = UUID.randomUUID()
+    val id: UUID = UUID.randomUUID(),
+    val isPrivate: Boolean = false,
 ) {
     /** Tabs not pending permanent deletion; the only tabs counted/shown. */
     fun visibleTabs(): List<Tab> = tabs.filterNot { it.pendingDelete || it.pendingDismiss }

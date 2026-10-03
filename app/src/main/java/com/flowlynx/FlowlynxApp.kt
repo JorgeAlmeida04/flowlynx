@@ -838,7 +838,9 @@ class FlowlynxApp : Application() {
      * files, which are never recovered). Never touches non-state files.
      */
     private fun deleteStrayCheckpointFiles() {
-        val known = workspaces.flatMap { it.tabs }.map { it.id.toString() }.toSet()
+        // Standard tabs only: private files are always stray (never recovered).
+        val known = workspaces.filterNot { it.isPrivate }
+            .flatMap { it.tabs }.filterNot { it.isPrivate }.map { it.id.toString() }.toSet()
         val dir = try {
             sessionsDir()
         } catch (_: Exception) {
@@ -965,24 +967,49 @@ class FlowlynxApp : Application() {
     fun persistMetadataSnapshot() {
         val repository = metadataRepository ?: return
         val preferences = appPreferences
-        val snapshot = workspaces.mapIndexed { index, workspace ->
-            // Visible standard tabs only: pending-delete/dismiss holds stay
-            // hidden (retained via pending markers), private never persists.
-            val visible = workspace.tabs.filterNot { it.pendingDelete || it.pendingDismiss || it.isPrivate }
-            val activeId = workspace.activeTabOrNull()?.id?.toString()
-            PersistedWorkspace(
+        // Unified RAM routing via the pure projector: private workspaces,
+        // tabs, and pointers never reach Room/DataStore.
+        val inputs = workspaces.mapIndexed { index, workspace ->
+            val active = workspace.activeTabOrNull()
+            com.flowlynx.browser.workspaces.WorkspaceManager.SnapshotWorkspaceInput(
                 id = workspace.id.toString(),
                 name = workspace.name,
                 emoji = workspace.emoji,
                 sortOrder = index,
-                tabs = visible.map { tab ->
+                isPrivate = workspace.isPrivate,
+                tabs = workspace.tabs.map { tab ->
                     val safe = SafeNavigationUrl.produce(tab.currentUrl) ?: ""
-                    TabSnapshot(safe, SafeNavigationUrl.domainLabel(safe), stableId = tab.id.toString())
+                    com.flowlynx.browser.workspaces.WorkspaceManager.SnapshotTabInput(
+                        stableId = tab.id.toString(),
+                        safeUrl = safe,
+                        domainLabel = SafeNavigationUrl.domainLabel(safe),
+                        isPrivate = tab.isPrivate,
+                        hidden = tab.pendingDelete || tab.pendingDismiss,
+                    )
                 },
-                activeTabId = activeId,
+                activeTabStableId = active?.id?.toString(),
+                activeTabIsPrivate = active?.isPrivate == true,
             )
         }
-        val activeId = workspaces.getOrNull(workspaceIndex)?.id?.toString()
+        val activeWorkspace = workspaces.getOrNull(workspaceIndex)
+        val (projected, activeId) =
+            com.flowlynx.browser.workspaces.WorkspaceManager.projectStandardSnapshot(
+                inputs,
+                activeWorkspace?.id?.toString(),
+                activeWorkspace?.isPrivate == true,
+            )
+        val snapshot = projected.map { persisted ->
+            PersistedWorkspace(
+                id = persisted.id,
+                name = persisted.name,
+                emoji = persisted.emoji,
+                sortOrder = persisted.sortOrder,
+                tabs = persisted.tabs.map { tab ->
+                    TabSnapshot(tab.safeUrl, tab.domainLabel, stableId = tab.stableId)
+                },
+                activeTabId = persisted.activeTabStableId,
+            )
+        }
         metadataScope.launch {
             runCatching {
                 tabCoordinator.serialized {
@@ -994,15 +1021,16 @@ class FlowlynxApp : Application() {
                             WorkspaceEntity.THEME_SYSTEM,
                             persisted.sortOrder,
                             persisted.tabs,
+                            isPrivate = false,
                         )
                         val visibleIds = persisted.tabs.mapNotNull { it.stableId }
                         val activeRowId = persisted.activeTabId?.let { stable ->
                             val position = visibleIds.indexOf(stable)
                             if (position != -1) rowIds.getOrNull(position) else null
                         } ?: rowIds.firstOrNull()
-                        preferences?.setActiveTabId(persisted.id, activeRowId)
+                        preferences?.setActiveTabId(persisted.id, activeRowId, isPrivate = false)
                     }
-                    if (activeId != null) preferences?.setActiveWorkspaceId(activeId)
+                    if (activeId != null) preferences?.setActiveWorkspaceId(activeId, isPrivate = false)
                 }
             }
         }
@@ -1053,10 +1081,15 @@ class FlowlynxApp : Application() {
         workspaces.sumOf { ws -> ws.tabs.count { it.session != null && !it.pendingDelete } } +
             pendingDismissals.count { it.tab.session != null }
 
-    fun createNewSession(contextId: UUID, owner: Tab? = null): GeckoSession {
+    fun createNewSession(contextId: UUID, owner: Tab? = null, isPrivate: Boolean = false): GeckoSession {
         requireMainThread()
+        // Private isolation: stable UUID contextId plus usePrivateMode(true)
+        // configured before open(runtime). In-place conversion is forbidden:
+        // privacy comes from the owner tab or the explicit flag, never mutated later.
+        val privateMode = isPrivate || owner?.isPrivate == true
         val settings = GeckoSessionSettings.Builder()
             .contextId(contextId.toString())
+            .usePrivateMode(privateMode)
             // Explicit background-media config: verified playback may continue
             // while `setActive(false)` stays enforced; ownership still comes
             // only from the media-session delegate below, never from setActive.
@@ -1497,14 +1530,16 @@ class FlowlynxApp : Application() {
             evictVictimBounded(victim)
         }
         val session = try {
-            createNewSession(workspace.id, tab)
+            createNewSession(workspace.id, tab, isPrivate = workspace.isPrivate || tab.isPrivate)
         } catch (_: Exception) {
             return null
         }
         tab.session = session
-        // Restore-after-open: compatible checkpoint or safe-URL fallback.
-        // open(runtime) has completed inside createNewSession before this call.
-        if (tab.latestStateCopy != null || checkpointFile(tab.id).isFile) {
+        // Private suspend uses bounded RAM state or reload-only: never restore
+        // opaque checkpoints into private sessions; safe-URL reload only.
+        if (!workspace.isPrivate && !tab.isPrivate &&
+            (tab.latestStateCopy != null || checkpointFile(tab.id).isFile)
+        ) {
             try {
                 restoreAfterOpen(workspace, tab, session)
             } catch (_: Exception) {
@@ -1710,7 +1745,7 @@ class FlowlynxApp : Application() {
         var tab = workspace.activeTabOrNull()
         if (tab == null) {
             // Empty workspace: create the entry, then navigate it.
-            val fresh = Tab(currentUrl = "")
+            val fresh = Tab(currentUrl = "", isPrivate = workspace.isPrivate)
             workspace.tabs.add(fresh)
             workspace.activeTabIndex = workspace.tabs.lastIndex
             tab = fresh
@@ -1766,7 +1801,7 @@ class FlowlynxApp : Application() {
                 }
             }
         }
-        val newTab = Tab(currentUrl = "")
+        val newTab = Tab(currentUrl = "", isPrivate = workspace.isPrivate)
         workspace.tabs.add(newTab)
         workspace.activeTabIndex = workspace.tabs.lastIndex
         newTab.lastActiveSeq = ++activeSeq
@@ -1805,7 +1840,8 @@ class FlowlynxApp : Application() {
             } catch (_: Exception) {
             }
         }
-        val duplicate = Tab(currentUrl = safe)
+        // Same-workspace duplicate inherits privacy; private stays RAM-only.
+        val duplicate = Tab(currentUrl = safe, isPrivate = source.isPrivate || workspace.isPrivate)
         // Insert directly after the source, then activate it.
         val sourcePos = workspace.tabs.indexOfFirst { it.id == source.id }
         if (sourcePos != -1) {
@@ -2406,6 +2442,183 @@ class FlowlynxApp : Application() {
         return newWorkspace
     }
 
+    /**
+     * Create a RAM-only private workspace: stable UUID used as engine
+     * contextId, private-mode sessions, validated label/emoji same as
+     * standard. No Room/DataStore/file write; invalid input throws without
+     * saving (callers show the accessible error).
+     */
+    fun createPrivateWorkspace(
+        name: String = "Private",
+        emoji: String = "\uD83D\uDD12",
+    ): Workspace {
+        requireMainThread()
+        val validationError =
+            com.flowlynx.browser.workspaces.WorkspaceManager.validateWorkspaceInput(name, emoji)
+        require(validationError == null) { validationError ?: "Invalid workspace" }
+        // RAM-only gate: never durably write private identity.
+        if (tabCoordinator.shouldRejectPrivateWorkspaceWrite(true)) {
+            // Gate documents intent; creation continues RAM-only with no
+            // durable write below (no repository/preferences call for private).
+        }
+        val validatedName = name.trim()
+        val validatedEmoji = emoji.trim()
+        runCatching { activeTabOrNull() }.getOrNull()?.let { previous ->
+            try {
+                requestCheckpoint(previous)
+            } catch (_: Exception) {
+            }
+            previous.session?.let {
+                try {
+                    it.setActive(false)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        val privateWorkspace = Workspace(
+            name = validatedName,
+            emoji = validatedEmoji,
+            tabs = mutableListOf(),
+            activeTabIndex = 0,
+            isPrivate = true,
+        )
+        workspaces.add(privateWorkspace)
+        workspaceIndex = workspaces.lastIndex
+        val newTab = Tab(currentUrl = "", isPrivate = true)
+        privateWorkspace.tabs.add(newTab)
+        privateWorkspace.activeTabIndex = 0
+        newTab.lastActiveSeq = ++activeSeq
+        notifyToolbarState()
+        // No durable write: persistMetadataSnapshot filters private, and the
+        // standard active pointer must stay unchanged, so skip the snapshot
+        // call entirely here (it would be a no-op for private-only deltas).
+        uiCallbacks?.onUrlChanged(newTab.currentUrl)
+        uiCallbacks?.onFocusUrlInput()
+        return privateWorkspace
+    }
+
+    /**
+     * Explicit confirmed close of a private workspace: fences writers,
+     * deactivates, closes every session on Main with media/wake-lock release,
+     * purges RAM pointers/snapshots/previews, deletes stray files, and leaves
+     * no disk artifact or durable marker. Ordinary backgrounding retains RAM;
+     * process death discards without callback. Returns false when unknown.
+     */
+    fun closePrivateWorkspace(workspaceId: UUID): Boolean {
+        requireMainThread()
+        val position = workspaces.indexOfFirst { it.id == workspaceId }
+        if (position == -1) return false
+        val victim = workspaces[position]
+        if (!victim.isPrivate) return false
+        if (!tabCoordinator.canClosePrivateWorkspace()) return false
+        val wsId = workspaceId.toString()
+        // Fence first: stale callbacks/files can never resurrect closed rows.
+        tabCoordinator.fenceWorkspaceDelete(wsId)
+        val wasActive = position == workspaceIndex
+        // Main: pause audio, deactivate, close every resident session.
+        for (tab in victim.tabs.toList()) {
+            try {
+                pauseAndReleasePinForClosing(tab.id)
+            } catch (_: Exception) {
+            }
+            tab.generation += 1
+            tab.pendingDelete = true
+            tab.pendingDismiss = false
+            tab.latestStateCopy = null
+            pendingCheckpoints.remove(tab.id)
+            try {
+                tab.session?.setActive(false)
+            } catch (_: Exception) {
+            }
+            try {
+                tab.session?.close()
+            } catch (_: Exception) {
+            }
+            tab.session = null
+            // No disk artifact: delete any stray checkpoint/temp/legacy file.
+            try {
+                cleanupTabFiles(tab.id)
+            } catch (_: Exception) {
+            }
+            try {
+                recoveryStorage?.delete(tab.id.toString())
+            } catch (_: Exception) {
+            }
+        }
+        for (entry in pendingDismissals.filter { it.workspaceId == workspaceId }) {
+            try {
+                pauseAndReleasePinForClosing(entry.tab.id)
+            } catch (_: Exception) {
+            }
+            entry.tab.generation += 1
+            entry.tab.pendingDelete = true
+            entry.tab.pendingDismiss = false
+            entry.tab.latestStateCopy = null
+            pendingCheckpoints.remove(entry.tab.id)
+            try {
+                entry.tab.session?.setActive(false)
+            } catch (_: Exception) {
+            }
+            try {
+                entry.tab.session?.close()
+            } catch (_: Exception) {
+            }
+            entry.tab.session = null
+            try {
+                cleanupTabFiles(entry.tab.id)
+            } catch (_: Exception) {
+            }
+            try {
+                recoveryStorage?.delete(entry.tab.id.toString())
+            } catch (_: Exception) {
+            }
+        }
+        pendingDismissals.removeAll { it.workspaceId == workspaceId }
+        workspaces.removeAt(position)
+        // Fence served its purge purpose; release it so the id cannot leak
+        // into future writer decisions. Callers drop the closed id from any
+        // activity RAM selection map (see MainActivity.evictWorkspaceSelectionRam).
+        tabCoordinator.unfenceWorkspace(wsId)
+        // Selection fixup: fall back to first standard by order; private close
+        // never touches DataStore pointers (last-standard stays intact).
+        if (workspaces.isEmpty()) {
+            workspaceIndex = 0
+            notifyToolbarState()
+            try {
+                uiCallbacks?.onUrlChanged("")
+            } catch (_: Exception) {
+            }
+            try {
+                uiCallbacks?.onFocusUrlInput()
+            } catch (_: Exception) {
+            }
+            return true
+        } else if (wasActive) {
+            val firstStandard = workspaces.indexOfFirst { !it.isPrivate }
+            workspaceIndex = if (firstStandard != -1) firstStandard else 0
+        } else if (position < workspaceIndex) {
+            workspaceIndex = (workspaceIndex - 1).coerceIn(workspaces.indices)
+        } else {
+            workspaceIndex = workspaceIndex.coerceIn(workspaces.indices)
+        }
+        for (workspace in workspaces) {
+            workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(
+                0, maxOf(0, workspace.tabs.size - 1),
+            )
+        }
+        notifyToolbarState()
+        try {
+            uiCallbacks?.onUrlChanged(activeWorkspace().activeTabOrNull()?.currentUrl ?: "")
+        } catch (_: Exception) {
+            uiCallbacks?.onUrlChanged("")
+        }
+        if (!hasTabs()) uiCallbacks?.onFocusUrlInput()
+        // No durable work: no tombstone, no cascade, no pointer fixup, no
+        // Gecko context-clear awaitable (void clear is standard-delete only).
+        // Stray private files already swept above; cold-start sweep covers rest.
+        return true
+    }
+
     fun switchToWorkspace(newIndex: Int) {
         requireMainThread()
         if (newIndex == workspaceIndex) return
@@ -2425,7 +2638,7 @@ class FlowlynxApp : Application() {
         workspaceIndex = newIndex
         val workspace = activeWorkspace()
         if (workspace.tabs.isEmpty()) {
-            workspace.tabs.add(Tab(currentUrl = ""))
+            workspace.tabs.add(Tab(currentUrl = "", isPrivate = workspace.isPrivate))
             workspace.activeTabIndex = 0
         } else {
             workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(workspace.tabs.indices)
@@ -2458,12 +2671,23 @@ class FlowlynxApp : Application() {
 
     /**
      * Order-stable rename plus emoji edit. Invalid input is rejected with
-     * prior values kept; selection never moves on rename alone.
+     * prior values kept; selection never moves on rename alone. In-place
+     * standard/private conversion is forbidden (no privacy param here).
      */
     fun renameWorkspace(workspaceId: UUID, name: String, emoji: String): Boolean {
         requireMainThread()
         if (validateWorkspaceInput(name, emoji) != null) return false
         val workspace = workspaces.firstOrNull { it.id == workspaceId } ?: return false
+        // Private renames stay RAM-only: never trigger a durable snapshot.
+        if (workspace.isPrivate) {
+            val trimmedName = name.trim()
+            val trimmedEmoji = emoji.trim()
+            if (workspace.name == trimmedName && workspace.emoji == trimmedEmoji) return true
+            workspace.name = trimmedName
+            workspace.emoji = trimmedEmoji
+            notifyToolbarState()
+            return true
+        }
         val trimmedName = name.trim()
         val trimmedEmoji = emoji.trim()
         if (workspace.name == trimmedName && workspace.emoji == trimmedEmoji) return true
@@ -2488,7 +2712,8 @@ class FlowlynxApp : Application() {
 
     /**
      * Stable reorder by position: ids, ownership, and the active selection
-     * are preserved; only order commits.
+     * are preserved; only order commits. Durable reorder covers standard
+     * workspaces only; private order stays RAM-only.
      */
     fun reorderWorkspaces(fromIndex: Int, toIndex: Int) {
         requireMainThread()
@@ -2506,7 +2731,7 @@ class FlowlynxApp : Application() {
         persistMetadataSnapshot()
         val repository = metadataRepository
         if (repository != null) {
-            val ordered = workspaces.map { it.id.toString() }
+            val ordered = workspaces.filterNot { it.isPrivate }.map { it.id.toString() }
             metadataScope.launch {
                 runCatching {
                     tabCoordinator.serialized { repository.reorderWorkspaces(ordered) }
@@ -2526,12 +2751,16 @@ class FlowlynxApp : Application() {
      */
     fun deleteWorkspace(workspaceId: UUID): Boolean {
         requireMainThread()
-        if (!tabCoordinator.canDeleteWorkspace(workspaces.size)) return false
         val position = workspaces.indexOfFirst { it.id == workspaceId }
         if (position == -1) return false
-        if (!tabCoordinator.canDeleteWorkspace(workspaces.size)) return false
-        val wsId = workspaceId.toString()
         val victim = workspaces[position]
+        // Private closes never touch durable tombstones: RAM-only purge path.
+        if (victim.isPrivate) return closePrivateWorkspace(workspaceId)
+        // Last-standard-workspace guard is standard-scoped (private rows ignored).
+        val standardCount = workspaces.count { !it.isPrivate }
+        if (com.flowlynx.browser.workspaces.WorkspaceManager.shouldBlockStandardDelete(standardCount)) return false
+        if (!tabCoordinator.canDeleteWorkspace(standardCount)) return false
+        val wsId = workspaceId.toString()
         val wasActive = position == workspaceIndex
         // Fence first: stale callbacks/files can never resurrect deleted rows.
         tabCoordinator.fenceWorkspaceDelete(wsId)
@@ -2554,7 +2783,10 @@ class FlowlynxApp : Application() {
             pendingDismissals.filter { it.workspaceId == workspaceId }.map { it.tab.id })
             .distinct()
         for (tab in victim.tabs.toList()) {
-            pauseAndReleasePinForClosing(tab.id)
+            try {
+                pauseAndReleasePinForClosing(tab.id)
+            } catch (_: Exception) {
+            }
             tab.generation += 1
             tab.pendingDelete = true
             tab.pendingDismiss = false
@@ -2571,7 +2803,10 @@ class FlowlynxApp : Application() {
             tab.session = null
         }
         for (entry in pendingDismissals.filter { it.workspaceId == workspaceId }) {
-            pauseAndReleasePinForClosing(entry.tab.id)
+            try {
+                pauseAndReleasePinForClosing(entry.tab.id)
+            } catch (_: Exception) {
+            }
             entry.tab.generation += 1
             entry.tab.pendingDelete = true
             entry.tab.pendingDismiss = false

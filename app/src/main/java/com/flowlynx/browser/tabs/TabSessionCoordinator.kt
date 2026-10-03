@@ -316,6 +316,19 @@ class TabSessionCoordinator(
     /** Private pins stay RAM-only: no durable exemption is ever granted. */
     fun shouldPersistAudioPin(isPrivate: Boolean): Boolean = !isPrivate
 
+    /** Private workspace metadata/pointers are RAM-only: never durably written. */
+    fun shouldRejectPrivateWorkspaceWrite(isPrivate: Boolean): Boolean = isPrivate
+
+    /** Selecting a private workspace leaves last-standard DataStore pointers unchanged. */
+    fun shouldUpdateStandardPointersOnSelect(isPrivate: Boolean): Boolean = !isPrivate
+
+    /** Private workspaces close explicitly with full RAM purge; always allowed. */
+    fun canClosePrivateWorkspace(): Boolean = true
+
+    /** In-place standard/private conversion is forbidden in v1. */
+    fun shouldBlockPrivacyConversion(fromIsPrivate: Boolean, toIsPrivate: Boolean): Boolean =
+        fromIsPrivate != toIsPrivate
+
     /** Private snapshot writes are rejected before serialization. */
     fun shouldRejectPrivateWrite(isPrivate: Boolean): Boolean = isPrivate
 
