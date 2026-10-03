@@ -66,6 +66,40 @@
             android:nextFocusForward="@+id/url_bar"
             android:minWidth="48dp" />
 
+        <!-- Lock/info target: separate >= 48 dp hit target opening origin info. -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_security"
+            style="@style/Widget.Material3.Button.IconButton"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="48dp"
+            android:text="@string/url_security_glyph_none"
+            android:textSize="18sp"
+            android:contentDescription="@string/desc_lock_none"
+            android:tooltipText="@string/desc_lock_none"
+            android:focusable="true"
+            android:nextFocusForward="@+id/url_pill" />
+
+        <!-- Collapsed domain pill: tap text area expands focused input in place. -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/url_pill"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:layout_marginHorizontal="8dp"
+            android:minWidth="48dp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:text="@string/url_hint"
+            android:textSize="14sp"
+            android:contentDescription="@string/desc_url_pill_collapsed"
+            android:tooltipText="@string/desc_url_pill_collapsed"
+            android:focusable="true"
+            android:nextFocusForward="@+id/btn_tabs" />
+
         <!-- The Address Bar -->
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/url_input_layout"
@@ -74,6 +108,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:layout_marginHorizontal="8dp"
+            android:visibility="gone"
             app:boxCornerRadiusBottomEnd="24dp"
             app:boxCornerRadiusBottomStart="24dp"
             app:boxCornerRadiusTopEnd="24dp"
@@ -91,7 +126,8 @@
                 android:paddingVertical="12dp"
                 android:textSize="14sp"
                 android:hint="@string/url_hint"
-                android:contentDescription="@string/desc_url"
+                android:saveEnabled="false"
+                android:contentDescription="@string/desc_url_input"
                 android:focusable="true"
                 android:focusableInTouchMode="true"
                 android:nextFocusForward="@+id/btn_tabs" />

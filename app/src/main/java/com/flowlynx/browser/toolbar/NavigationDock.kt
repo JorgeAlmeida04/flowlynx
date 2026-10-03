@@ -75,6 +75,16 @@ object NavigationDockConfig {
     fun coerceCanGo(canGo: Boolean?): Boolean = canGo == true
 
     /**
+     * Collapsed pill label (spec 3.2): origin domain only, never the full
+     * URL/query. Empty input yields "" so callers can fall back to the hint.
+     * Both the compact dock and the side rail route through here: no forked
+     * navigation path, one expansion entry point (`onUrlClick`). Delegates to
+     * [UrlPill.domainLabelFor] so the produce/revalidate/domainLabel chain
+     * cannot drift.
+     */
+    fun pillLabelFor(url: String?): String = UrlPill.domainLabelFor(url)
+
+    /**
      * Merge one navigation-delegate ability update over the stored prior for
      * a tab. A null update keeps the stored value; a missing entry (null
      * prior, e.g. fresh tab or post-cleanup) means disabled. Production
@@ -166,6 +176,8 @@ fun CompactDock(
         stringResource(R.string.desc_workspace_pill, state.workspaceName)
     }
     val urlDescription = state.url.ifEmpty { stringResource(R.string.desc_url_pill) }
+    val pillText = NavigationDockConfig.pillLabelFor(state.url)
+        .ifEmpty { stringResource(R.string.url_hint) }
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -205,7 +217,7 @@ fun CompactDock(
                 onClick = callbacks.onUrlClick,
                 label = {
                     Text(
-                        text = state.url.ifEmpty { stringResource(R.string.url_hint) },
+                        text = pillText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -305,7 +317,8 @@ fun SideRail(
                 onClick = callbacks.onUrlClick,
                 label = {
                     Text(
-                        text = state.url.ifEmpty { stringResource(R.string.side_rail_search) },
+                        text = NavigationDockConfig.pillLabelFor(state.url)
+                            .ifEmpty { stringResource(R.string.side_rail_search) },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.labelSmall,

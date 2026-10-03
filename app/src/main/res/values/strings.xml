@@ -6,7 +6,6 @@
     <string name="desc_tabs">Tabs</string>
     <string name="desc_menu">Menu</string>
     <string name="url_hint">Search or enter address</string>
-    <string name="desc_url">Search or enter address</string>
     <string name="recovery_restoring">Restoring page…</string>
     <string name="recovery_reloading">Reloading page…</string>
     <string name="recovery_empty_title">Nothing to restore</string>
@@ -30,4 +29,17 @@
     <string name="side_rail_new_tab">New Tab</string>
     <string name="side_rail_search">Search</string>
     <string name="overflow_sidebar_position">Sidebar position</string>
+    <string name="origin_dialog_title">Site information</string>
+    <string name="origin_dialog_secure">Connection is secure</string>
+    <string name="origin_dialog_not_secure">Connection is not secure</string>
+    <string name="origin_dialog_no_site">No site loaded</string>
+    <string name="origin_dialog_message">%1$s\n%2$s</string>
+    <string name="origin_dialog_close">Close</string>
+    <string name="url_router_error">Couldn’t open that address</string>
+    <string name="desc_lock_secure">Secure connection. Show site information</string>
+    <string name="desc_lock_insecure">Not secure connection. Show site information</string>
+    <string name="desc_lock_none">No site. Show site information</string>
+    <string name="desc_url_pill_collapsed">Address bar. Show address input</string>
+    <string name="desc_url_input">Address input. Type a web address or search</string>
+    <string name="url_security_glyph_none">ⓘ</string>
 </resources>

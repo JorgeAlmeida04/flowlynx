@@ -285,6 +285,16 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     /** No private ID/label/tab/pointer in saved-instance-state. */
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        // Privacy: query/full input text never enters saved state. The editor
+        // is saveEnabled=false (tool_bar.xml + ToolbarFragment), and no input
+        // text is written here; only view-hierarchy state without the editor
+        // survives. Defensive removals below cover any custom keys.
+        try {
+            outState.remove("url_bar")
+            outState.remove("query")
+            outState.remove("url_input")
+        } catch (_: Exception) {
+        }
         try {
             val activePrivate = coordinator.workspaces
                 .getOrNull(coordinator.workspaceIndex)?.isPrivate == true
@@ -554,9 +564,64 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     override fun onGoCLicked(url: String) {
+        // Empty/whitespace is a silent no-op: no navigation, no session.
+        if (url.isBlank()) return
+        val resolved = try {
+            FlowlynxApp.resolveNavigationUrl(url)
+        } catch (_: Exception) {
+            null
+        }
+        if (resolved == null) {
+            // Router-null: brief local error, stays expanded, no navigation.
+            showSubmitError()
+            return
+        }
         coordinator.navigate(url)
         attachActiveSession()
         refreshToolbar()
+    }
+
+    /** Router-null error surface: brief message, editor stays expanded. */
+    private fun showSubmitError() {
+        // Single surface for the event: the fragment owns the Snackbar so the
+        // host never stacks a second banner for the same submit.
+        try {
+            toolbarFragment.showSubmitError()
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Basic origin dialog from the lock/info target: domain + secure state +
+     * Close. No permission toggles (Story 6.3 owns those). Domain only, never
+     * the full URL/query.
+     */
+    override fun onSecurityInfoClicked() {
+        try {
+            val current = try {
+                coordinator.activeTabOrNull()?.currentUrl ?: ""
+            } catch (_: Exception) {
+                ""
+            }
+            val safe = com.flowlynx.browser.storage.SafeNavigationUrl.produce(current)
+                ?: com.flowlynx.browser.storage.SafeNavigationUrl.revalidate(current)
+            val domain = com.flowlynx.browser.storage.SafeNavigationUrl.domainLabel(safe)
+            val lock = com.flowlynx.browser.toolbar.UrlPill.lockStateFor(current)
+            val message = com.flowlynx.browser.toolbar.UrlPill.originMessage(
+                domain,
+                lock,
+                getString(R.string.origin_dialog_secure),
+                getString(R.string.origin_dialog_not_secure),
+                getString(R.string.origin_dialog_no_site),
+                getString(R.string.origin_dialog_message),
+            )
+            MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.origin_dialog_title))
+                .setMessage(message)
+                .setPositiveButton(getString(R.string.origin_dialog_close), null)
+                .show()
+        } catch (_: Exception) {
+        }
     }
 
     override fun onBackClicked() {

@@ -13,4 +13,7 @@ interface ToolbarListener {
 
     /** Tab badge long-press: New Tab / New Private Workspace / Close All Tabs. */
     fun onTabsLongPress() {}
+
+    /** Lock/info target: open the basic origin dialog (no permission toggles). */
+    fun onSecurityInfoClicked() {}
 }
