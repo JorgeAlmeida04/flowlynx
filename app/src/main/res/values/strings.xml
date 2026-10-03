@@ -42,4 +42,11 @@
     <string name="desc_url_pill_collapsed">Address bar. Show address input</string>
     <string name="desc_url_input">Address input. Type a web address or search</string>
     <string name="url_security_glyph_none">ⓘ</string>
+    <string name="action_prev_tab">Previous tab</string>
+    <string name="action_next_tab">Next tab</string>
+    <string name="action_prev_workspace">Previous workspace</string>
+    <string name="action_next_workspace">Next workspace</string>
+    <string name="scrub_preview_desc">Tab preview, %1$s</string>
+    <string name="announce_tab">Tab %1$d of %2$d, %3$s</string>
+    <string name="announce_workspace">%1$s, workspace %2$d of %3$d</string>
 </resources>

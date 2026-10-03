@@ -110,6 +110,17 @@ object UrlPill {
     fun consumesEditorTouch(): Boolean = true
 
     /**
+     * Spec 3.3 scrub preview label: floating volatile title/domain for the
+     * previewed tab. Domain-only fallback (never full URL/query); callers
+     * prefer the tab title when present and fall back here. Volatile: never
+     * persisted, matching [shouldPersistInputInSavedState].
+     */
+    fun scrubPreviewLabelFor(url: String?): String = domainLabelFor(url)
+
+    /** Scrub needs at least two ordered tabs; a single tab never scrubs. */
+    fun isScrubbable(tabCount: Int): Boolean = DockGestures.isScrubbable(tabCount)
+
+    /**
      * Query and full input text stay volatile: never in saved state,
      * DataStore, Room, files, or logs. View code sets `saveEnabled=false` on
      * the editor and never writes input text to bundles/prefs.

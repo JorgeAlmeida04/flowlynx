@@ -3,6 +3,7 @@ package com.flowlynx.browser.toolbar
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -31,11 +34,22 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -124,6 +138,127 @@ object NavigationDockConfig {
     }
 }
 
+/**
+ * Region-locked dock gesture arbitration for spec 3.3 (pure, no Android
+ * deps): one recognizer owns each gesture after touch-slop/axis lock.
+ *
+ * Regions: the collapsed URL pill owns horizontal tab scrub, the outer dock
+ * surface (inside dock bounds but outside pill/button targets) owns
+ * horizontal workspace switch plus upward switcher entry, and buttons own
+ * page-history taps only. Expanded-editor drags are excluded before any
+ * dock detector runs (editor-first precedent from spec 3.2).
+ */
+object DockGestures {
+    /** Horizontal travel per scrubbed tab boundary. */
+    const val SCRUB_STEP_DP = 32
+
+    enum class GestureRegion { PILL, OUTER_DOCK, BUTTON, OUTSIDE }
+
+    enum class Axis { UNDECIDED, HORIZONTAL, VERTICAL }
+
+    /**
+     * Region classification for a dock touch. Button targets win over the
+     * pill (Back/Forward own page-history only), the pill wins over the
+     * dock (no workspace switch from the pill region).
+     */
+    fun classifyRegion(inDock: Boolean, inPill: Boolean, inButton: Boolean): GestureRegion {
+        if (inButton) return GestureRegion.BUTTON
+        if (inPill) return GestureRegion.PILL
+        if (inDock) return GestureRegion.OUTER_DOCK
+        return GestureRegion.OUTSIDE
+    }
+
+    /**
+     * Single-owner axis lock: below touch slop the gesture is undecided so
+     * taps/long-presses still route normally; at/above slop the dominant
+     * axis wins and diagonal input resolves to exactly one owner.
+     */
+    fun lockAxis(dxPx: Float, dyPx: Float, slopPx: Float): Axis {
+        val ax = kotlin.math.abs(dxPx)
+        val ay = kotlin.math.abs(dyPx)
+        if (ax < slopPx && ay < slopPx) return Axis.UNDECIDED
+        return if (ax >= ay) Axis.HORIZONTAL else Axis.VERTICAL
+    }
+
+    /** Upward switcher entry: negative vertical travel opens the tab surface. */
+    fun isUpward(dyPx: Float): Boolean = dyPx < 0f
+
+    /** Whole tab boundaries crossed; negative values scrub back. */
+    fun stepsFromDisplacement(dxPx: Float, stepPx: Float): Int {
+        if (stepPx <= 0f) return 0
+        return kotlin.math.floor(dxPx / stepPx).toInt()
+    }
+
+    /** Horizontal direction: left-to-right advances (+1), reverse goes back. */
+    fun directionFromDx(dxPx: Float): Int = when {
+        dxPx > 0f -> 1
+        dxPx < 0f -> -1
+        else -> 0
+    }
+
+    /** Scrub is only meaningful with at least two ordered tabs. */
+    fun isScrubbable(tabCount: Int): Boolean = tabCount >= 2
+
+    /**
+     * Visible-list scrub target clamped with no wrap: boundary drags stay
+     * at the end. Returns -1 when there is nothing to scrub.
+     */
+    fun clampScrubPosition(startPosition: Int, steps: Int, count: Int): Int {
+        if (count <= 0) return -1
+        return (startPosition + steps).coerceIn(0, count - 1)
+    }
+
+    /**
+     * Release commit gate: exactly one activation on release when the
+     * preview moved, never on cancel or when the drag returned to start.
+     */
+    fun shouldCommitScrub(steps: Int, cancelled: Boolean, tabCount: Int): Boolean =
+        !cancelled && steps != 0 && isScrubbable(tabCount)
+
+    /**
+     * Map a visible-list scrub offset back to the full workspace tab index,
+     * skipping pending-delete/dismiss entries that shift filtered positions.
+     * Returns null when the start tab is unknown or nothing is visible.
+     */
+    fun scrubFullIndex(
+        visibleFullIndices: List<Int>,
+        startFullIndex: Int,
+        steps: Int,
+    ): Int? {
+        if (visibleFullIndices.isEmpty()) return null
+        val startPos = visibleFullIndices.indexOf(startFullIndex)
+        if (startPos < 0) return null
+        val targetPos = (startPos + steps).coerceIn(0, visibleFullIndices.size - 1)
+        return visibleFullIndices[targetPos]
+    }
+
+    /**
+     * Adjacent workspace in order, no wrap: at the ends or on cancel (zero
+     * direction) there is no switch. Direction follows the scrub convention
+     * (positive = next, negative = previous).
+     */
+    fun adjacentWorkspaceIndex(current: Int, direction: Int, count: Int): Int? {
+        if (count <= 0 || current !in 0 until count) return null
+        val step = when {
+            direction > 0 -> 1
+            direction < 0 -> -1
+            else -> return null
+        }
+        val target = current + step
+        return if (target in 0 until count) target else null
+    }
+
+    /**
+     * Editor-first exclusion: expanded-editor drags (text selection/cursor)
+     * never reach scrub/switch detectors.
+     */
+    fun shouldIgnoreDockGesture(isExpanded: Boolean, startedInEditor: Boolean): Boolean =
+        isExpanded || startedInEditor
+
+    /** User haptic setting gate (callers also honor the view/system toggle). */
+    fun shouldPlayHaptic(userHapticsEnabled: Boolean): Boolean = userHapticsEnabled
+}
+
 /** Snapshot of toolbar state shared by the dock and the sidebar. */
 data class DockState(
     val url: String = "",
@@ -134,6 +269,9 @@ data class DockState(
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val sideRailPosition: String = AppPreferences.SIDE_RAIL_LEFT,
+    /** Spec 3.3: workspace order context for outer-dock switch (no wrap). */
+    val workspaceIndex: Int = 0,
+    val workspaceCount: Int = 1,
 )
 
 /** One row in the sidebar tab strip (favicon/title surface reuses sheet labels). */
@@ -155,6 +293,11 @@ data class DockCallbacks(
     val onMenuClick: () -> Unit = {},
     val onTabSelected: (Int) -> Unit = {},
     val onNewTab: () -> Unit = {},
+    /** Spec 3.3 single-action equivalents of the scrub/switch drags. */
+    val onPreviousTab: () -> Unit = {},
+    val onNextTab: () -> Unit = {},
+    val onPreviousWorkspace: () -> Unit = {},
+    val onNextWorkspace: () -> Unit = {},
 )
 
 /**
@@ -178,6 +321,11 @@ fun CompactDock(
     val urlDescription = state.url.ifEmpty { stringResource(R.string.desc_url_pill) }
     val pillText = NavigationDockConfig.pillLabelFor(state.url)
         .ifEmpty { stringResource(R.string.url_hint) }
+    // Spec 3.3 single-action labels (hoisted: action lambdas are not @Composable).
+    val prevTabLabel = stringResource(R.string.action_prev_tab)
+    val nextTabLabel = stringResource(R.string.action_next_tab)
+    val prevWorkspaceLabel = stringResource(R.string.action_prev_workspace)
+    val nextWorkspaceLabel = stringResource(R.string.action_next_workspace)
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -226,7 +374,18 @@ fun CompactDock(
                     .weight(1f, fill = false)
                     .widthIn(min = 48.dp)
                     .heightIn(min = 48.dp)
-                    .semantics { contentDescription = urlDescription },
+                    .semantics {
+                        contentDescription = urlDescription
+                        // Spec 3.3 single actions: same tab commands as pill scrub.
+                        customActions = listOf(
+                            CustomAccessibilityAction(prevTabLabel) {
+                                callbacks.onPreviousTab(); true
+                            },
+                            CustomAccessibilityAction(nextTabLabel) {
+                                callbacks.onNextTab(); true
+                            },
+                        )
+                    },
             )
             FilterChip(
                 selected = true,
@@ -236,6 +395,15 @@ fun CompactDock(
                     .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                     .semantics {
                         contentDescription = workspaceDescription
+                        // Spec 3.3 single actions: same commands as dock switch.
+                        customActions = listOf(
+                            CustomAccessibilityAction(prevWorkspaceLabel) {
+                                callbacks.onPreviousWorkspace(); true
+                            },
+                            CustomAccessibilityAction(nextWorkspaceLabel) {
+                                callbacks.onNextWorkspace(); true
+                            },
+                        )
                     },
             )
             AssistChip(
@@ -279,6 +447,22 @@ fun SideRail(
     } else {
         stringResource(R.string.desc_workspace_pill, state.workspaceName)
     }
+    // Spec 3.3 sidebar gesture state. Drag detectors wrap (never replace)
+    // the chips so taps/long-presses still route when no drag locks; the
+    // volatile scrub preview shows/hides instantly (0 ms motion).
+    val hostView = LocalView.current
+    val scrubStepPx = with(LocalDensity.current) { DockGestures.SCRUB_STEP_DP.dp.toPx() }
+    val prevTabLabel = stringResource(R.string.action_prev_tab)
+    val nextTabLabel = stringResource(R.string.action_next_tab)
+    val prevWorkspaceLabel = stringResource(R.string.action_prev_workspace)
+    val nextWorkspaceLabel = stringResource(R.string.action_next_workspace)
+    var scrubSteps by remember { mutableStateOf<Int?>(null) }
+    // Captured once at drag start: a mid-gesture tab-list change must not
+    // retarget the release commit.
+    var scrubStartPos by remember { mutableIntStateOf(-1) }
+    val scrubTargetPos = scrubSteps?.let {
+        DockGestures.clampScrubPosition(scrubStartPos, it, tabs.size)
+    } ?: -1
     Surface(
         modifier = modifier
             .width(NavigationDockConfig.SIDEBAR_WIDTH_DP.dp)
@@ -294,40 +478,147 @@ fun SideRail(
                 .padding(vertical = 8.dp, horizontal = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            AssistChip(
-                // Tap/long-press route through the outer combinedClickable so
-                // a long-press never also fires the tap action; the chip's
-                // own onClick stays a no-op to keep its visuals/enabled state.
-                onClick = {},
-                label = {
-                    Text(state.workspaceEmoji, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                },
-                modifier = Modifier
-                    .combinedClickable(
-                        onClick = callbacks.onWorkspaceClick,
-                        onLongClick = callbacks.onWorkspaceLongPress,
+            // Spec 3.3: horizontal drag on the workspace target switches one
+            // adjacent workspace in order (host no-ops at the ends); the
+            // combinedClickable tap/long-press still owns taps.
+            Box(
+                modifier = Modifier.pointerInput(state.workspaceIndex, state.workspaceCount) {
+                    var accum = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { accum = 0f },
+                        onHorizontalDrag = { change, dragAmount ->
+                            accum += dragAmount
+                            change.consume()
+                        },
+                        onDragEnd = {
+                            val direction = DockGestures.directionFromDx(accum)
+                            if (direction > 0) callbacks.onNextWorkspace()
+                            else if (direction < 0) callbacks.onPreviousWorkspace()
+                        },
+                        onDragCancel = {},
                     )
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .semantics {
-                        contentDescription = workspaceDescription
+                },
+            ) {
+                AssistChip(
+                    // Tap/long-press route through the outer combinedClickable so
+                    // a long-press never also fires the tap action; the chip's
+                    // own onClick stays a no-op to keep its visuals/enabled state.
+                    onClick = {},
+                    label = {
+                        Text(state.workspaceEmoji, style = MaterialTheme.typography.titleMedium, maxLines = 1)
                     },
-            )
+                    modifier = Modifier
+                        .combinedClickable(
+                            onClick = callbacks.onWorkspaceClick,
+                            onLongClick = callbacks.onWorkspaceLongPress,
+                        )
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .semantics {
+                            contentDescription = workspaceDescription
+                            customActions = listOf(
+                                CustomAccessibilityAction(prevWorkspaceLabel) {
+                                    callbacks.onPreviousWorkspace(); true
+                                },
+                                CustomAccessibilityAction(nextWorkspaceLabel) {
+                                    callbacks.onNextWorkspace(); true
+                                },
+                            )
+                        },
+                )
+            }
             Spacer(Modifier.height(4.dp))
-            AssistChip(
-                onClick = callbacks.onUrlClick,
-                label = {
+            // Spec 3.3: horizontal drag on the pill scrubs ordered tabs with
+            // a floating volatile title preview + CLOCK_TICK per boundary.
+            // Release activates once via onTabSelected (host resolves the
+            // stable id to the full index); cancel restores with no call.
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 80.dp)
+                    .heightIn(min = 48.dp)
+                    .semantics {
+                        customActions = listOf(
+                            CustomAccessibilityAction(prevTabLabel) {
+                                callbacks.onPreviousTab(); true
+                            },
+                            CustomAccessibilityAction(nextTabLabel) {
+                                callbacks.onNextTab(); true
+                            },
+                        )
+                    }
+                    .pointerInput(tabs, scrubStepPx) {
+                        var accum = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                accum = 0f
+                                scrubStartPos = tabs.indexOfFirst { it.isSelected }
+                                    .let { if (it < 0) 0 else it }
+                                if (tabs.size >= 2) scrubSteps = 0
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                accum += dragAmount
+                                val steps = DockGestures.stepsFromDisplacement(accum, scrubStepPx)
+                                if (scrubSteps != null && steps != scrubSteps) {
+                                    scrubSteps = steps
+                                    if (DockGestures.shouldPlayHaptic(hostView.isHapticFeedbackEnabled)) {
+                                        hostView.performHapticFeedback(
+                                            android.view.HapticFeedbackConstants.CLOCK_TICK,
+                                        )
+                                    }
+                                }
+                                change.consume()
+                            },
+                            onDragEnd = {
+                                val steps = scrubSteps
+                                scrubSteps = null
+                                if (steps != null &&
+                                    DockGestures.shouldCommitScrub(steps, false, tabs.size)
+                                ) {
+                                    val target = DockGestures.clampScrubPosition(
+                                        scrubStartPos,
+                                        steps,
+                                        tabs.size,
+                                    )
+                                    if (target >= 0 && target != scrubStartPos) {
+                                        callbacks.onTabSelected(target)
+                                    }
+                                }
+                            },
+                            onDragCancel = { scrubSteps = null },
+                        )
+                    },
+            ) {
+                AssistChip(
+                    onClick = callbacks.onUrlClick,
+                    label = {
+                        Text(
+                            text = NavigationDockConfig.pillLabelFor(state.url)
+                                .ifEmpty { stringResource(R.string.side_rail_search) },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    },
+                    modifier = Modifier
+                        .widthIn(max = 80.dp)
+                        .heightIn(min = 48.dp),
+                )
+                if (scrubSteps != null && tabs.size >= 2 && scrubTargetPos >= 0) {
+                    val previewTitle = tabs.getOrNull(scrubTargetPos)?.title.orEmpty()
+                    val previewDescription = stringResource(
+                        R.string.scrub_preview_desc,
+                        previewTitle,
+                    )
                     Text(
-                        text = NavigationDockConfig.pillLabelFor(state.url)
-                            .ifEmpty { stringResource(R.string.side_rail_search) },
+                        text = previewTitle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .semantics { contentDescription = previewDescription },
                     )
-                },
-                modifier = Modifier
-                    .widthIn(max = 80.dp)
-                    .heightIn(min = 48.dp),
-            )
+                }
+            }
             Spacer(Modifier.height(4.dp))
             LazyColumn(
                 modifier = Modifier
@@ -361,21 +652,42 @@ fun SideRail(
                     )
                 }
             }
-            AssistChip(
-                // Same tap/long-press routing as the workspace chip above.
-                onClick = {},
-                label = { Text(state.tabCount.toString(), maxLines = 1) },
-                modifier = Modifier
-                    .combinedClickable(
-                        onClick = callbacks.onTabsClick,
-                        onLongClick = callbacks.onTabsLongPress,
+            // Spec 3.3: upward drag on the badge opens the existing tab
+            // surface with no horizontal commit (tap already does the same).
+            Box(
+                modifier = Modifier.pointerInput(Unit) {
+                    var accum = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { accum = 0f },
+                        onVerticalDrag = { change, dragAmount ->
+                            accum += dragAmount
+                            change.consume()
+                        },
+                        onDragEnd = {
+                            if (DockGestures.isUpward(accum) && accum != 0f) {
+                                callbacks.onTabsClick()
+                            }
+                        },
+                        onDragCancel = {},
                     )
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .semantics {
-                        contentDescription = badgeDescription
-                        selected = state.tabCount > 0
-                    },
-            )
+                },
+            ) {
+                AssistChip(
+                    // Same tap/long-press routing as the workspace chip above.
+                    onClick = {},
+                    label = { Text(state.tabCount.toString(), maxLines = 1) },
+                    modifier = Modifier
+                        .combinedClickable(
+                            onClick = callbacks.onTabsClick,
+                            onLongClick = callbacks.onTabsLongPress,
+                        )
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .semantics {
+                            contentDescription = badgeDescription
+                            selected = state.tabCount > 0
+                        },
+                )
+            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(0.dp),
                 verticalAlignment = Alignment.CenterVertically,

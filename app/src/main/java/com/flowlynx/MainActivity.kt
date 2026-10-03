@@ -13,6 +13,7 @@ import androidx.lifecycle.lifecycleScope
 import com.flowlynx.browser.settings.PoolSettingsRow
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.toolbar.DockCallbacks
+import com.flowlynx.browser.toolbar.DockGestures
 import com.flowlynx.browser.toolbar.DockState
 import com.flowlynx.browser.toolbar.DockTabEntry
 import com.flowlynx.browser.toolbar.NavigationDockConfig
@@ -454,6 +455,16 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             canGoBack = coordinator.canGoBack,
             canGoForward = coordinator.canGoForward,
             sideRailPosition = resolved,
+            workspaceIndex = try {
+                coordinator.workspaceIndex
+            } catch (_: Exception) {
+                0
+            },
+            workspaceCount = try {
+                coordinator.workspaces.size
+            } catch (_: Exception) {
+                1
+            },
         )
         val entries = tabs.map { tab ->
             DockTabEntry(
@@ -497,6 +508,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 attachActiveSession()
                 refreshToolbar()
             },
+            onPreviousTab = { onPreviousTab() },
+            onNextTab = { onNextTab() },
+            onPreviousWorkspace = { onPreviousWorkspace() },
+            onNextWorkspace = { onNextWorkspace() },
         )
         try {
             compose.setContent {
@@ -659,6 +674,171 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    /**
+     * Spec 3.3 region-locked gesture routing. Scrub/switch release reuse the
+     * existing switch commands with full-index resolution, deactivate-before-
+     * activate attach, and toolbar refresh; TalkBack single actions invoke the
+     * same commands with identity/state announcements.
+     */
+
+    /** Visible (non-retired) tabs of the active workspace, in order. */
+    private fun visibleWorkspaceTabs(): List<com.flowlynx.browser.tabs.Tab> {
+        return try {
+            coordinator.activeWorkspace().tabs.filterNot { it.pendingDelete || it.pendingDismiss }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** Full workspace indices of the visible tabs, in order. */
+    private fun visibleFullIndices(): List<Int> {
+        return try {
+            val tabs = coordinator.activeWorkspace().tabs
+            tabs.indices.filter { i -> !tabs[i].pendingDelete && !tabs[i].pendingDismiss }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Volatile scrub preview: tab title when present, else domain-only via
+     * the pill domain policy (never the full URL/query). RAM-only, never
+     * persisted.
+     */
+    override fun scrubPreviewLabel(stepsFromStart: Int): String? {
+        return try {
+            val workspace = coordinator.activeWorkspace()
+            val targetFull = DockGestures.scrubFullIndex(
+                visibleFullIndices(),
+                workspace.activeTabIndex,
+                stepsFromStart,
+            ) ?: return null
+            val tab = workspace.tabs.getOrNull(targetFull) ?: return null
+            tab.title.ifBlank {
+                com.flowlynx.browser.toolbar.UrlPill.scrubPreviewLabelFor(tab.currentUrl)
+            }.ifBlank { getString(R.string.side_rail_new_tab) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Scrub release: activate the previewed tab exactly once. Cancel and
+     * return-to-start restore with no activation (the pill text is never
+     * mutated during scrub; the preview is a separate volatile view).
+     */
+    override fun onPillScrubCommit(stepsFromStart: Int) {
+        try {
+            val workspace = coordinator.activeWorkspace()
+            if (!DockGestures.shouldCommitScrub(
+                    stepsFromStart,
+                    cancelled = false,
+                    visibleWorkspaceTabs().size,
+                )
+            ) {
+                return
+            }
+            val targetFull = DockGestures.scrubFullIndex(
+                visibleFullIndices(),
+                workspace.activeTabIndex,
+                stepsFromStart,
+            ) ?: return
+            if (targetFull == workspace.activeTabIndex) return
+            coordinator.switchToTab(targetFull)
+            attachActiveSession()
+            refreshToolbar()
+            announceTabSwitch(targetFull)
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onPillScrubCancel() {
+        // No-op by contract: nothing activated, nothing to restore.
+    }
+
+    /**
+     * Outer-dock release: one adjacent workspace in order. Boundary/cancel
+     * performs no switch (and no haptic); a real switch posts selection and
+     * chrome on the synchronous path with a CONFIRM haptic. Suspended
+     * targets show the same async recovery treatment as the manager switch.
+     */
+    override fun onWorkspaceSwipe(direction: Int) {
+        try {
+            val target = DockGestures.adjacentWorkspaceIndex(
+                coordinator.workspaceIndex,
+                direction,
+                coordinator.workspaces.size,
+            ) ?: return
+            coordinator.switchToWorkspace(target)
+            attachActiveSession()
+            refreshToolbar()
+            try {
+                toolbarFragment.playConfirmHaptic()
+            } catch (_: Exception) {
+            }
+            announceWorkspaceSwitch(target)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Upward dock/badge swipe: route to the existing tab-selection surface.
+     * The axis lock guarantees no horizontal action commits with it.
+     */
+    override fun onDockSwipeUp() {
+        onTabsClick()
+    }
+
+    /** TalkBack/keyboard single actions: same commands, same announcements. */
+    override fun onPreviousTab() {
+        onPillScrubCommit(-1)
+    }
+
+    override fun onNextTab() {
+        onPillScrubCommit(1)
+    }
+
+    override fun onPreviousWorkspace() {
+        onWorkspaceSwipe(-1)
+    }
+
+    override fun onNextWorkspace() {
+        onWorkspaceSwipe(1)
+    }
+
+    private fun announceForToolbar(text: String) {
+        try {
+            findViewById<View>(android.R.id.content)?.announceForAccessibility(text)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Identity/state announcement: "Tab N of M, title/domain". */
+    private fun announceTabSwitch(fullIndex: Int) {
+        try {
+            val visibleFull = visibleFullIndices()
+            val position = visibleFull.indexOf(fullIndex)
+            if (position < 0) return
+            val tab = coordinator.activeWorkspace().tabs.getOrNull(fullIndex) ?: return
+            val label = tab.title.ifBlank {
+                com.flowlynx.browser.toolbar.UrlPill.scrubPreviewLabelFor(tab.currentUrl)
+            }.ifBlank { getString(R.string.side_rail_new_tab) }
+            announceForToolbar(getString(R.string.announce_tab, position + 1, visibleFull.size, label))
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Identity/state announcement: workspace name with order position. */
+    private fun announceWorkspaceSwitch(index: Int) {
+        try {
+            val workspaces = coordinator.workspaces
+            val target = workspaces.getOrNull(index) ?: return
+            val name = target.name.ifBlank { getString(R.string.desc_workspace) }
+            announceForToolbar(getString(R.string.announce_workspace, name, index + 1, workspaces.size))
+        } catch (_: Exception) {
+        }
     }
 
     /**

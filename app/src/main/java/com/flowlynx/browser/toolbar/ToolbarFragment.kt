@@ -4,11 +4,15 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
+import androidx.core.view.ViewCompat
 import androidx.fragment.app.Fragment
 import com.flowlynx.R
 import com.google.android.material.button.MaterialButton
@@ -23,6 +27,29 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
     private lateinit var urlInputLayout: TextInputLayout
     private lateinit var urlPill: MaterialButton
     private lateinit var btnSecurity: MaterialButton
+    private lateinit var scrubPreview: TextView
+
+    /**
+     * Spec 3.3 region arbitration state. One recognizer owns each gesture
+     * after touch-slop/axis lock; all constants route through [DockGestures]
+     * so the math stays unit-tested without Android.
+     */
+    private var lastTabCount: Int = 0
+    private var touchSlopPx: Int = 0
+    private var scrubStepPx: Float = 1f
+    private val dockTargets = mutableListOf<View>()
+
+    /** Pill scrub: horizontal drag over the collapsed pill scrubs tabs. */
+    private var scrubDownX = 0f
+    private var scrubDownY = 0f
+    private var scrubActive = false
+    private var scrubSteps = 0
+
+    /** Outer dock: horizontal switches workspace, upward opens tabs. */
+    private var dockDownX = 0f
+    private var dockDownY = 0f
+    private var dockDownValid = false
+    private var dockAxis = DockGestures.Axis.UNDECIDED
     private var pendingUrl: String? = null
     private var pendingEmoji: String? = null
     private var pendingTabCount: Int? = null
@@ -97,6 +124,41 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
             false
         }
         urlBar.setOnTouchListener(editorTouchIsolation)
+
+        // Spec 3.3 gesture setup: slop/step budgets plus the pill + button
+        // targets that own their touches (outer-dock detection ignores them).
+        try {
+            scrubPreview = view.findViewById(R.id.scrub_preview)
+        } catch (_: Exception) {
+        }
+        try {
+            touchSlopPx = ViewConfiguration.get(requireContext()).scaledTouchSlop
+        } catch (_: Exception) {
+            touchSlopPx = 0
+        }
+        try {
+            scrubStepPx = DockGestures.SCRUB_STEP_DP * requireContext().resources.displayMetrics.density
+        } catch (_: Exception) {
+            scrubStepPx = 1f
+        }
+        dockTargets.clear()
+        dockTargets.add(urlPill)
+        dockTargets.add(btnSecurity)
+        dockTargets.add(btnTabs)
+        dockTargets.add(btnWorkspaces)
+        dockTargets.add(btnBack)
+        dockTargets.add(btnForward)
+        dockTargets.add(btnMenu)
+        dockTargets.add(urlInputLayout)
+        // The volatile preview overlays the pill region while scrubbing, so
+        // dock-background detection treats it as pill-owned, never outer dock.
+        try {
+            if (::scrubPreview.isInitialized) dockTargets.add(scrubPreview)
+        } catch (_: Exception) {
+        }
+        attachPillScrubDetector()
+        attachOuterDockDetector(view)
+        attachGestureAccessibilityActions(btnWorkspaces)
 
         pendingUrl?.let {
             lastUrl = it
@@ -175,6 +237,284 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         }
     }
 
+    /**
+     * Spec 3.3 pill scrub: collapsed-pill horizontal drag previews ordered
+     * tabs with a floating volatile indicator + CLOCK_TICK per boundary.
+     * Release activates once via the host; cancel (or return to start)
+     * restores with no activation. Taps fall through to expand; the expanded
+     * editor and single-tab pills never scrub.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachPillScrubDetector() {
+        urlPill.setOnTouchListener { v, event ->
+            if (DockGestures.shouldIgnoreDockGesture(expanded, startedInEditor = false)) {
+                return@setOnTouchListener false
+            }
+            when (event?.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    scrubDownX = event.x
+                    scrubDownY = event.y
+                    scrubActive = false
+                    scrubSteps = 0
+                    false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!scrubActive) {
+                        val dx = event.x - scrubDownX
+                        val dy = event.y - scrubDownY
+                        if (DockGestures.lockAxis(dx, dy, touchSlopPx.toFloat()) !=
+                            DockGestures.Axis.HORIZONTAL
+                        ) {
+                            return@setOnTouchListener false
+                        }
+                        // Single tab: no scrub; the tap proceeds to expand.
+                        if (!UrlPill.isScrubbable(lastTabCount)) return@setOnTouchListener false
+                        scrubActive = true
+                        scrubSteps = 0
+                        try {
+                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                        } catch (_: Exception) {
+                        }
+                        showScrubPreview(0)
+                    }
+                    val steps = DockGestures.stepsFromDisplacement(event.x - scrubDownX, scrubStepPx)
+                    if (steps != scrubSteps) {
+                        scrubSteps = steps
+                        showScrubPreview(steps)
+                        tickHaptic(v)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!scrubActive) return@setOnTouchListener false
+                    scrubActive = false
+                    hideScrubPreview()
+                    val steps = scrubSteps
+                    scrubSteps = 0
+                    if (DockGestures.shouldCommitScrub(steps, cancelled = false, lastTabCount)) {
+                        listener?.onPillScrubCommit(steps)
+                    } else {
+                        listener?.onPillScrubCancel()
+                    }
+                    // Consumed: a scrub release never also expands the editor.
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (!scrubActive) return@setOnTouchListener false
+                    scrubActive = false
+                    hideScrubPreview()
+                    scrubSteps = 0
+                    listener?.onPillScrubCancel()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    /**
+     * Spec 3.3 outer dock: drags starting outside pill/button targets lock
+     * to one axis after slop. Horizontal release switches one adjacent
+     * workspace (ends/cancel switch nothing); upward release opens the
+     * existing tab-selection surface with no horizontal commit. Stays inside
+     * dock bounds: system edges/Predictive Back are never captured, and the
+     * expanded editor keeps first ownership of its drags.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachOuterDockDetector(root: View) {
+        root.setOnTouchListener { v, event ->
+            if (DockGestures.shouldIgnoreDockGesture(expanded, startedInEditor = false)) {
+                return@setOnTouchListener false
+            }
+            when (event?.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val edgeMask = MotionEvent.EDGE_LEFT or MotionEvent.EDGE_RIGHT or
+                        MotionEvent.EDGE_TOP or MotionEvent.EDGE_BOTTOM
+                    if (event.edgeFlags and edgeMask != 0) {
+                        dockDownValid = false
+                        return@setOnTouchListener false
+                    }
+                    dockDownX = event.x
+                    dockDownY = event.y
+                    dockAxis = DockGestures.Axis.UNDECIDED
+                    dockDownValid = !touchStartsInPillOrButton(v, event.x, event.y)
+                    // Claim only outer-dock streams; children keep their taps.
+                    dockDownValid
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dockDownValid) return@setOnTouchListener false
+                    if (dockAxis == DockGestures.Axis.UNDECIDED) {
+                        dockAxis = DockGestures.lockAxis(
+                            event.x - dockDownX,
+                            event.y - dockDownY,
+                            touchSlopPx.toFloat(),
+                        )
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!dockDownValid) return@setOnTouchListener false
+                    dockDownValid = false
+                    val axis = dockAxis
+                    dockAxis = DockGestures.Axis.UNDECIDED
+                    when (axis) {
+                        DockGestures.Axis.HORIZONTAL -> {
+                            val dx = event.x - dockDownX
+                            val direction = DockGestures.directionFromDx(dx)
+                            if (direction != 0 &&
+                                kotlin.math.abs(dx) >= touchSlopPx.toFloat()
+                            ) {
+                                listener?.onWorkspaceSwipe(direction)
+                            }
+                        }
+                        DockGestures.Axis.VERTICAL -> {
+                            val dy = event.y - dockDownY
+                            if (DockGestures.isUpward(dy) &&
+                                kotlin.math.abs(dy) >= touchSlopPx.toFloat()
+                            ) {
+                                listener?.onDockSwipeUp()
+                            }
+                        }
+                        DockGestures.Axis.UNDECIDED -> {}
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    dockDownValid = false
+                    dockAxis = DockGestures.Axis.UNDECIDED
+                    false
+                }
+                else -> false
+            }
+        }
+    }
+
+    /** True when the dock-background touch starts inside a pill/button target. */
+    private fun touchStartsInPillOrButton(root: View, x: Float, y: Float): Boolean {
+        val rootLoc = IntArray(2)
+        try {
+            root.getLocationOnScreen(rootLoc)
+        } catch (_: Exception) {
+            return false
+        }
+        for (child in dockTargets) {
+            try {
+                if (child.visibility != View.VISIBLE) continue
+                if (child.width <= 0 || child.height <= 0) continue
+                val loc = IntArray(2)
+                child.getLocationOnScreen(loc)
+                val left = (loc[0] - rootLoc[0]).toFloat()
+                val top = (loc[1] - rootLoc[1]).toFloat()
+                if (x >= left && x < left + child.width && y >= top && y < top + child.height) {
+                    return true
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return false
+    }
+
+    /**
+     * Spec 3.3 TalkBack/keyboard single actions: Previous/Next Tab on the
+     * pill, Previous/Next Workspace on the workspace target. They invoke the
+     * same switch commands as the drags with identity/state announcements.
+     */
+    private fun attachGestureAccessibilityActions(btnWorkspaces: MaterialButton) {
+        try {
+            ViewCompat.addAccessibilityAction(
+                urlPill,
+                getString(R.string.action_prev_tab),
+            ) { _, _ ->
+                listener?.onPreviousTab()
+                true
+            }
+            ViewCompat.addAccessibilityAction(
+                urlPill,
+                getString(R.string.action_next_tab),
+            ) { _, _ ->
+                listener?.onNextTab()
+                true
+            }
+            ViewCompat.addAccessibilityAction(
+                btnWorkspaces,
+                getString(R.string.action_prev_workspace),
+            ) { _, _ ->
+                listener?.onPreviousWorkspace()
+                true
+            }
+            ViewCompat.addAccessibilityAction(
+                btnWorkspaces,
+                getString(R.string.action_next_workspace),
+            ) { _, _ ->
+                listener?.onNextWorkspace()
+                true
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Floating volatile preview (title/domain, never full URL/query). */
+    private fun showScrubPreview(steps: Int) {
+        try {
+            if (!::scrubPreview.isInitialized) return
+            val label = try {
+                listener?.scrubPreviewLabel(steps)
+            } catch (_: Exception) {
+                null
+            }
+            val fallback = try {
+                urlPill.text?.toString().orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+            val text = label?.takeIf { it.isNotBlank() } ?: fallback
+            scrubPreview.text = text
+            val announced = try {
+                getString(R.string.scrub_preview_desc, text)
+            } catch (_: Exception) {
+                text
+            }
+            scrubPreview.contentDescription = announced
+            if (scrubPreview.visibility != View.VISIBLE) {
+                // Instant show/hide (0 ms motion): nothing to animate, so
+                // reduced-motion needs no separate path here.
+                scrubPreview.visibility = View.VISIBLE
+            }
+            scrubPreview.announceForAccessibility(announced)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hideScrubPreview() {
+        try {
+            if (::scrubPreview.isInitialized) scrubPreview.visibility = View.GONE
+        } catch (_: Exception) {
+        }
+    }
+
+    /** CLOCK_TICK per scrub boundary, gated on the user haptic setting. */
+    private fun tickHaptic(v: View) {
+        try {
+            if (!DockGestures.shouldPlayHaptic(v.isHapticFeedbackEnabled)) return
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * CONFIRM haptic for a committed workspace switch. The host calls this
+     * only after a real switch (boundary/cancel performs no switch, so no
+     * haptic fires there).
+     */
+    fun playConfirmHaptic() {
+        try {
+            val root = view ?: return
+            if (!DockGestures.shouldPlayHaptic(root.isHapticFeedbackEnabled)) return
+            root.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         // Privacy: query/full input text never enters saved state. The editor
         // is saveEnabled=false, and no input text is written here.
@@ -187,7 +527,16 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         super.onSaveInstanceState(outState)
     }
 
+    override fun onPause() {
+        super.onPause()
+        // A mid-gesture backgrounding must not leak an owned stream: drop
+        // scrub/dock state and hide the volatile preview without committing.
+        resetGestureState()
+    }
+
     override fun onDestroyView() {
+        resetGestureState()
+        dockTargets.clear()
         listener = null
         try {
             backCallback.isEnabled = false
@@ -195,6 +544,18 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         } catch (_: Exception) {
         }
         super.onDestroyView()
+    }
+
+    /**
+     * Drop in-flight scrub/dock ownership without firing any callback.
+     * Cancel semantics apply: nothing was released, so nothing activates.
+     */
+    private fun resetGestureState() {
+        scrubActive = false
+        scrubSteps = 0
+        dockDownValid = false
+        dockAxis = DockGestures.Axis.UNDECIDED
+        hideScrubPreview()
     }
 
     /**
@@ -386,6 +747,9 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         theme: String = com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
         isPrivate: Boolean = false,
     ) {
+        // Spec 3.3: scrub gating (single tab never scrubs) follows the same
+        // visible count shown on the badge.
+        lastTabCount = tabCount
         val workspaceButton = view?.findViewById<MaterialButton>(R.id.btn_workspace)
         val tabsButton = view?.findViewById<MaterialButton>(R.id.btn_tabs)
         if (workspaceButton != null && tabsButton != null) {

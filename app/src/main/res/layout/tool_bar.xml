@@ -100,6 +100,26 @@
             android:focusable="true"
             android:nextFocusForward="@+id/btn_tabs" />
 
+        <!-- Spec 3.3 scrub preview: floating volatile title/domain shown only
+             while pill-scrubbing. Gone otherwise; never focusable so the
+             toolbar focus order is unchanged. saveEnabled=false keeps the
+             preview RAM-only (never in saved state). -->
+        <TextView
+            android:id="@+id/scrub_preview"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:minWidth="48dp"
+            android:visibility="gone"
+            android:saveEnabled="false"
+            android:focusable="false"
+            android:focusableInTouchMode="false"
+            android:singleLine="true"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:paddingHorizontal="12dp"
+            android:textAppearance="?attr/textAppearanceLabelLarge"
+            android:background="?attr/colorSurfaceContainerHigh" />
+
         <!-- The Address Bar -->
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/url_input_layout"

@@ -16,4 +16,33 @@ interface ToolbarListener {
 
     /** Lock/info target: open the basic origin dialog (no permission toggles). */
     fun onSecurityInfoClicked() {}
+
+    /**
+     * Spec 3.3 region-locked gestures. All default to no-ops so existing
+     * implementers keep their tap/long-press routing unchanged.
+     */
+
+    /** Volatile preview label for a pill-scrub offset from the active tab. */
+    fun scrubPreviewLabel(stepsFromStart: Int): String? = null
+
+    /** Pill scrub release: activate the previewed tab exactly once. */
+    fun onPillScrubCommit(stepsFromStart: Int) {}
+
+    /** Pill scrub cancelled or returned to start: restore, no activation. */
+    fun onPillScrubCancel() {}
+
+    /**
+     * Outer-dock horizontal release: switch one adjacent workspace in order
+     * (positive = next, negative = previous); ends/cancel perform no switch.
+     */
+    fun onWorkspaceSwipe(direction: Int) {}
+
+    /** Dock/badge upward swipe: open the existing tab-selection surface. */
+    fun onDockSwipeUp() {}
+
+    /** TalkBack/keyboard single-action equivalents of the drags. */
+    fun onPreviousTab() {}
+    fun onNextTab() {}
+    fun onPreviousWorkspace() {}
+    fun onNextWorkspace() {}
 }
