@@ -521,4 +521,92 @@ class TabSessionCoordinator(
         /** Single rolling Undo window: 4000 ms monotonic, reset per dismissal. */
         const val UNDO_WINDOW_MILLIS: Long = 4000L
     }
+
+    // --- Cross-workspace move + shared-pin + inline retry (story 2.5, pure-JVM). ---
+    //
+    // Moves commit destination ownership plus safe metadata before source
+    // retirement under the single [serialized] gate with generation fencing.
+    // Only safe URL + domain label cross the boundary. Pins are structural
+    // metadata on the original tab (no duplicate tab/session, no residency
+    // exemption). Retry reloads the existing committed destination only.
+
+    /** Pre-commit failure text; count-only, no browsing data. */
+    fun moveFailedMessage(): String = "Tab could not be moved. Try again."
+
+    /**
+     * Commit gate: destination commits only with a safe URL, a live
+     * (non-deleted) source under the current generation, and no privacy
+     * violation. In-place conversion and same-workspace moves never commit.
+     */
+    fun shouldCommitMove(
+        hasSafeUrl: Boolean,
+        sameWorkspace: Boolean,
+        sourceIsPrivate: Boolean,
+        destIsPrivate: Boolean,
+        sourceGeneration: Long,
+        writeGeneration: Long,
+        sourcePendingDelete: Boolean,
+        destWorkspaceFenced: Boolean,
+    ): Boolean {
+        if (!hasSafeUrl) return false
+        if (sameWorkspace) return false
+        if (sourceIsPrivate && !destIsPrivate) return false
+        if (sourcePendingDelete) return false
+        if (sourceGeneration != writeGeneration) return false
+        if (destWorkspaceFenced) return false
+        return true
+    }
+
+    /** Post-commit: the source is never recreated, even on nav failure. */
+    fun shouldRecreateSourceAfterCommit(): Boolean = false
+
+    /**
+     * Batch partition: per-tab failures preserve their sources; cancel before
+     * any commit changes nothing. Returns (committableCount, blockedCount).
+     */
+    fun partitionBatchMove(committable: Int, blocked: Int): Pair<Int, Int> =
+        committable.coerceAtLeast(0) to blocked.coerceAtLeast(0)
+
+    /** Count-only batch summary; never includes browsing data. */
+    fun batchMoveSummary(succeeded: Int, failed: Int): String =
+        com.flowlynx.browser.workspaces.WorkspaceManager.batchMoveSummary(succeeded, failed)
+
+    /** Pin gate: standard tabs only, idempotent when already pinned. */
+    fun shouldSetSharedPin(isPrivate: Boolean, alreadyPinned: Boolean): Boolean =
+        !isPrivate && !alreadyPinned
+
+    /** Unpin never closes or moves the original tab. */
+    fun shouldCloseOriginalOnUnpin(): Boolean = false
+
+    /** Shared visibility grants no residency exemption. */
+    fun pinCountsTowardBound(): Boolean = false
+
+    /** Duplicate must not inherit the shared-pin flag. */
+    fun shouldInheritPinOnDuplicate(): Boolean = false
+
+    /** Standard-to-private move removes shared access with source retirement. */
+    fun shouldClearPinOnPrivateMove(isPrivateDestination: Boolean): Boolean =
+        isPrivateDestination
+
+    /**
+     * Inline destination row state: `Will reload` while awaiting admission,
+     * `Reloading` while active, `Couldn't load` on failure, else "".
+     */
+    fun destinationRowState(
+        hasSession: Boolean,
+        isReloading: Boolean,
+        loadFailed: Boolean,
+    ): String = when {
+        loadFailed -> "Couldn't load"
+        isReloading || hasSession -> "Reloading"
+        else -> "Will reload"
+    }
+
+    /** Single in-flight retry: further taps while queued/in flight are ignored. */
+    fun shouldAllowRetry(retryInFlight: Boolean, pendingDelete: Boolean, removed: Boolean): Boolean =
+        !retryInFlight && !pendingDelete && !removed
+
+    /** Stale retry work (generation drift or removed destination) is rejected. */
+    fun isRetryStale(tabGeneration: Long, retryGeneration: Long, removed: Boolean): Boolean =
+        removed || tabGeneration != retryGeneration
 }

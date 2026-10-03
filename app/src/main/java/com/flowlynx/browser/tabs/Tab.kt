@@ -44,6 +44,25 @@ data class Tab(
     var isPrivate: Boolean = false,
     var recoveryQuality: RecoveryQuality = RecoveryQuality.NONE,
     var recoveryFallbackUrl: String = "",
+    /**
+     * Shared-pin flag (story 2.5): structural metadata on the standard tab,
+     * distinct from the background-audio residency pin. When true, a shared
+     * entry referencing this tab's stable UUID appears in every standard
+     * workspace; opening it switches to the owning workspace/account.
+     * Never set on private tabs; never grants residency exemption; never
+     * inherited by same-workspace Duplicate. Persisted for standard tabs only.
+     */
+    var isSharedPinned: Boolean = false,
+    /**
+     * Inline destination recovery (story 2.5, RAM-only): true when the last
+     * committed navigation failed and inline `Retry` is available on the
+     * destination row. Never persisted; never carries URLs/titles.
+     */
+    var loadFailed: Boolean = false,
+    /** RAM-only: true while destination navigation/retry is actively loading. */
+    var isReloading: Boolean = false,
+    /** RAM-only: true while a retry is queued/in flight (single-flight gate). */
+    var retryInFlight: Boolean = false,
     @Transient var latestStateCopy: String? = null,
 ) {
     val hasSession: Boolean get() = session != null

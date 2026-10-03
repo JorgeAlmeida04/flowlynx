@@ -340,7 +340,126 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     override fun onMenuClick() {
-        showPoolSettings()
+        showOverflowMenu()
+    }
+
+    /**
+     * Overflow menu: `Move Tab to Workspace…` plus the resident-pool
+     * override. One dialog, no stacked modals; the destination picker opens
+     * only after this dialog dismisses.
+     */
+    private fun showOverflowMenu() {
+        val items = arrayOf("Move Tab to Workspace…", "Resident sessions")
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Menu")
+            .setItems(items) { dialog, which ->
+                dialog.dismiss()
+                when (which) {
+                    0 -> showMoveForActiveTab()
+                    else -> showPoolSettings()
+                }
+            }
+            .show()
+    }
+
+    /** Move picker for the active tab (single-surface, source unchanged until confirm). */
+    private fun showMoveForActiveTab() {
+        val workspace = try {
+            coordinator.activeWorkspace()
+        } catch (_: Exception) {
+            return
+        }
+        val tab = try {
+            workspace.activeTabOrNull()
+        } catch (_: Exception) {
+            null
+        } ?: return
+        showMovePicker(listOf(tab.id), moveLabelFor(tab))
+    }
+
+    /** Domain-only source label; titles can carry queries/PII, so never use them. */
+    private fun moveLabelFor(tab: com.flowlynx.browser.tabs.Tab): String {
+        val safe = com.flowlynx.browser.storage.SafeNavigationUrl.produce(tab.currentUrl)
+            ?: com.flowlynx.browser.storage.SafeNavigationUrl.revalidate(
+                tab.recoveryFallbackUrl.ifEmpty { null },
+            )
+        val domain = com.flowlynx.browser.storage.SafeNavigationUrl.domainLabel(safe)
+        return domain.ifEmpty { "New Tab" }
+    }
+
+    /**
+     * Single-surface Move destination picker with the account/reset notice
+     * and Cancel/Move in the same sheet. Batch ids serialize per tab with a
+     * count-only summary (no browsing data).
+     */
+    private fun showMovePicker(sourceTabIds: List<java.util.UUID>, sourceLabel: String) {
+        val firstId = sourceTabIds.firstOrNull() ?: return
+        // Resolve the true owner workspace of the first tab, not the active
+        // workspace: cross-workspace entries must keep their own privacy class.
+        val ownerWorkspace = coordinator.workspaces
+            .firstOrNull { ws -> ws.tabs.any { it.id == firstId } }
+            ?: try {
+                coordinator.activeWorkspace()
+            } catch (_: Exception) {
+                return
+            }
+        val sourceTab = ownerWorkspace.tabs.firstOrNull { it.id == firstId } ?: return
+        val sourceIsPrivate = sourceTab.isPrivate || ownerWorkspace.isPrivate
+        val rows = com.flowlynx.browser.workspaces.MoveDestinationSheet.rowsFor(
+            workspaces = coordinator.workspaces,
+            sourceWorkspaceId = ownerWorkspace.id.toString(),
+            sourceIsPrivate = sourceIsPrivate,
+            sourceUrl = sourceTab.currentUrl,
+        )
+        val sheet = com.flowlynx.browser.workspaces.MoveDestinationSheet(
+            sourceLabel = sourceLabel,
+            destinations = rows,
+            onConfirm = { destId ->
+                val destUuid = try {
+                    java.util.UUID.fromString(destId)
+                } catch (_: Exception) {
+                    null
+                } ?: return@MoveDestinationSheet
+                // Confirm-time revalidation: source may have navigated or been
+                // retired while the picker was open; never commit stale state.
+                val liveOwner = coordinator.workspaces
+                    .firstOrNull { ws -> ws.tabs.any { it.id == firstId } }
+                    ?: return@MoveDestinationSheet
+                val liveTab = liveOwner.tabs.firstOrNull { it.id == firstId }
+                    ?: return@MoveDestinationSheet
+                val dest = coordinator.workspaces.firstOrNull { it.id == destUuid }
+                    ?: return@MoveDestinationSheet
+                val safe = com.flowlynx.browser.storage.SafeNavigationUrl
+                    .produce(liveTab.currentUrl)
+                val blockReason = com.flowlynx.browser.workspaces.WorkspaceManager.moveBlockReason(
+                    sameWorkspace = liveOwner.id == dest.id,
+                    sourceIsPrivate = liveTab.isPrivate || liveOwner.isPrivate,
+                    destIsPrivate = dest.isPrivate,
+                    hasSafeUrl = safe != null,
+                )
+                if (blockReason != null) {
+                    try {
+                        Toast.makeText(this, blockReason, Toast.LENGTH_SHORT).show()
+                    } catch (_: Exception) {
+                    }
+                    return@MoveDestinationSheet
+                }
+                val outcome = try {
+                    coordinator.moveTabsToWorkspace(sourceTabIds, destUuid)
+                } catch (_: Exception) {
+                    FlowlynxApp.MoveOutcome(0, sourceTabIds.size)
+                }
+                attachActiveSession()
+                refreshToolbar()
+                val summary = com.flowlynx.browser.workspaces.WorkspaceManager
+                    .batchMoveSummary(outcome.succeeded, outcome.failed)
+                try {
+                    Toast.makeText(this, summary, Toast.LENGTH_SHORT).show()
+                } catch (_: Exception) {
+                }
+            },
+        )
+        sheet.show(supportFragmentManager, "MoveDestinationSheet")
     }
 
     /** Overflow menu entry: downward-only resident-pool override (UX-DR25). */
@@ -406,8 +525,18 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     ): String? = coordinator.loadingTextFor(quality)
 
     override fun onTabsClick() {
+        val workspace = try {
+            coordinator.activeWorkspace()
+        } catch (_: Exception) {
+            return
+        }
+        val pins = try {
+            coordinator.sharedPinEntries()
+        } catch (_: Exception) {
+            emptyList()
+        }
         val sheet = TabsSheet(
-            tabs = coordinator.activeWorkspace().tabs,
+            tabs = workspace.tabs,
             onTabSelected = { index ->
                 coordinator.switchToTab(index)
                 attachActiveSession()
@@ -456,6 +585,63 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 refreshToolbar()
                 showUndoSnackbar()
             },
+            onPinTab = { index ->
+                val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
+                if (tab != null) {
+                    coordinator.pinTab(tab.id)
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+            },
+            onUnpinTab = { index ->
+                // Unpin resolves the original tab even from a shared entry:
+                // shared rows are separate, so the index is always owned here.
+                val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
+                if (tab != null) {
+                    coordinator.unpinTab(tab.id)
+                    refreshToolbar()
+                }
+            },
+            onRetryTab = { index ->
+                val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
+                if (tab != null) {
+                    coordinator.retryDestination(tab.id)
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+            },
+            onMoveSingleRequest = { index ->
+                val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
+                if (tab != null) {
+                    showMovePicker(listOf(tab.id), moveLabelFor(tab))
+                }
+            },
+            onMoveBatchRequest = { indices ->
+                val ws = coordinator.activeWorkspace()
+                val ids = indices.mapNotNull { ws.tabs.getOrNull(it)?.id }
+                if (ids.isNotEmpty()) {
+                    val label = if (ids.size == 1) {
+                        moveLabelFor(ws.tabs.first { it.id == ids[0] })
+                    } else {
+                        "${ids.size} tabs"
+                    }
+                    showMovePicker(ids, label)
+                }
+            },
+            pinnedEntries = pins,
+            onOpenPin = { tabId ->
+                val uuid = try {
+                    java.util.UUID.fromString(tabId)
+                } catch (_: Exception) {
+                    null
+                }
+                if (uuid != null) {
+                    coordinator.openSharedPin(uuid)
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+            },
+            isPrivateWorkspace = workspace.isPrivate,
         )
         sheet.show(supportFragmentManager, "TabsSheet")
     }

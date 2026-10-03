@@ -279,4 +279,118 @@ object WorkspaceManager {
         return if (data.isSelected) "Selected workspace $label, $state"
         else "Switch to workspace $label, $state"
     }
+
+    // --- Move eligibility + shared-pin projection (story 2.5, pure-JVM). ---
+    //
+    // Eligible Move destinations exclude the source workspace and exclude
+    // private-to-standard targets. Unsafe URLs (no safe fallback) are blocked
+    // with a copy-free readable reason. Shared pins are structural access to
+    // the original standard tab, never a duplicate tab/session.
+
+    /** In-sheet account/reset notice shown above the destination list. */
+    const val MOVE_RESET_NOTICE: String =
+        "This page will reopen using the destination workspace's account. " +
+            "History, scroll position and form inputs will reset; URL parameters are removed."
+
+    const val MOVE_BLOCK_SAME_WORKSPACE: String = "Already in this workspace"
+    const val MOVE_BLOCK_PRIVATE_TO_STANDARD: String =
+        "Private tabs cannot move to a standard workspace"
+    const val MOVE_BLOCK_UNSAFE_URL: String =
+        "This page cannot be moved: no safe web address to reopen."
+
+    /** Pre-commit failure text; source remains available. No browsing data. */
+    const val MOVE_FAILED_MESSAGE: String = "Tab could not be moved. Try again."
+
+    data class MoveDestinationInput(
+        val id: String,
+        val name: String,
+        val emoji: String,
+        val isPrivate: Boolean,
+    )
+
+    /**
+     * Copy-free block reason for one destination, or null when eligible.
+     * Order: same-workspace, private-to-standard, unsafe URL.
+     */
+    fun moveBlockReason(
+        sameWorkspace: Boolean,
+        sourceIsPrivate: Boolean,
+        destIsPrivate: Boolean,
+        hasSafeUrl: Boolean,
+    ): String? = when {
+        sameWorkspace -> MOVE_BLOCK_SAME_WORKSPACE
+        sourceIsPrivate && !destIsPrivate -> MOVE_BLOCK_PRIVATE_TO_STANDARD
+        !hasSafeUrl -> MOVE_BLOCK_UNSAFE_URL
+        else -> null
+    }
+
+    /** Eligible destinations for one source tab. */
+    fun eligibleMoveDestinations(
+        sourceWorkspaceId: String,
+        sourceIsPrivate: Boolean,
+        hasSafeUrl: Boolean,
+        candidates: List<MoveDestinationInput>,
+    ): List<MoveDestinationInput> = candidates.filter {
+        moveBlockReason(
+            sameWorkspace = it.id == sourceWorkspaceId,
+            sourceIsPrivate = sourceIsPrivate,
+            destIsPrivate = it.isPrivate,
+            hasSafeUrl = hasSafeUrl,
+        ) == null
+    }
+
+    /** Count-only batch summary; never includes browsing data. */
+    fun batchMoveSummary(succeeded: Int, failed: Int): String = when {
+        succeeded > 0 && failed == 0 ->
+            if (succeeded == 1) "Moved 1 tab" else "Moved $succeeded tabs"
+        succeeded == 0 && failed > 0 ->
+            if (failed == 1) "1 tab could not be moved" else "$failed tabs could not be moved"
+        else -> "Moved $succeeded tabs, $failed could not be moved"
+    }
+
+    data class SharedPinTabInput(
+        val tabId: String,
+        val domainLabel: String,
+        val ownerWorkspaceId: String,
+        val ownerName: String,
+        val isPrivate: Boolean,
+        val hidden: Boolean,
+        val isSharedPinned: Boolean,
+    )
+
+    data class SharedPinEntry(
+        val tabId: String,
+        val domainLabel: String,
+        val ownerWorkspaceId: String,
+        val ownerName: String,
+    )
+
+    /**
+     * Shared Pinned section projection: pinned standard tabs only, hidden and
+     * private entries excluded, never shown in private workspaces. Derived
+     * from current owner metadata after marker replay; adds no ownership.
+     */
+    fun projectSharedPins(
+        inputs: List<SharedPinTabInput>,
+        activeWorkspaceIsPrivate: Boolean,
+    ): List<SharedPinEntry> {
+        if (activeWorkspaceIsPrivate) return emptyList()
+        return inputs
+            .filter { it.isSharedPinned && !it.isPrivate && !it.hidden }
+            .map {
+                SharedPinEntry(
+                    tabId = it.tabId,
+                    domainLabel = it.domainLabel.ifEmpty { "New Tab" },
+                    ownerWorkspaceId = it.ownerWorkspaceId,
+                    ownerName = it.ownerName.ifEmpty { "Untitled" },
+                )
+            }
+    }
+
+    /** Shared-pin row label: domain plus owning workspace. No URLs. */
+    fun sharedPinLabel(entry: SharedPinEntry): String =
+        "${entry.domainLabel} · ${entry.ownerName}"
+
+    /** Private tabs cannot be shared-pinned. */
+    fun canSharePin(isPrivate: Boolean): Boolean = !isPrivate
 }

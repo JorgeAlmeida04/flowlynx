@@ -15,6 +15,8 @@ data class TabSnapshot(
     val domainLabel: String,
     /** Stable tab UUID; null means legacy positional input (tests/compat). */
     val stableId: String? = null,
+    /** Shared-pin structural flag (story 2.5); never a URL or browsing state. */
+    val sharedPinned: Boolean = false,
 )
 
 /**
@@ -58,6 +60,27 @@ class MetadataRepository(
     suspend fun saveTab(tab: TabEntity, isPrivate: Boolean = false) = withContext(ioDispatcher) {
         if (shouldRejectPrivateWrite(isPrivate)) return@withContext
         writeGate.withLock { dao.upsertTab(tab) }
+    }
+
+    /**
+     * Shared-pin flag write (story 2.5): read-modify-write of the structural
+     * flag only; private ids are rejected before the gate and never written.
+     */
+    suspend fun setTabSharedPinned(
+        tabId: String,
+        pinned: Boolean,
+        isPrivate: Boolean = false,
+    ) = withContext(ioDispatcher) {
+        if (shouldRejectPrivateWrite(isPrivate)) return@withContext
+        writeGate.withLock {
+            val prior = try {
+                dao.getTab(tabId)
+            } catch (_: Exception) {
+                null
+            } ?: return@withLock
+            if (prior.sharedPinned == pinned) return@withLock
+            dao.upsertTab(prior.copy(sharedPinned = pinned))
+        }
     }
 
     suspend fun saveWorkspaceSnapshot(
@@ -108,6 +131,15 @@ class MetadataRepository(
                 if (rowId in markers) return@mapIndexedNotNull null
                 if (rowId in pending) return@mapIndexedNotNull null
                 val prior = existing[rowId]
+                // Shared-pin flag (story 2.5): stable-id snapshots are
+                // authoritative (caller passes current in-memory flag);
+                // legacy positional rows preserve the prior flag so a
+                // pin is never clobbered by an unlabeled rewrite.
+                val nextPinned = if (snapshot.stableId != null) {
+                    snapshot.sharedPinned
+                } else {
+                    prior?.sharedPinned ?: false
+                }
                 TabEntity(
                     id = rowId,
                     workspaceId = workspaceId,
@@ -117,6 +149,7 @@ class MetadataRepository(
                     createdAt = prior?.createdAt ?: now,
                     updatedAt = now,
                     lastAccessedAt = prior?.lastAccessedAt ?: now,
+                    sharedPinned = nextPinned,
                 )
             }
             // Retain pending-dismiss rows (hidden, still undoable) alongside

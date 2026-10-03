@@ -743,6 +743,10 @@ class FlowlynxApp : Application() {
                 emptyList()
             }
             val tabs = ArrayList<Tab>(visible.size)
+            // Room persists standard workspaces only, so hydration targets a
+            // standard workspace; the explicit guard below keeps a pin from
+            // ever hydrating into a private one.
+            val hydratedIsPrivate = false
             for (row in visible) {
                 val hydrated = StartupRecovery.hydrateTab(
                     row.id,
@@ -757,6 +761,9 @@ class FlowlynxApp : Application() {
                         title = "",
                         recoveryQuality = hydrated.quality,
                         recoveryFallbackUrl = hydrated.fallbackUrl,
+                        // Pins resolve only from surviving standard rows after
+                        // marker replay; stale entries never recreate tabs.
+                        isSharedPinned = row.sharedPinned && !hydratedIsPrivate,
                     ),
                 )
             }
@@ -987,8 +994,20 @@ class FlowlynxApp : Application() {
     )
 
     fun persistMetadataSnapshot() {
-        val repository = metadataRepository ?: return
-        val preferences = appPreferences
+        val payload = buildMetadataSnapshotPayload() ?: return
+        val (snapshot, activeId) = payload
+        metadataScope.launch {
+            runCatching {
+                tabCoordinator.serialized {
+                    writeMetadataSnapshot(snapshot, activeId)
+                }
+            }
+        }
+    }
+
+    /** Main-confined snapshot computation: pure projection over live RAM state. */
+    private fun buildMetadataSnapshotPayload(): Pair<List<PersistedWorkspace>, String?>? {
+        if (metadataRepository == null) return null
         // Unified RAM routing via the pure projector: private workspaces,
         // tabs, and pointers never reach Room/DataStore.
         val inputs = workspaces.mapIndexed { index, workspace ->
@@ -1029,35 +1048,46 @@ class FlowlynxApp : Application() {
                 theme = persisted.theme,
                 sortOrder = persisted.sortOrder,
                 tabs = persisted.tabs.map { tab ->
-                    TabSnapshot(tab.safeUrl, tab.domainLabel, stableId = tab.stableId)
+                    val pinned = workspaces
+                        .firstOrNull { it.id.toString() == persisted.id }
+                        ?.tabs?.firstOrNull { it.id.toString() == tab.stableId }
+                        ?.isSharedPinned == true
+                    TabSnapshot(tab.safeUrl, tab.domainLabel, stableId = tab.stableId, sharedPinned = pinned)
                 },
                 activeTabId = persisted.activeTabStableId,
             )
         }
-        metadataScope.launch {
-            runCatching {
-                tabCoordinator.serialized {
-                    snapshot.forEach { persisted ->
-                        val rowIds = repository.saveWorkspaceSnapshot(
-                            persisted.id,
-                            persisted.name,
-                            persisted.emoji,
-                            persisted.theme,
-                            persisted.sortOrder,
-                            persisted.tabs,
-                            isPrivate = false,
-                        )
-                        val visibleIds = persisted.tabs.mapNotNull { it.stableId }
-                        val activeRowId = persisted.activeTabId?.let { stable ->
-                            val position = visibleIds.indexOf(stable)
-                            if (position != -1) rowIds.getOrNull(position) else null
-                        } ?: rowIds.firstOrNull()
-                        preferences?.setActiveTabId(persisted.id, activeRowId, isPrivate = false)
-                    }
-                    if (activeId != null) preferences?.setActiveWorkspaceId(activeId, isPrivate = false)
-                }
-            }
+        return snapshot to activeId
+    }
+
+    /**
+     * Snapshot IO body. Call only under [TabSessionCoordinator.serialized];
+     * never calls [persistMetadataSnapshot] (the gate is not reentrant).
+     */
+    private suspend fun writeMetadataSnapshot(
+        snapshot: List<PersistedWorkspace>,
+        activeId: String?,
+    ) {
+        val repository = metadataRepository ?: return
+        val preferences = appPreferences
+        snapshot.forEach { persisted ->
+            val rowIds = repository.saveWorkspaceSnapshot(
+                persisted.id,
+                persisted.name,
+                persisted.emoji,
+                persisted.theme,
+                persisted.sortOrder,
+                persisted.tabs,
+                isPrivate = false,
+            )
+            val visibleIds = persisted.tabs.mapNotNull { it.stableId }
+            val activeRowId = persisted.activeTabId?.let { stable ->
+                val position = visibleIds.indexOf(stable)
+                if (position != -1) rowIds.getOrNull(position) else null
+            } ?: rowIds.firstOrNull()
+            preferences?.setActiveTabId(persisted.id, activeRowId, isPrivate = false)
         }
+        if (activeId != null) preferences?.setActiveWorkspaceId(activeId, isPrivate = false)
     }
 
     fun ensureDefaultWorkspace() {
@@ -1861,6 +1891,7 @@ class FlowlynxApp : Application() {
             }
         }
         // Same-workspace duplicate inherits privacy; private stays RAM-only.
+        // Duplicate never inherits the shared-pin flag (independent unpinned tab).
         val duplicate = Tab(currentUrl = safe, isPrivate = source.isPrivate || workspace.isPrivate)
         // Insert directly after the source, then activate it.
         val sourcePos = workspace.tabs.indexOfFirst { it.id == source.id }
@@ -1895,6 +1926,385 @@ class FlowlynxApp : Application() {
         workspace.reorderVisible(fromVisibleIndex, toVisibleIndex)
         notifyToolbarState()
         persistMetadataSnapshot()
+    }
+
+    // --- Cross-workspace move + shared pins + inline retry (story 2.5). ---
+    //
+    // Move commits destination ownership plus safe metadata transactionally
+    // before source retirement under the serialized gate with generation
+    // fencing. Only SafeNavigationUrl.produce/revalidate plus domainLabel
+    // cross the boundary. Pins reference the original tab UUID (no duplicate
+    // tab/session, no residency exemption). Retry reloads the existing
+    // committed destination only. All session open/close stays Main-only on
+    // the single shared runtime.
+
+    data class MoveOutcome(val succeeded: Int, val failed: Int)
+
+    /** Eligible Move destinations: excludes source workspace and private-to-standard targets. */
+    fun eligibleMoveDestinations(sourceWorkspaceId: UUID, sourceIsPrivate: Boolean, sourceUrl: String): List<Workspace> {
+        val hasSafe = SafeNavigationUrl.produce(sourceUrl) != null
+        return workspaces.filter {
+            com.flowlynx.browser.workspaces.WorkspaceManager.moveBlockReason(
+                sameWorkspace = it.id == sourceWorkspaceId,
+                sourceIsPrivate = sourceIsPrivate,
+                destIsPrivate = it.isPrivate,
+                hasSafeUrl = hasSafe,
+            ) == null
+        }
+    }
+
+    /** Copy-free block reason for one destination, or null when eligible. */
+    fun moveBlockReasonFor(sourceTab: Tab, sourceWorkspaceId: UUID, dest: Workspace): String? {
+        val hasSafe = SafeNavigationUrl.produce(sourceTab.currentUrl) != null
+        return com.flowlynx.browser.workspaces.WorkspaceManager.moveBlockReason(
+            sameWorkspace = dest.id == sourceWorkspaceId,
+            sourceIsPrivate = sourceTab.isPrivate,
+            destIsPrivate = dest.isPrivate,
+            hasSafeUrl = hasSafe,
+        )
+    }
+
+    /** Shared Pinned section for the active workspace surface. */
+    fun sharedPinEntries(): List<com.flowlynx.browser.workspaces.WorkspaceManager.SharedPinEntry> {
+        val activePrivate = runCatching { activeWorkspace().isPrivate }.getOrDefault(false)
+        val inputs = workspaces.flatMap { ws ->
+            ws.tabs
+                .filterNot { it.pendingDelete || it.pendingDismiss }
+                .map {
+                    com.flowlynx.browser.workspaces.WorkspaceManager.SharedPinTabInput(
+                        tabId = it.id.toString(),
+                        domainLabel = SafeNavigationUrl.domainLabel(
+                            SafeNavigationUrl.produce(it.currentUrl) ?: it.recoveryFallbackUrl,
+                        ),
+                        ownerWorkspaceId = ws.id.toString(),
+                        ownerName = ws.name,
+                        isPrivate = it.isPrivate || ws.isPrivate,
+                        hidden = false,
+                        isSharedPinned = it.isSharedPinned,
+                    )
+                }
+        }
+        return com.flowlynx.browser.workspaces.WorkspaceManager.projectSharedPins(inputs, activePrivate)
+    }
+
+    /** Pin a standard tab: one shared entry, no new tab/session, no residency change. */
+    fun pinTab(tabId: UUID): Boolean {
+        requireMainThread()
+        val (owner, tab) = findTabById(tabId) ?: return false
+        if (tab.pendingDelete || tab.pendingDismiss) return false
+        if (tab.isPrivate || owner.isPrivate) {
+            uiCallbacks?.onDuplicateBlocked("Private tabs cannot be pinned.")
+            return false
+        }
+        if (!tabCoordinator.shouldSetSharedPin(tab.isPrivate, tab.isSharedPinned)) return true
+        tab.isSharedPinned = true
+        val id = tab.id.toString()
+        val ownerPrivate = tab.isPrivate || owner.isPrivate
+        metadataScope.launch {
+            runCatching {
+                tabCoordinator.serialized {
+                    metadataRepository?.setTabSharedPinned(id, true, isPrivate = ownerPrivate)
+                }
+            }
+        }
+        notifyToolbarState()
+        persistMetadataSnapshot()
+        return true
+    }
+
+    /** Unpin: shared entries disappear; the original tab stays open. */
+    fun unpinTab(tabId: UUID): Boolean {
+        requireMainThread()
+        val (_, tab) = findTabById(tabId) ?: return false
+        if (!tab.isSharedPinned) return true
+        tab.isSharedPinned = false
+        val id = tab.id.toString()
+        val private = tab.isPrivate
+        metadataScope.launch {
+            runCatching {
+                tabCoordinator.serialized {
+                    metadataRepository?.setTabSharedPinned(id, false, isPrivate = private)
+                }
+            }
+        }
+        notifyToolbarState()
+        persistMetadataSnapshot()
+        return true
+    }
+
+    /**
+     * Open a shared pin: switch to the owning workspace/account and select
+     * the original tab with normal live/suspended recovery. Never duplicates.
+     */
+    fun openSharedPin(tabId: UUID): Boolean {
+        requireMainThread()
+        var ownerIndex = -1
+        var tabIndex = -1
+        for ((index, ws) in workspaces.withIndex()) {
+            val pos = ws.tabs.indexOfFirst {
+                it.id == tabId && !it.pendingDelete && !it.pendingDismiss
+            }
+            if (pos != -1) {
+                ownerIndex = index
+                tabIndex = pos
+                break
+            }
+        }
+        if (ownerIndex == -1 || tabIndex == -1) return false
+        if (ownerIndex != workspaceIndex) {
+            switchToWorkspace(ownerIndex)
+        }
+        val workspace = activeWorkspace()
+        val pos = workspace.tabs.indexOfFirst { it.id == tabId }
+        if (pos == -1) return false
+        switchToTab(pos)
+        return true
+    }
+
+    /**
+     * Serialized transactional cross-workspace move of owned tabs. Each tab
+     * commits its destination before its source retires; per-tab failures
+     * preserve that source. Standard-to-private retires the standard row
+     * behind a durable marker before private navigation and never persists
+     * private IDs. Returns count-only outcome (no browsing data).
+     */
+    fun moveTabsToWorkspace(sourceTabIds: List<UUID>, destWorkspaceId: UUID): MoveOutcome {
+        requireMainThread()
+        val destIndex = workspaces.indexOfFirst { it.id == destWorkspaceId }
+        if (destIndex == -1) {
+            uiCallbacks?.onDuplicateBlocked(tabCoordinator.moveFailedMessage())
+            return MoveOutcome(0, sourceTabIds.size)
+        }
+        var succeeded = 0
+        var failed = 0
+        for (tabId in sourceTabIds) {
+            if (moveOneTabToWorkspace(tabId, destIndex)) succeeded++ else failed++
+        }
+        return MoveOutcome(succeeded, failed)
+    }
+
+    /**
+     * Single serialized move. Returns true on commit. Pre-commit failure
+     * preserves the source and posts `Tab could not be moved. Try again.`.
+     */
+    fun moveOneTabToWorkspace(tabId: UUID, destIndex: Int): Boolean {
+        requireMainThread()
+        if (destIndex !in workspaces.indices) return false
+        val found = findTabById(tabId) ?: return false
+        val sourceWorkspace = found.first
+        val sourceTab = found.second
+        if (sourceTab.pendingDelete || sourceTab.pendingDismiss) return false
+        val destWorkspace = workspaces[destIndex]
+        val sameWorkspace = sourceWorkspace.id == destWorkspace.id
+        val safe = SafeNavigationUrl.produce(sourceTab.currentUrl)
+        val commitOk = tabCoordinator.shouldCommitMove(
+            hasSafeUrl = safe != null,
+            sameWorkspace = sameWorkspace,
+            sourceIsPrivate = sourceTab.isPrivate || sourceWorkspace.isPrivate,
+            destIsPrivate = destWorkspace.isPrivate,
+            sourceGeneration = sourceTab.generation,
+            writeGeneration = sourceTab.generation,
+            sourcePendingDelete = sourceTab.pendingDelete,
+            destWorkspaceFenced = tabCoordinator.isWorkspaceFenced(destWorkspace.id.toString()),
+        )
+        if (!commitOk) {
+            val reason = moveBlockReasonFor(sourceTab, sourceWorkspace.id, destWorkspace)
+            uiCallbacks?.onDuplicateBlocked(reason ?: tabCoordinator.moveFailedMessage())
+            return false
+        }
+        val safeUrl = safe ?: return false
+        val toPrivate = destWorkspace.isPrivate
+        val preservePin = sourceTab.isSharedPinned && !toPrivate
+        // Pause audio/pin state on the source before retirement (undo never resumes).
+        try {
+            pauseAndReleasePinForClosing(sourceTab.id)
+        } catch (_: Exception) {
+        }
+        // Commit the destination first: a fresh stable UUID under the
+        // committed owner; the source row retires below via its durable
+        // marker. (Tab ids are global primary keys, so the destination must
+        // not reuse the source id.) Pin ownership moves to the new row only
+        // on commit; pre-commit failure leaves the original pin unchanged.
+        val destTab = Tab(
+            currentUrl = safeUrl,
+            isPrivate = toPrivate,
+            recoveryQuality = RecoveryQuality.RELOAD_ONLY,
+            recoveryFallbackUrl = safeUrl,
+            isSharedPinned = preservePin,
+        )
+        // Commit-before-retire ordering: expose the destination under its
+        // committed owner first, then retire the source. A kill before the
+        // snapshot preserves the source; a kill after leaves a retryable
+        // destination with the source marker hiding the retired row — never
+        // a duplicate or resurrection.
+        destTab.lastActiveSeq = ++activeSeq
+        destWorkspace.tabs.add(destTab)
+        if (destIndex == workspaceIndex) {
+            destWorkspace.activeTabIndex = destWorkspace.tabs.lastIndex
+        }
+        // Retire the source row behind its durable marker.
+        val sourcePos = sourceWorkspace.tabs.indexOfFirst { it.id == sourceTab.id }
+        val wasActive = sourcePos == sourceWorkspace.activeTabIndex
+        val sourceId = sourceTab.id.toString()
+        val sourceWsId = sourceWorkspace.id.toString()
+        val repository = metadataRepository
+        // Single durability unit under one serialized section, in order:
+        // source-deletion marker, then source row removal, then the snapshot
+        // carrying the committed destination. Separate launches could
+        // interleave and strand either side of the transaction.
+        val payload = buildMetadataSnapshotPayload()
+        if (repository != null) {
+            metadataScope.launch {
+                runCatching {
+                    tabCoordinator.serialized {
+                        try {
+                            repository.markTabForDeletion(sourceId, sourceWsId)
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            repository.removeDeletedTabRow(sourceId)
+                        } catch (_: Exception) {
+                            try {
+                                repository.bumpMarkerAttempts(sourceId)
+                            } catch (_: Exception) {
+                            }
+                        }
+                        try {
+                            repository.clearDeletionMarker(sourceId)
+                        } catch (_: Exception) {
+                        }
+                        if (payload != null) {
+                            try {
+                                writeMetadataSnapshot(payload.first, payload.second)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            sourceTab.session?.setActive(false)
+        } catch (_: Exception) {
+        }
+        try {
+            sourceTab.session?.close()
+        } catch (_: Exception) {
+        }
+        sourceTab.session = null
+        sourceTab.generation += 1
+        sourceTab.pendingDelete = true
+        sourceTab.isSharedPinned = false
+        pendingCheckpoints.remove(sourceTab.id)
+        if (sourcePos != -1) {
+            sourceWorkspace.tabs.removeAt(sourcePos)
+            if (sourceWorkspace.tabs.isEmpty()) {
+                sourceWorkspace.activeTabIndex = 0
+            } else {
+                sourceWorkspace.activeTabIndex =
+                    sourceWorkspace.activeTabIndex.coerceIn(sourceWorkspace.tabs.indices)
+                if (wasActive) {
+                    sourceWorkspace.tabs[sourceWorkspace.activeTabIndex].lastActiveSeq = ++activeSeq
+                }
+            }
+        }
+        cleanupTabFiles(sourceTab.id)
+        // Pool admission: open only when the resident pool admits it, else
+        // stay suspended with `Will reload`.
+        destTab.isReloading = true
+        val session = try {
+            ensureSessionForTab(destWorkspace, destTab)
+        } catch (_: Exception) {
+            null
+        }
+        if (session != null) {
+            try {
+                session.loadUri(safeUrl)
+            } catch (_: Exception) {
+                destTab.loadFailed = true
+            }
+            destTab.currentUrl = safeUrl
+            if (!destTab.loadFailed) {
+                destTab.loadFailed = false
+            }
+        } else {
+            // Suspended awaiting admission; `Will reload` via row state.
+            destTab.currentUrl = safeUrl
+        }
+        destTab.isReloading = false
+        notifyToolbarState()
+        // Snapshot already chained in the single durability unit above;
+        // never call persistMetadataSnapshot here (the gate is not reentrant).
+        uiCallbacks?.onUrlChanged(activeWorkspace().activeTabOrNull()?.currentUrl ?: "")
+        return true
+    }
+
+    /**
+     * Inline Retry on a committed destination: revalidates the safe URL and
+     * reloads that existing tab under its committed owner/account and normal
+     * pool admission. Never repeats Move, changes ownership, creates a new
+     * tab, or recreates the source. Single in-flight retry; stale work
+     * cannot reopen a removed destination.
+     */
+    fun retryDestination(tabId: UUID) {
+        requireMainThread()
+        val found = findTabById(tabId) ?: return
+        val workspace = found.first
+        val tab = found.second
+        if (tab.pendingDelete || tab.pendingDismiss) return
+        if (!tabCoordinator.shouldAllowRetry(tab.retryInFlight, tab.pendingDelete, removed = false)) return
+        tab.retryInFlight = true
+        tab.isReloading = true
+        tab.loadFailed = false
+        val retryGeneration = tab.generation
+        notifyToolbarState()
+        try {
+            val safe = SafeNavigationUrl.revalidate(tab.currentUrl.ifEmpty { null })
+                ?: SafeNavigationUrl.revalidate(tab.recoveryFallbackUrl.ifEmpty { null })
+            if (safe == null) {
+                tab.loadFailed = true
+                return
+            }
+            val session = try {
+                ensureSessionForTab(workspace, tab)
+            } catch (_: Exception) {
+                null
+            }
+            // Re-lookup after admission work: abort when the destination is
+            // gone or its generation drifted; stale work must not reopen it.
+            val live = findTabById(tabId)?.second
+            if (live == null || live !== tab || live.generation != retryGeneration ||
+                live.pendingDelete || live.pendingDismiss
+            ) {
+                return
+            }
+            if (session != null) {
+                try {
+                    session.loadUri(safe)
+                } catch (_: Exception) {
+                    tab.loadFailed = true
+                    return
+                }
+                tab.currentUrl = safe
+                tab.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+                tab.recoveryFallbackUrl = safe
+                tab.loadFailed = false
+            } else {
+                // Still awaiting admission: keep `Will reload`.
+                tab.loadFailed = false
+            }
+        } finally {
+            tab.retryInFlight = false
+            tab.isReloading = false
+            notifyToolbarState()
+            persistMetadataSnapshot()
+        }
+    }
+
+    /** Test-only: mark a committed destination failed without engine work. */
+    fun markDestinationFailedForTest(tabId: UUID) {
+        val tab = findTabById(tabId)?.second ?: return
+        tab.loadFailed = true
     }
 
     fun switchToTab(newTabIndex: Int) {

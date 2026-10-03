@@ -48,4 +48,10 @@ data class TabEntity(
     val updatedAt: Long,
     @ColumnInfo(name = "last_accessed_at")
     val lastAccessedAt: Long,
+    /**
+     * Shared-pin flag (story 2.5): structural metadata on the standard tab,
+     * distinct from audio residency. No URLs/titles/browsing state.
+     */
+    @ColumnInfo(name = "shared_pinned")
+    val sharedPinned: Boolean = false,
 )

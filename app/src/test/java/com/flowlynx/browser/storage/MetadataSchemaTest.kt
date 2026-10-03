@@ -50,6 +50,7 @@ class MetadataSchemaTest {
                 "createdAt",
                 "updatedAt",
                 "lastAccessedAt",
+                "sharedPinned",
             ),
             fields,
         )
