@@ -166,9 +166,16 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         } catch (_: Exception) {
             null
         }
+        // Release-before-attach ordering: deactivate the old foreground and
+        // release the old view before attaching/activating the target, so a
+        // switch never shows two sessions at once.
         if (current != null && current !== session) {
             try {
                 current.setActive(false)
+            } catch (_: Exception) {
+            }
+            try {
+                geckoView.releaseSession()
             } catch (_: Exception) {
             }
         }
@@ -272,6 +279,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         val tab = coordinator.activeTabOrNull()
         val quality = tab?.recoveryQuality
         val hasSession = tab?.session != null
+        // Suspended targets show async Restoring/Reloading treatment (same
+        // honest text the switch command posts); resident targets show live
+        // loading text only; NONE shows the empty card with URL input.
         val text = if (tab != null && !hasSession &&
             (quality == com.flowlynx.browser.recovery.RecoveryQuality.CHECKPOINT ||
                 quality == com.flowlynx.browser.recovery.RecoveryQuality.RELOAD_ONLY)
@@ -377,17 +387,14 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
     /**
      * Honest suspended label from residency + recovery quality: a nonresident
-     * tab with a checkpoint will restore, with only a safe URL will reload,
-     * otherwise it is simply suspended.
+     * tab with a checkpoint restores (`Restoring page…`), with only a safe
+     * URL reloads (`Reloading page…`), otherwise it is simply suspended.
+     * Matches the async treatment posted by the workspace-switch command.
      */
-    private fun suspendedTextFor(hasSession: Boolean, quality: com.flowlynx.browser.recovery.RecoveryQuality?): String? {
-        if (hasSession) return coordinator.loadingTextFor(quality)
-        return when (quality) {
-            com.flowlynx.browser.recovery.RecoveryQuality.CHECKPOINT -> "Suspended \u2014 Will restore"
-            com.flowlynx.browser.recovery.RecoveryQuality.RELOAD_ONLY -> "Suspended \u2014 Will reload"
-            else -> "Suspended"
-        }
-    }
+    private fun suspendedTextFor(
+        hasSession: Boolean,
+        quality: com.flowlynx.browser.recovery.RecoveryQuality?,
+    ): String? = coordinator.loadingTextFor(quality)
 
     override fun onTabsClick() {
         val sheet = TabsSheet(

@@ -175,4 +175,70 @@ object WorkspaceManager {
         }
         return persisted to activeWorkspaceId?.takeIf { !activeWorkspaceIsPrivate }
     }
+
+    /**
+     * Per-workspace selected-tab index with stale-index clamping: an empty
+     * list resolves to 0 (zero sessions, URL entry usable); a stale stored
+     * index clamps to the nearest valid position so each workspace keeps
+     * its own selection without leaking another workspace's pointer.
+     */
+    fun resolveWorkspaceTabIndex(tabCount: Int, storedIndex: Int): Int {
+        if (tabCount <= 0) return 0
+        return storedIndex.coerceIn(0, tabCount - 1)
+    }
+
+    /**
+     * Honest switch-target state for selection surfaces (pure-JVM so sheet
+     * labels stay unit-testable): resident targets are Active, empty targets
+     * are Empty, suspended targets carry Will-restore/Will-reload treatment,
+     * otherwise plain Suspended. Never promises complete load or form/query
+     * recovery.
+     */
+    fun workspaceTargetState(
+        hasTab: Boolean,
+        hasSession: Boolean,
+        quality: com.flowlynx.browser.recovery.RecoveryQuality?,
+    ): String = when {
+        !hasTab -> "Empty"
+        hasSession -> "Active"
+        quality == com.flowlynx.browser.recovery.RecoveryQuality.CHECKPOINT -> "Suspended — Will restore"
+        quality == com.flowlynx.browser.recovery.RecoveryQuality.RELOAD_ONLY -> "Suspended — Will reload"
+        else -> "Suspended"
+    }
+
+    /** Data-only snapshot for one sheet row; no Android/Gecko types. */
+    data class SheetRowData(
+        val name: String,
+        val emoji: String,
+        val visibleTabCount: Int,
+        val isPrivate: Boolean,
+        val isSelected: Boolean,
+        val hasTab: Boolean,
+        val hasSession: Boolean,
+        val quality: com.flowlynx.browser.recovery.RecoveryQuality?,
+    )
+
+    /**
+     * Pure row label: identity + count + privacy + selection + honest target
+     * state. The sheet delegates here so labels stay unit-testable.
+     */
+    fun sheetRowLabel(data: SheetRowData): String {
+        val selected = if (data.isSelected) "selected" else "not selected"
+        val emoji = data.emoji.ifEmpty { "•" }
+        val name = data.name.ifEmpty { "Untitled" }
+        val type = if (data.isPrivate) PRIVATE_BADGE else STANDARD_BADGE
+        val lock = if (data.isPrivate) "\uD83D\uDD12 " else ""
+        val state = workspaceTargetState(data.hasTab, data.hasSession, data.quality)
+        return "$lock$emoji $name · ${data.visibleTabCount} tabs · $type · $selected · $state"
+    }
+
+    /**
+     * Pure TalkBack description for the row select button. The sheet
+     * delegates here so descriptions stay unit-testable.
+     */
+    fun sheetSelectDescription(data: SheetRowData, label: String): String {
+        val state = workspaceTargetState(data.hasTab, data.hasSession, data.quality)
+        return if (data.isSelected) "Selected workspace $label, $state"
+        else "Switch to workspace $label, $state"
+    }
 }

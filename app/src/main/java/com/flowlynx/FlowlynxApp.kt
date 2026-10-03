@@ -639,6 +639,14 @@ class FlowlynxApp : Application() {
     @Volatile var lastSuspendedRestoreElapsedMillis: Long = -1L
         private set
 
+    /** Sanitized verdict for the last workspace-switch chrome update (150 ms). */
+    @Volatile var lastWorkspaceSwitchOutcome: String? = null
+        private set
+
+    /** Measured wall time for the last workspace-switch chrome update. */
+    @Volatile var lastWorkspaceSwitchElapsedMillis: Long = -1L
+        private set
+
     private var startupHandlersRegistered: Boolean = false
 
     /**
@@ -953,6 +961,13 @@ class FlowlynxApp : Application() {
         val elapsed = SystemClock.elapsedRealtime() - startMillis
         lastSuspendedRestoreElapsedMillis = elapsed
         lastSuspendedRestoreOutcome = StartupRecovery.suspendedRestoreOutcome(elapsed)
+    }
+
+    /** Record a workspace-switch chrome/selection verdict (150 ms reference target). */
+    fun recordWorkspaceSwitchTiming(startMillis: Long) {
+        val elapsed = SystemClock.elapsedRealtime() - startMillis
+        lastWorkspaceSwitchElapsedMillis = elapsed
+        lastWorkspaceSwitchOutcome = StartupRecovery.workspaceSwitchOutcome(elapsed)
     }
 
     private data class PersistedWorkspace(
@@ -1475,11 +1490,7 @@ class FlowlynxApp : Application() {
         }
     }
 
-    fun loadingTextFor(quality: RecoveryQuality?): String? = when (quality) {
-        RecoveryQuality.CHECKPOINT -> "Restoring page…"
-        RecoveryQuality.RELOAD_ONLY -> "Reloading page…"
-        else -> null
-    }
+    fun loadingTextFor(quality: RecoveryQuality?): String? = StartupRecovery.loadingTextFor(quality)
 
     private fun findTabById(tabId: UUID): Pair<Workspace, Tab>? {
         for (workspace in workspaces) {
@@ -2619,10 +2630,25 @@ class FlowlynxApp : Application() {
         return true
     }
 
+    /**
+     * Isolated timed workspace switch: checkpoint + deactivate the old view
+     * before attaching the target, attach resident tabs without reload
+     * (live scroll/forms preserved), restore suspended tabs asynchronously
+     * with honest Restoring/Reloading/empty states, and persist only standard
+     * per-workspace selection. Chrome/selection updates synchronously on the
+     * 150 ms path; restore work continues async. Empty targets open zero
+     * sessions with URL entry usable. Every session keeps its workspace UUID
+     * as engine `contextId` (private adds `usePrivateMode(true)`) configured
+     * before `open(runtime)`; recovery never replays state into another
+     * context/privacy class. Nonvisible tabs stay `setActive(false)` while
+     * the single bounded audio pin continues under `setActive(false)`.
+     */
     fun switchToWorkspace(newIndex: Int) {
         requireMainThread()
         if (newIndex == workspaceIndex) return
         if (newIndex !in workspaces.indices) return
+        val chromeStart = SystemClock.elapsedRealtime()
+        // Deactivate/release the old foreground before attaching the target.
         runCatching { activeTabOrNull() }.getOrNull()?.let { previous ->
             try {
                 requestCheckpoint(previous)
@@ -2638,22 +2664,142 @@ class FlowlynxApp : Application() {
         workspaceIndex = newIndex
         val workspace = activeWorkspace()
         if (workspace.tabs.isEmpty()) {
+            // Empty workspace: zero sessions opened, URL entry stays usable.
             workspace.tabs.add(Tab(currentUrl = "", isPrivate = workspace.isPrivate))
             workspace.activeTabIndex = 0
-        } else {
-            workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(workspace.tabs.indices)
+            notifyToolbarState()
+            persistMetadataSnapshot()
+            uiCallbacks?.onUrlChanged("")
+            uiCallbacks?.onRecoveryLoading(null)
+            uiCallbacks?.onEmptyRecoveryChanged(true)
+            uiCallbacks?.onFocusUrlInput()
+            recordWorkspaceSwitchTiming(chromeStart)
+            return
         }
-        activeTabOrNull()?.let {
-            it.lastActiveSeq = ++activeSeq
-            try {
-                it.session?.setActive(true)
-            } catch (_: Exception) {
+        // Per-workspace selection memory with first-by-order fallback; each
+        // workspace keeps its own selected tab, never another's pointer.
+        workspace.activeTabIndex = com.flowlynx.browser.workspaces.WorkspaceManager
+            .resolveWorkspaceTabIndex(workspace.tabs.size, workspace.activeTabIndex)
+        val target = workspace.activeTabOrNull()
+        if (target == null) {
+            notifyToolbarState()
+            persistMetadataSnapshot()
+            uiCallbacks?.onUrlChanged("")
+            uiCallbacks?.onRecoveryLoading(null)
+            uiCallbacks?.onEmptyRecoveryChanged(true)
+            uiCallbacks?.onFocusUrlInput()
+            recordWorkspaceSwitchTiming(chromeStart)
+            return
+        }
+        target.lastActiveSeq = ++activeSeq
+        val targetIsPrivate = workspace.isPrivate || target.isPrivate
+        val hasCheckpoint = try {
+            checkpointFile(target.id).isFile
+        } catch (_: Exception) {
+            false
+        }
+        when (val decision = StartupRecovery.decideWorkspaceSwitch(
+            hasTab = true,
+            hasSession = target.session != null,
+            isPrivate = targetIsPrivate,
+            hasCheckpointFile = hasCheckpoint,
+            hasLiveStateCopy = !target.latestStateCopy.isNullOrEmpty(),
+            currentUrl = target.currentUrl,
+            fallbackUrl = target.recoveryFallbackUrl,
+        )) {
+            StartupRecovery.WorkspaceSwitchRestore.Resident -> {
+                // Resident attach without reload: live scroll/forms preserved.
+                // Deactivate-before-activate: background sessions off, foreground on.
+                activateForeground()
+                uiCallbacks?.onEmptyRecoveryChanged(false)
+                uiCallbacks?.onRecoveryLoading(
+                    loadingTextFor(target.recoveryQuality.takeIf { it != RecoveryQuality.NONE }),
+                )
+            }
+            StartupRecovery.WorkspaceSwitchRestore.CheckpointRestore -> {
+                // Chrome/selection posts stay on the synchronous 150 ms path;
+                // the blocking session work below never delays them.
+                notifyToolbarState()
+                persistMetadataSnapshot()
+                uiCallbacks?.onUrlChanged(target.currentUrl)
+                uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.CHECKPOINT))
+                uiCallbacks?.onEmptyRecoveryChanged(false)
+                recordWorkspaceSwitchTiming(chromeStart)
+                val restoreStart = SystemClock.elapsedRealtime()
+                val session = try {
+                    ensureSessionForTab(workspace, target)
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    recordSuspendedRestoreTiming(restoreStart)
+                }
+                // restoreAfterOpen (async, same-context/generation-gated) owns
+                // navigation; corrupt/mismatch falls back to safe-URL reload
+                // or the empty card there. A null session corrects the chrome.
+                if (session == null) {
+                    uiCallbacks?.onRecoveryLoading(null)
+                    uiCallbacks?.onEmptyRecoveryChanged(true)
+                }
+                activateForeground()
+                if (target.session == null) uiCallbacks?.onFocusUrlInput()
+                return
+            }
+            is StartupRecovery.WorkspaceSwitchRestore.Reload -> {
+                target.currentUrl = decision.safeUrl
+                target.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+                target.recoveryFallbackUrl = decision.safeUrl
+                // Chrome/selection posts stay on the synchronous 150 ms path;
+                // the blocking session work below never delays them.
+                notifyToolbarState()
+                persistMetadataSnapshot()
+                uiCallbacks?.onUrlChanged(target.currentUrl)
+                uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.RELOAD_ONLY))
+                uiCallbacks?.onEmptyRecoveryChanged(false)
+                recordWorkspaceSwitchTiming(chromeStart)
+                val restoreStart = SystemClock.elapsedRealtime()
+                val session = try {
+                    ensureSessionForTab(workspace, target)
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    recordSuspendedRestoreTiming(restoreStart)
+                }
+                // ensureSessionForTab skips restoreAfterOpen when no
+                // checkpoint/live copy exists, so the honest reload below is
+                // the navigation. Private targets always take this path (never
+                // opaque checkpoint state), so a checkpoint file must not
+                // suppress their reload.
+                if (session != null && (!hasCheckpoint || targetIsPrivate)) {
+                    try {
+                        session.loadUri(decision.safeUrl)
+                    } catch (_: Exception) {
+                        uiCallbacks?.onRecoveryLoading(null)
+                        uiCallbacks?.onEmptyRecoveryChanged(true)
+                    }
+                }
+                if (session == null) {
+                    target.recoveryQuality = RecoveryQuality.NONE
+                    uiCallbacks?.onRecoveryLoading(null)
+                    uiCallbacks?.onEmptyRecoveryChanged(true)
+                }
+                activateForeground()
+                if (target.session == null) uiCallbacks?.onFocusUrlInput()
+                return
+            }
+            StartupRecovery.WorkspaceSwitchRestore.Empty -> {
+                if (target.currentUrl.isNotEmpty()) target.currentUrl = ""
+                target.recoveryQuality = RecoveryQuality.NONE
+                uiCallbacks?.onRecoveryLoading(null)
+                uiCallbacks?.onEmptyRecoveryChanged(true)
             }
         }
         notifyToolbarState()
+        // Standard-only pointer persist (async off Main): private selections
+        // stay RAM-only via projectStandardSnapshot + pointer gates.
         persistMetadataSnapshot()
-        uiCallbacks?.onUrlChanged(activeTabOrNull()?.currentUrl ?: "")
-        if (activeTabOrNull()?.session == null) uiCallbacks?.onFocusUrlInput()
+        uiCallbacks?.onUrlChanged(target.currentUrl)
+        if (target.session == null) uiCallbacks?.onFocusUrlInput()
+        recordWorkspaceSwitchTiming(chromeStart)
     }
 
     // --- Standard workspace management (story 2.1). ---

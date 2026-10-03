@@ -172,7 +172,8 @@ class WorkspaceSheet(
         visibleCount: Int,
         dpToPx: (Int) -> Int,
     ): View {
-        val label = rowLabel(position, workspace)
+        val data = rowData(position, workspace)
+        val label = WorkspaceManager.sheetRowLabel(data)
         val row = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -213,11 +214,7 @@ class WorkspaceSheet(
 
         val selectButton = MaterialButton(requireContext()).apply {
             text = label
-            contentDescription = if (position == activeWorkspaceIndex) {
-                "Selected workspace $label"
-            } else {
-                "Switch to workspace $label"
-            }
+            contentDescription = WorkspaceManager.sheetSelectDescription(data, label)
             alpha = if (position == activeWorkspaceIndex) 1.0f else 0.85f
             shapeAppearanceModel = ShapeAppearanceModel.builder()
                 .setAllCorners(CornerFamily.ROUNDED, 48f)
@@ -486,14 +483,26 @@ class WorkspaceSheet(
         return box
     }
 
-    private fun rowLabel(position: Int, workspace: Workspace): String {
-        val count = workspace.tabs.count { !it.pendingDelete && !it.pendingDismiss }
-        val selected = if (position == activeWorkspaceIndex) "selected" else "not selected"
-        val emoji = workspace.emoji.ifEmpty { "•" }
-        val name = workspace.name.ifEmpty { "Untitled" }
-        val type = if (workspace.isPrivate) WorkspaceManager.PRIVATE_BADGE else WorkspaceManager.STANDARD_BADGE
-        val lock = if (workspace.isPrivate) "\uD83D\uDD12 " else ""
-        return "$lock$emoji $name · $count tabs · $type · $selected"
+    private fun rowLabel(position: Int, workspace: Workspace): String =
+        WorkspaceManager.sheetRowLabel(rowData(position, workspace))
+
+    /**
+     * Data-only snapshot for the pure sheet row helpers: the selected tab's
+     * residency + recovery quality drives the honest target preview without
+     * new modals; TalkBack announces the state via the select description.
+     */
+    private fun rowData(position: Int, workspace: Workspace): WorkspaceManager.SheetRowData {
+        val target = workspace.activeTabOrNull()
+        return WorkspaceManager.SheetRowData(
+            name = workspace.name,
+            emoji = workspace.emoji,
+            visibleTabCount = workspace.tabs.count { !it.pendingDelete && !it.pendingDismiss },
+            isPrivate = workspace.isPrivate,
+            isSelected = position == activeWorkspaceIndex,
+            hasTab = target != null,
+            hasSession = target?.session != null,
+            quality = target?.recoveryQuality,
+        )
     }
 
     private fun smallButton(

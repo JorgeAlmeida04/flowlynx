@@ -32,6 +32,12 @@ object StartupRecovery {
     const val SUSPENDED_WITHIN: String = "suspended-restore:within-500ms"
     const val SUSPENDED_EXCEEDED: String = "suspended-restore:exceeded-500ms"
 
+    /** Reference target for workspace-switch chrome/selection update. */
+    const val WORKSPACE_SWITCH_BUDGET_MILLIS: Long = 150L
+
+    const val WORKSPACE_SWITCH_WITHIN: String = "workspace-switch:within-150ms"
+    const val WORKSPACE_SWITCH_EXCEEDED: String = "workspace-switch:exceeded-150ms"
+
     /**
      * Startup destination: at most one workspace plus at most one tab.
      * Null workspace means no standard workspace exists (caller creates the
@@ -77,6 +83,22 @@ object StartupRecovery {
     /** Sanitized suspended-restore verdict, recorded separately from cold start. */
     fun suspendedRestoreOutcome(elapsedMillis: Long): String =
         if (elapsedMillis <= SUSPENDED_RESTORE_BUDGET_MILLIS) SUSPENDED_WITHIN else SUSPENDED_EXCEEDED
+
+    /** Sanitized workspace-switch chrome verdict: budget met or exceeded, no browsing data. */
+    fun workspaceSwitchOutcome(elapsedMillis: Long): String =
+        if (elapsedMillis <= WORKSPACE_SWITCH_BUDGET_MILLIS) WORKSPACE_SWITCH_WITHIN
+        else WORKSPACE_SWITCH_EXCEEDED
+
+    /**
+     * Honest loading text by recovery quality (pure-JVM so the production
+     * mapping is unit-testable): checkpoints restore, URL-only reloads,
+     * anything else yields null so callers show the empty card with URL input.
+     */
+    fun loadingTextFor(quality: RecoveryQuality?): String? = when (quality) {
+        RecoveryQuality.CHECKPOINT -> "Restoring page…"
+        RecoveryQuality.RELOAD_ONLY -> "Reloading page…"
+        else -> null
+    }
 
     // --- Pure cold-start building blocks (delegated by FlowlynxApp). ---
     //
@@ -211,5 +233,49 @@ object StartupRecovery {
             ?: SafeNavigationUrl.revalidate(fallbackUrl.ifEmpty { null })
         return if (safe != null) ForegroundRestoreDecision.Reload(safe)
         else ForegroundRestoreDecision.EmptyCard
+    }
+
+    /** Workspace-switch restore branch for one selected target tab. */
+    sealed interface WorkspaceSwitchRestore {
+        /** Live session: attach without reload, preserve scroll/forms. */
+        data object Resident : WorkspaceSwitchRestore
+
+        /** Suspended standard tab with checkpoint: async checkpoint restore. */
+        data object CheckpointRestore : WorkspaceSwitchRestore
+
+        /** Suspended tab with only a safe URL (always the private path): honest reload. */
+        data class Reload(val safeUrl: String) : WorkspaceSwitchRestore
+
+        /** No tab or no safe URL: empty recovery with URL input, zero sessions. */
+        data object Empty : WorkspaceSwitchRestore
+    }
+
+    /**
+     * Decide the workspace-switch branch. Resident targets attach without
+     * reload; private targets never take the checkpoint path (safe-URL reload
+     * or empty); standard suspended targets prefer checkpoint restore, else
+     * safe-URL reload, else empty. No history/scroll/form/query is ever
+     * transferred: the caller only uses the target's own safe URL.
+     */
+    fun decideWorkspaceSwitch(
+        hasTab: Boolean,
+        hasSession: Boolean,
+        isPrivate: Boolean,
+        hasCheckpointFile: Boolean,
+        hasLiveStateCopy: Boolean,
+        currentUrl: String,
+        fallbackUrl: String,
+    ): WorkspaceSwitchRestore {
+        if (!hasTab) return WorkspaceSwitchRestore.Empty
+        if (hasSession) return WorkspaceSwitchRestore.Resident
+        val safe = SafeNavigationUrl.revalidate(currentUrl.ifEmpty { null })
+            ?: SafeNavigationUrl.revalidate(fallbackUrl.ifEmpty { null })
+        if (isPrivate) {
+            return if (safe != null) WorkspaceSwitchRestore.Reload(safe)
+            else WorkspaceSwitchRestore.Empty
+        }
+        if (hasCheckpointFile || hasLiveStateCopy) return WorkspaceSwitchRestore.CheckpointRestore
+        return if (safe != null) WorkspaceSwitchRestore.Reload(safe)
+        else WorkspaceSwitchRestore.Empty
     }
 }
