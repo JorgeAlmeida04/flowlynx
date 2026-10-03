@@ -49,7 +49,12 @@ class FlowlynxApp : Application() {
 
     interface UiCallbacks {
         fun onUrlChanged(url: String?)
-        fun onToolbarStateChanged(emoji: String, tabCount: Int)
+        fun onToolbarStateChanged(
+            emoji: String,
+            tabCount: Int,
+            theme: String = com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
+            isPrivate: Boolean = false,
+        )
         fun onFocusUrlInput()
         fun onDuplicateBlocked(reason: String)
         fun onRecoveryLoading(text: String?)
@@ -762,6 +767,7 @@ class FlowlynxApp : Application() {
                     tabs = tabs.toMutableList(),
                     activeTabIndex = 0,
                     id = workspaceId,
+                    theme = com.flowlynx.browser.workspaces.WorkspaceManager.sanitizeTheme(entity.theme),
                 ),
             )
         }
@@ -974,6 +980,7 @@ class FlowlynxApp : Application() {
         val id: String,
         val name: String,
         val emoji: String,
+        val theme: String,
         val sortOrder: Int,
         val tabs: List<TabSnapshot>,
         val activeTabId: String?,
@@ -990,6 +997,7 @@ class FlowlynxApp : Application() {
                 id = workspace.id.toString(),
                 name = workspace.name,
                 emoji = workspace.emoji,
+                theme = workspace.theme,
                 sortOrder = index,
                 isPrivate = workspace.isPrivate,
                 tabs = workspace.tabs.map { tab ->
@@ -1018,6 +1026,7 @@ class FlowlynxApp : Application() {
                 id = persisted.id,
                 name = persisted.name,
                 emoji = persisted.emoji,
+                theme = persisted.theme,
                 sortOrder = persisted.sortOrder,
                 tabs = persisted.tabs.map { tab ->
                     TabSnapshot(tab.safeUrl, tab.domainLabel, stableId = tab.stableId)
@@ -1033,7 +1042,7 @@ class FlowlynxApp : Application() {
                             persisted.id,
                             persisted.name,
                             persisted.emoji,
-                            WorkspaceEntity.THEME_SYSTEM,
+                            persisted.theme,
                             persisted.sortOrder,
                             persisted.tabs,
                             isPrivate = false,
@@ -2415,11 +2424,20 @@ class FlowlynxApp : Application() {
     fun createWorkspace(
         name: String = "New Workspace",
         emoji: String = "\u2620\uFE0F",
+        theme: String = com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
     ): Workspace {
         requireMainThread()
         val validationError =
             com.flowlynx.browser.workspaces.WorkspaceManager.validateWorkspaceInput(name, emoji)
+                ?: com.flowlynx.browser.workspaces.WorkspaceManager.validateTheme(theme)
         require(validationError == null) { validationError ?: "Invalid workspace" }
+        val sanitizedTheme = com.flowlynx.browser.workspaces.WorkspaceManager.sanitizeTheme(theme)
+        // Failing contrast blocks save: custom tints must pass in both modes.
+        if (!com.flowlynx.browser.workspaces.WorkspaceTheme.isSystemTheme(sanitizedTheme)) {
+            val lightOk = com.flowlynx.browser.workspaces.WorkspaceTheme.passesGate(sanitizedTheme, false)
+            val darkOk = com.flowlynx.browser.workspaces.WorkspaceTheme.passesGate(sanitizedTheme, true)
+            require(lightOk && darkOk) { "Tint contrast fails WCAG-AA; run Auto-Fix first" }
+        }
         val validatedName = name.trim()
         val validatedEmoji = emoji.trim()
         runCatching { activeTabOrNull() }.getOrNull()?.let { previous ->
@@ -2439,6 +2457,7 @@ class FlowlynxApp : Application() {
             emoji = validatedEmoji,
             tabs = mutableListOf(),
             activeTabIndex = 0,
+            theme = sanitizedTheme,
         )
         workspaces.add(newWorkspace)
         workspaceIndex = workspaces.lastIndex
@@ -2462,11 +2481,21 @@ class FlowlynxApp : Application() {
     fun createPrivateWorkspace(
         name: String = "Private",
         emoji: String = "\uD83D\uDD12",
+        theme: String = com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
     ): Workspace {
         requireMainThread()
         val validationError =
             com.flowlynx.browser.workspaces.WorkspaceManager.validateWorkspaceInput(name, emoji)
+                ?: com.flowlynx.browser.workspaces.WorkspaceManager.validateTheme(theme)
         require(validationError == null) { validationError ?: "Invalid workspace" }
+        val sanitizedPrivateTheme =
+            com.flowlynx.browser.workspaces.WorkspaceManager.sanitizeTheme(theme)
+        // Failing contrast blocks save: same both-mode gate as standard create.
+        if (!com.flowlynx.browser.workspaces.WorkspaceTheme.isSystemTheme(sanitizedPrivateTheme)) {
+            val lightOk = com.flowlynx.browser.workspaces.WorkspaceTheme.passesGate(sanitizedPrivateTheme, false)
+            val darkOk = com.flowlynx.browser.workspaces.WorkspaceTheme.passesGate(sanitizedPrivateTheme, true)
+            require(lightOk && darkOk) { "Tint contrast fails WCAG-AA; run Auto-Fix first" }
+        }
         // RAM-only gate: never durably write private identity.
         if (tabCoordinator.shouldRejectPrivateWorkspaceWrite(true)) {
             // Gate documents intent; creation continues RAM-only with no
@@ -2492,6 +2521,7 @@ class FlowlynxApp : Application() {
             tabs = mutableListOf(),
             activeTabIndex = 0,
             isPrivate = true,
+            theme = sanitizedPrivateTheme,
         )
         workspaces.add(privateWorkspace)
         workspaceIndex = workspaces.lastIndex
@@ -2819,26 +2849,58 @@ class FlowlynxApp : Application() {
      * Order-stable rename plus emoji edit. Invalid input is rejected with
      * prior values kept; selection never moves on rename alone. In-place
      * standard/private conversion is forbidden (no privacy param here).
+     * A null theme preserves the saved palette (Cancel semantics); a
+     * non-null theme must validate and pass WCAG-AA in both modes or the
+     * save is blocked. Private theme edits stay RAM-only.
      */
-    fun renameWorkspace(workspaceId: UUID, name: String, emoji: String): Boolean {
+    fun renameWorkspace(
+        workspaceId: UUID,
+        name: String,
+        emoji: String,
+        theme: String? = null,
+    ): Boolean {
         requireMainThread()
         if (validateWorkspaceInput(name, emoji) != null) return false
+        val nextTheme: String? = theme?.let {
+            if (com.flowlynx.browser.workspaces.WorkspaceManager.validateTheme(it) != null) return false
+            val sanitized = com.flowlynx.browser.workspaces.WorkspaceManager.sanitizeTheme(it)
+            if (!com.flowlynx.browser.workspaces.WorkspaceTheme.isSystemTheme(sanitized)) {
+                val lightOk =
+                    com.flowlynx.browser.workspaces.WorkspaceTheme.passesGate(sanitized, false)
+                val darkOk =
+                    com.flowlynx.browser.workspaces.WorkspaceTheme.passesGate(sanitized, true)
+                if (!lightOk || !darkOk) return false
+            }
+            sanitized
+        }
         val workspace = workspaces.firstOrNull { it.id == workspaceId } ?: return false
         // Private renames stay RAM-only: never trigger a durable snapshot.
         if (workspace.isPrivate) {
             val trimmedName = name.trim()
             val trimmedEmoji = emoji.trim()
-            if (workspace.name == trimmedName && workspace.emoji == trimmedEmoji) return true
+            val resolvedTheme = nextTheme ?: workspace.theme
+            if (workspace.name == trimmedName && workspace.emoji == trimmedEmoji &&
+                workspace.theme == resolvedTheme
+            ) {
+                return true
+            }
             workspace.name = trimmedName
             workspace.emoji = trimmedEmoji
+            workspace.theme = resolvedTheme
             notifyToolbarState()
             return true
         }
         val trimmedName = name.trim()
         val trimmedEmoji = emoji.trim()
-        if (workspace.name == trimmedName && workspace.emoji == trimmedEmoji) return true
+        val resolvedTheme = nextTheme ?: workspace.theme
+        if (workspace.name == trimmedName && workspace.emoji == trimmedEmoji &&
+            workspace.theme == resolvedTheme
+        ) {
+            return true
+        }
         workspace.name = trimmedName
         workspace.emoji = trimmedEmoji
+        workspace.theme = resolvedTheme
         notifyToolbarState()
         persistMetadataSnapshot()
         val repository = metadataRepository
@@ -2848,7 +2910,12 @@ class FlowlynxApp : Application() {
                     tabCoordinator.serialized {
                         // Fenced workspaces never accept metadata writes.
                         if (tabCoordinator.isWorkspaceFenced(workspaceId.toString())) return@serialized
-                        repository.renameWorkspace(workspaceId.toString(), trimmedName, trimmedEmoji)
+                        repository.renameWorkspace(
+                            workspaceId.toString(),
+                            trimmedName,
+                            trimmedEmoji,
+                            resolvedTheme,
+                        )
                     }
                 }
             }
@@ -3171,7 +3238,7 @@ class FlowlynxApp : Application() {
         if (workspaces.isEmpty()) return
         val workspace = activeWorkspace()
         val count = workspace.tabs.count { !it.pendingDelete && !it.pendingDismiss }
-        uiCallbacks?.onToolbarStateChanged(workspace.emoji, count)
+        uiCallbacks?.onToolbarStateChanged(workspace.emoji, count, workspace.theme, workspace.isPrivate)
     }
 
     private fun findTab(sess: GeckoSession): Pair<Workspace?, Int> {

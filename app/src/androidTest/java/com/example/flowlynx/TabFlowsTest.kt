@@ -34,7 +34,7 @@ class TabFlowsTest {
         @Volatile var focusRequests = 0
         val blockedReasons = mutableListOf<String>()
         override fun onUrlChanged(url: String?) {}
-        override fun onToolbarStateChanged(emoji: String, tabCount: Int) {}
+        override fun onToolbarStateChanged(emoji: String, tabCount: Int, theme: String, isPrivate: Boolean) {}
         override fun onFocusUrlInput() {
             focusRequests++
         }

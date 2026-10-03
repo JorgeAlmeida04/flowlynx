@@ -10,6 +10,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -32,11 +33,11 @@ class WorkspaceSheet(
     private val activeWorkspaceIndex: Int,
     private val onWorkspaceSwitched: (Int) -> Unit,
     private val onNewWorkspaceClicked: () -> Unit,
-    private val onCreateWorkspace: (String, String) -> Unit = { _, _ -> onNewWorkspaceClicked() },
-    private val onRenameWorkspace: (Int, String, String) -> Unit = { _, _, _ -> },
+    private val onCreateWorkspace: (String, String, String) -> Unit = { _, _, _ -> onNewWorkspaceClicked() },
+    private val onRenameWorkspace: (Int, String, String, String) -> Unit = { _, _, _, _ -> },
     private val onMoveWorkspace: (Int, Int) -> Unit = { _, _ -> },
     private val onDeleteWorkspace: (Int) -> Boolean = { true },
-    private val onCreatePrivateWorkspace: (String, String) -> Unit = { _, _ -> },
+    private val onCreatePrivateWorkspace: (String, String, String) -> Unit = { _, _, _ -> },
     private val onClosePrivateWorkspace: (Int) -> Boolean = { true },
 ) : BottomSheetDialogFragment() {
 
@@ -225,8 +226,24 @@ class WorkspaceSheet(
             // Graphite-purple private chrome: distinct stroke + tint while
             // reusing the same row/drag/Move Up/Down pattern.
             if (workspace.isPrivate) {
+                val night = (resources.configuration.uiMode and
+                    android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                    android.content.res.Configuration.UI_MODE_NIGHT_YES
+                val privateStroke = if (night) 0xFFCFBCFF.toInt() else 0xFF65558F.toInt()
                 strokeWidth = (2 * resources.displayMetrics.density).toInt()
-                setStrokeColorResource(android.R.color.holo_purple)
+                setStrokeColor(android.content.res.ColorStateList.valueOf(privateStroke))
+            } else if (!com.flowlynx.browser.workspaces.WorkspaceTheme.isSystemTheme(workspace.theme)) {
+                // Custom tint pill: container tint so the row previews the saved palette.
+                try {
+                    val night = (resources.configuration.uiMode and
+                        android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                        android.content.res.Configuration.UI_MODE_NIGHT_YES
+                    val tint = com.flowlynx.ui.theme.containerTintForTheme(
+                        workspace.theme, false, night,
+                    )
+                    backgroundTintList = android.content.res.ColorStateList.valueOf(tint)
+                } catch (_: Exception) {
+                }
             }
             setOnClickListener {
                 onWorkspaceSwitched(position)
@@ -299,6 +316,11 @@ class WorkspaceSheet(
         isPrivateCreate: Boolean = false,
     ): View {
         val isCreate = position == -1
+        var draftTheme: String = if (isCreate) {
+            WorkspaceTheme.THEME_SYSTEM
+        } else {
+            WorkspaceManager.sanitizeTheme(workspace?.theme)
+        }
         val editor = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -307,7 +329,19 @@ class WorkspaceSheet(
             ).apply {
                 setMargins(0, 0, 0, dpToPx(8))
             }
-            setPadding(dpToPx(8), dpToPx(8), dpToPx(8), dpToPx(8))
+            setPadding(dpToPx(16), dpToPx(16), dpToPx(16), dpToPx(16))
+            // In-sheet customizer slot: surface-container-high, lg radius,
+            // outline-variant border, 16dp padding (native dp mapping).
+            try {
+                backgroundTintList = android.content.res.ColorStateList.valueOf(
+                    com.flowlynx.ui.theme.containerTintForTheme(
+                        draftTheme,
+                        workspace?.isPrivate == true || isPrivateCreate,
+                        isDarkUi(),
+                    ),
+                )
+            } catch (_: Exception) {
+            }
         }
 
         if (isPrivateCreate) {
@@ -332,6 +366,7 @@ class WorkspaceSheet(
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             setText(if (isCreate) "" else workspace?.name.orEmpty())
             setSingleLine(true)
+            minimumHeight = dpToPx(48)
         }
         val emojiInput = EditText(requireContext()).apply {
             hint = "Emoji (optional)"
@@ -344,11 +379,157 @@ class WorkspaceSheet(
             inputType = InputType.TYPE_CLASS_TEXT
             setText(if (isCreate) "" else workspace?.emoji.orEmpty())
             setSingleLine(true)
+            minimumHeight = dpToPx(48)
         }
         val errorView = TextView(requireContext()).apply {
             visibility = View.GONE
             setPadding(0, dpToPx(4), 0, dpToPx(4))
         }
+
+        // --- Tint preset row (System + DESIGN presets). ---
+        val presetRow = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val hexInput = EditText(requireContext()).apply {
+            hint = "System or #RRGGBB"
+            contentDescription = "Workspace tint. Enter System or a hex color like #7B2CBF."
+            inputType = InputType.TYPE_CLASS_TEXT
+            setText(draftTheme)
+            setSingleLine(true)
+            minimumHeight = dpToPx(48)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val statusView = TextView(requireContext()).apply {
+            textSize = 13f
+            setPadding(0, dpToPx(4), 0, dpToPx(4))
+        }
+        val previewRow = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val pillPreview = TextView(requireContext()).apply {
+            textSize = 14f
+            setPadding(dpToPx(12), dpToPx(8), dpToPx(12), dpToPx(8))
+            layoutParams = LinearLayout.LayoutParams(0, dpToPx(48), 1f).apply {
+                setMargins(0, 0, dpToPx(4), 0)
+            }
+        }
+        val toolbarPreview = View(requireContext()).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dpToPx(48), 1f).apply {
+                setMargins(0, 0, dpToPx(4), 0)
+            }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            isFocusable = true
+        }
+        val sheetPreview = View(requireContext()).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dpToPx(48), 1f)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            isFocusable = true
+        }
+        previewRow.addView(pillPreview)
+        previewRow.addView(toolbarPreview)
+        previewRow.addView(sheetPreview)
+
+        fun refreshTintUi() {
+            val invalidTint = !WorkspaceTheme.isSystemTheme(draftTheme) &&
+                !WorkspaceTheme.isValidHex(draftTheme)
+            if (invalidTint) {
+                val invalidMsg = "Invalid tint — ${WorkspaceManager.ERROR_BAD_THEME}"
+                statusView.text = invalidMsg
+                statusView.contentDescription =
+                    "Workspace tint. Invalid tint ${draftTheme.trim()}. ${WorkspaceManager.ERROR_BAD_THEME}"
+                pillPreview.text = "${emojiInput.text?.toString().ifNullOrBlank("•")} " +
+                    "${nameInput.text?.toString().ifNullOrBlank("Preview")} · pill"
+                pillPreview.contentDescription = "Pill preview. Invalid tint."
+                return
+            }
+            val light = WorkspaceTheme.deriveSurfaces(draftTheme, false)
+            val dark = WorkspaceTheme.deriveSurfaces(draftTheme, true)
+            val lightLabel = "Light " + WorkspaceTheme.statusLabel(draftTheme, false)
+            val darkLabel = "Dark " + WorkspaceTheme.statusLabel(draftTheme, true)
+            statusView.text = "$lightLabel\n$darkLabel"
+            statusView.contentDescription =
+                "Workspace tint. $lightLabel. $darkLabel. " +
+                    "Failing contrast blocks saving until Auto-Fix passes."
+            val previewSurfaces = if (isDarkUi()) dark else light
+            val bothVerdicts =
+                "Light ${WorkspaceManager.themeStatusLabel(draftTheme, false)}. " +
+                    "Dark ${WorkspaceManager.themeStatusLabel(draftTheme, true)}"
+            pillPreview.text = "${emojiInput.text?.toString().ifNullOrBlank("•")} " +
+                "${nameInput.text?.toString().ifNullOrBlank("Preview")} · pill"
+            pillPreview.contentDescription = "Pill preview. $bothVerdicts"
+            try {
+                pillPreview.backgroundTintList =
+                    android.content.res.ColorStateList.valueOf(previewSurfaces.container)
+                pillPreview.setTextColor(previewSurfaces.onContainer)
+                toolbarPreview.backgroundTintList =
+                    android.content.res.ColorStateList.valueOf(previewSurfaces.primary)
+                toolbarPreview.contentDescription = "Toolbar preview. $bothVerdicts"
+                sheetPreview.backgroundTintList =
+                    android.content.res.ColorStateList.valueOf(previewSurfaces.container)
+                sheetPreview.contentDescription = "Sheet preview. $bothVerdicts"
+            } catch (_: Exception) {
+            }
+        }
+
+        for (preset in WorkspaceTheme.PRESETS) {
+            val label = if (WorkspaceTheme.isSystemTheme(preset)) "System" else preset
+            presetRow.addView(
+                MaterialButton(requireContext()).apply {
+                    text = label
+                    contentDescription = "Tint preset $label. " +
+                        "Light ${WorkspaceManager.themeStatusLabel(preset, false)}. " +
+                        "Dark ${WorkspaceManager.themeStatusLabel(preset, true)}"
+                    insetTop = 0
+                    insetBottom = 0
+                    minimumHeight = dpToPx(48)
+                    setOnClickListener {
+                        draftTheme = WorkspaceManager.sanitizeTheme(preset)
+                        hexInput.setText(draftTheme)
+                        refreshTintUi()
+                    }
+                },
+            )
+        }
+
+        val autoFixBtn = MaterialButton(requireContext()).apply {
+            text = "Auto-Fix to Accessible Tone"
+            contentDescription = "Auto-fix tint to an accessible tone meeting 4.5 to 1 body and 3 to 1 large contrast"
+            insetTop = 0
+            insetBottom = 0
+            minimumHeight = dpToPx(48)
+            setOnClickListener {
+                if (WorkspaceTheme.isSystemTheme(hexInput.text?.toString())) return@setOnClickListener
+                draftTheme = WorkspaceTheme.autoFixToAccessibleTone(
+                    WorkspaceTheme.normalizeHex(hexInput.text?.toString())
+                        ?: WorkspaceTheme.SIGNATURE_LIGHT_PRIMARY_HEX,
+                )
+                hexInput.setText(draftTheme)
+                refreshTintUi()
+            }
+        }
+
+        hexInput.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) {
+                val raw = s?.toString().orEmpty()
+                draftTheme = if (WorkspaceTheme.isSystemTheme(raw)) {
+                    WorkspaceTheme.THEME_SYSTEM
+                } else {
+                    WorkspaceTheme.normalizeHex(raw) ?: raw.trim()
+                }
+                refreshTintUi()
+            }
+        })
+        // Keep the pill preview label in sync with the name/emoji fields.
+        val labelWatcher = object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) = refreshTintUi()
+        }
+        nameInput.addTextChangedListener(labelWatcher)
+        emojiInput.addTextChangedListener(labelWatcher)
 
         val buttonRow = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -359,6 +540,7 @@ class WorkspaceSheet(
             contentDescription = "Cancel without saving"
             insetTop = 0
             insetBottom = 0
+            minimumHeight = dpToPx(48)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -382,24 +564,40 @@ class WorkspaceSheet(
             }
             insetTop = 0
             insetBottom = 0
+            minimumHeight = dpToPx(48)
             setOnClickListener {
                 val name = nameInput.text?.toString().orEmpty()
                 val emoji = emojiInput.text?.toString().orEmpty()
-                val error = WorkspaceManager.validateWorkspaceInput(name, emoji)
+                val rawTheme = hexInput.text?.toString().orEmpty()
+                val error = WorkspaceManager.validateWorkspaceInputWithTheme(name, emoji, rawTheme)
                 if (error != null) {
                     errorView.text = error
                     errorView.contentDescription = error
                     errorView.visibility = View.VISIBLE
                     return@setOnClickListener
                 }
+                val finalTheme = WorkspaceManager.sanitizeTheme(rawTheme)
+                // Save blocked while body < 4.5:1 or large/icons < 3:1 (both modes).
+                if (!WorkspaceTheme.isSystemTheme(finalTheme)) {
+                    if (!WorkspaceTheme.passesGate(finalTheme, false) ||
+                        !WorkspaceTheme.passesGate(finalTheme, true)
+                    ) {
+                        val msg = "Contrast fails WCAG-AA — Light ${WorkspaceTheme.statusLabel(finalTheme, false)}; " +
+                            "Dark ${WorkspaceTheme.statusLabel(finalTheme, true)}. Use Auto-Fix."
+                        errorView.text = msg
+                        errorView.contentDescription = msg
+                        errorView.visibility = View.VISIBLE
+                        return@setOnClickListener
+                    }
+                }
                 if (isCreate) {
                     if (isPrivateCreate) {
-                        onCreatePrivateWorkspace(name.trim(), emoji.trim())
+                        onCreatePrivateWorkspace(name.trim(), emoji.trim(), finalTheme)
                     } else {
-                        onCreateWorkspace(name.trim(), emoji.trim())
+                        onCreateWorkspace(name.trim(), emoji.trim(), finalTheme)
                     }
                 } else {
-                    onRenameWorkspace(position, name.trim(), emoji.trim())
+                    onRenameWorkspace(position, name.trim(), emoji.trim(), finalTheme)
                 }
                 dismiss()
             }
@@ -409,9 +607,37 @@ class WorkspaceSheet(
 
         editor.addView(nameInput)
         editor.addView(emojiInput)
+        editor.addView(
+            HorizontalScrollView(requireContext()).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+                isFillViewport = true
+                addView(presetRow)
+            },
+        )
+        editor.addView(hexInput)
+        editor.addView(autoFixBtn)
+        editor.addView(statusView)
+        editor.addView(previewRow)
         editor.addView(errorView)
         editor.addView(buttonRow)
+        refreshTintUi()
         return editor
+    }
+
+    private fun isDarkUi(): Boolean = try {
+        (requireContext().resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun CharSequence?.ifNullOrBlank(fallback: String): String {
+        val s = this?.toString().orEmpty()
+        return s.ifBlank { fallback }
     }
 
     private fun confirmDeleteView(position: Int, workspace: Workspace, dpToPx: (Int) -> Int): View {

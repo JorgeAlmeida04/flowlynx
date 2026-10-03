@@ -147,6 +147,7 @@ class MetadataRepository(
         workspaceId: String?,
         name: String,
         emoji: String,
+        theme: String = WorkspaceEntity.THEME_SYSTEM,
         now: Long = System.currentTimeMillis(),
     ): String = withContext(ioDispatcher) {
         writeGate.withLock {
@@ -158,7 +159,7 @@ class MetadataRepository(
                     id = id,
                     name = name,
                     emoji = emoji,
-                    theme = WorkspaceEntity.THEME_SYSTEM,
+                    theme = WorkspaceManager.sanitizeTheme(theme),
                     sortOrder = 0,
                     createdAt = now,
                     updatedAt = now,
@@ -179,24 +180,42 @@ class MetadataRepository(
     }
 
     /**
-     * Guarded rename: order-stable metadata update preserving sort order,
-     * theme, and creation time. Callers validate via `WorkspaceManager`
+     * Guarded rename: order-stable metadata update preserving sort order
+     * and creation time. Callers validate via `WorkspaceManager`
      * before invoking; blank/oversized input is rejected here too.
+     * A null theme preserves the saved palette; a non-null theme must be
+     * `system` or `#RRGGBB` and pass validation or the write is rejected.
      */
     suspend fun renameWorkspace(
         workspaceId: String,
         name: String,
         emoji: String,
+        theme: String? = null,
         now: Long = System.currentTimeMillis(),
     ): Boolean = withContext(ioDispatcher) {
         val trimmedName = name.trim()
         val trimmedEmoji = emoji.trim()
         if (trimmedName.isEmpty() || trimmedName.length > 50) return@withContext false
         if (WorkspaceManager.validateEmoji(trimmedEmoji) != null) return@withContext false
+        val nextTheme: String? = theme?.let {
+            if (WorkspaceManager.validateTheme(it) != null) return@withContext false
+            val sanitized = WorkspaceManager.sanitizeTheme(it)
+            if (!com.flowlynx.browser.workspaces.WorkspaceTheme.isSystemTheme(sanitized)) {
+                val lightOk = com.flowlynx.browser.workspaces.WorkspaceTheme.passesGate(sanitized, false)
+                val darkOk = com.flowlynx.browser.workspaces.WorkspaceTheme.passesGate(sanitized, true)
+                if (!lightOk || !darkOk) return@withContext false
+            }
+            sanitized
+        }
         writeGate.withLock {
             val prior = dao.getWorkspace(workspaceId) ?: return@withLock false
             dao.upsertWorkspace(
-                prior.copy(name = trimmedName, emoji = trimmedEmoji, updatedAt = now),
+                prior.copy(
+                    name = trimmedName,
+                    emoji = trimmedEmoji,
+                    theme = nextTheme ?: prior.theme,
+                    updatedAt = now,
+                ),
             )
             true
         }

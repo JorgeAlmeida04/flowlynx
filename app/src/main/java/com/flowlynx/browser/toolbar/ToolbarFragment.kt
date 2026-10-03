@@ -39,8 +39,11 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
             pendingTabCount?.let { count ->
                 btnTabs.text = count.toString()
             }
+            applyWorkspaceTint(btnWorkspaces, pendingTheme, pendingPrivate)
             pendingEmoji = null
             pendingTabCount = null
+            pendingTheme = com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM
+            pendingPrivate = false
         }
 
         urlBar.setOnEditorActionListener { _, actionId, _ ->
@@ -113,15 +116,57 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         }
     }
 
-    fun updateToolbarButtons(emoji: String, tabCount: Int) {
+    fun updateToolbarButtons(
+        emoji: String,
+        tabCount: Int,
+        theme: String = com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
+        isPrivate: Boolean = false,
+    ) {
         val workspaceButton = view?.findViewById<MaterialButton>(R.id.btn_workspace)
         val tabsButton = view?.findViewById<MaterialButton>(R.id.btn_tabs)
         if (workspaceButton != null && tabsButton != null) {
             workspaceButton.text = emoji
             tabsButton.text = tabCount.toString()
+            applyWorkspaceTint(workspaceButton, theme, isPrivate)
         } else {
             pendingEmoji = emoji
             pendingTabCount = tabCount
+            pendingTheme = theme
+            pendingPrivate = isPrivate
+        }
+    }
+
+    private var pendingTheme: String =
+        com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM
+    private var pendingPrivate: Boolean = false
+
+    /** Pill/toolbar tint from the per-workspace theme; private keeps its secure identity. */
+    private fun applyWorkspaceTint(
+        workspaceButton: MaterialButton,
+        theme: String,
+        isPrivate: Boolean,
+    ) {
+        try {
+            val dark = (context?.resources?.configuration?.uiMode
+                ?.and(android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                ) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+            val tint = com.flowlynx.ui.theme.containerTintForTheme(theme, isPrivate, dark)
+            workspaceButton.backgroundTintList =
+                android.content.res.ColorStateList.valueOf(tint)
+        } catch (_: Exception) {
+            try {
+                val dark = (context?.resources?.configuration?.uiMode
+                    ?.and(android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                    ) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+                val fallback = com.flowlynx.ui.theme.containerTintForTheme(
+                    com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
+                    isPrivate,
+                    dark,
+                )
+                workspaceButton.backgroundTintList =
+                    android.content.res.ColorStateList.valueOf(fallback)
+            } catch (_: Exception) {
+            }
         }
     }
 }

@@ -71,7 +71,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         toolbarFragment.updateUrlText(coordinator.activeTabOrNull()?.currentUrl ?: "")
         toolbarFragment.updateToolbarButtons(
             coordinator.activeWorkspace().emoji,
-            coordinator.visibleTabCount()
+            coordinator.visibleTabCount(),
+            coordinator.activeWorkspace().theme,
+            coordinator.activeWorkspace().isPrivate,
         )
         if (coordinator.activeTabOrNull()?.session == null) {
             toolbarFragment.focusUrlInput()
@@ -93,7 +95,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             toolbarFragment.updateUrlText(coordinator.activeTabOrNull()?.currentUrl ?: "")
             toolbarFragment.updateToolbarButtons(
                 coordinator.activeWorkspace().emoji,
-                coordinator.visibleTabCount()
+                coordinator.visibleTabCount(),
+                coordinator.activeWorkspace().theme,
+                coordinator.activeWorkspace().isPrivate,
             )
             if (coordinator.activeTabOrNull()?.session == null) {
                 try {
@@ -270,7 +274,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private fun refreshToolbar() {
         val workspace = coordinator.activeWorkspace()
         toolbarFragment.updateUrlText(coordinator.activeTabOrNull()?.currentUrl ?: "")
-        toolbarFragment.updateToolbarButtons(workspace.emoji, coordinator.visibleTabCount())
+        toolbarFragment.updateToolbarButtons(
+            workspace.emoji,
+            coordinator.visibleTabCount(),
+            workspace.theme,
+            workspace.isPrivate,
+        )
         refreshRecoveryUi()
     }
 
@@ -531,29 +540,31 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 attachActiveSession()
                 refreshToolbar()
             },
-            onCreateWorkspace = { name, emoji ->
+            onCreateWorkspace = { name, emoji, theme ->
                 try {
-                    coordinator.createWorkspace(name, emoji)
-                } catch (_: Exception) {
-                    Toast.makeText(this, "Could not create workspace.", Toast.LENGTH_SHORT).show()
+                    coordinator.createWorkspace(name, emoji, theme)
+                } catch (e: Exception) {
+                    val msg = e.message?.takeIf { it.isNotBlank() } ?: "Could not create workspace."
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 }
                 attachActiveSession()
                 refreshToolbar()
             },
-            onCreatePrivateWorkspace = { name, emoji ->
+            onCreatePrivateWorkspace = { name, emoji, theme ->
                 try {
-                    coordinator.createPrivateWorkspace(name, emoji)
-                } catch (_: Exception) {
-                    Toast.makeText(this, "Could not create workspace.", Toast.LENGTH_SHORT).show()
+                    coordinator.createPrivateWorkspace(name, emoji, theme)
+                } catch (e: Exception) {
+                    val msg = e.message?.takeIf { it.isNotBlank() } ?: "Could not create workspace."
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 }
                 attachActiveSession()
                 refreshToolbar()
             },
-            onRenameWorkspace = { index, name, emoji ->
+            onRenameWorkspace = { index, name, emoji, theme ->
                 val id = coordinator.workspaces.getOrNull(index)?.id
                 if (id == null) {
                     Toast.makeText(this, "Workspace not found.", Toast.LENGTH_SHORT).show()
-                } else if (!coordinator.renameWorkspace(id, name, emoji)) {
+                } else if (!coordinator.renameWorkspace(id, name, emoji, theme)) {
                     Toast.makeText(this, "Could not save workspace.", Toast.LENGTH_SHORT).show()
                 }
                 refreshToolbar()
@@ -656,9 +667,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
     }
 
-    override fun onToolbarStateChanged(emoji: String, tabCount: Int) {
+    override fun onToolbarStateChanged(emoji: String, tabCount: Int, theme: String, isPrivate: Boolean) {
         runOnUiThread {
-            toolbarFragment.updateToolbarButtons(emoji, tabCount)
+            toolbarFragment.updateToolbarButtons(emoji, tabCount, theme, isPrivate)
         }
     }
 

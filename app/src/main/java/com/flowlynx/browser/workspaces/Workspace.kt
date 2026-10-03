@@ -10,6 +10,8 @@ data class Workspace(
     var activeTabIndex: Int = 0,
     val id: UUID = UUID.randomUUID(),
     val isPrivate: Boolean = false,
+    /** `system` = inherited dynamic/signature theme, otherwise uppercase `#RRGGBB`. RAM-only for private. */
+    var theme: String = WorkspaceTheme.THEME_SYSTEM,
 ) {
     /** Tabs not pending permanent deletion; the only tabs counted/shown. */
     fun visibleTabs(): List<Tab> = tabs.filterNot { it.pendingDelete || it.pendingDismiss }

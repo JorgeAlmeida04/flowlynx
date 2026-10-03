@@ -20,6 +20,7 @@ object WorkspaceManager {
     const val ERROR_BLANK_NAME: String = "Enter a workspace name"
     const val ERROR_NAME_TOO_LONG: String = "Keep the name under 50 characters"
     const val ERROR_BAD_EMOJI: String = "Use a single emoji or leave it empty"
+    const val ERROR_BAD_THEME: String = "Use System or a valid color like #7B2CBF"
 
     /** Null means valid; otherwise an accessible error string. Nothing is saved on error. */
     fun validateName(raw: String?): String? {
@@ -59,6 +60,40 @@ object WorkspaceManager {
     /** First error for the pair, or null when both validate. */
     fun validateWorkspaceInput(name: String?, emoji: String?): String? =
         validateName(name) ?: validateEmoji(emoji)
+
+    /** Null means a valid theme (`system` inherited or `#RRGGBB` tint). Otherwise an accessible error. */
+    fun validateTheme(raw: String?): String? {
+        if (WorkspaceTheme.isSystemTheme(raw)) return null
+        return if (WorkspaceTheme.isValidHex(raw)) null else ERROR_BAD_THEME
+    }
+
+    /** Full editor validation: name + emoji + theme. Nothing saves on error. */
+    fun validateWorkspaceInputWithTheme(name: String?, emoji: String?, theme: String?): String? =
+        validateWorkspaceInput(name, emoji) ?: validateTheme(theme)
+
+    /** `system` for inherited/blank, uppercase `#RRGGBB` for valid tints. */
+    fun sanitizeTheme(raw: String?): String = WorkspaceTheme.sanitizeTheme(raw)
+
+    /**
+     * Pure tint status for the editor preview + TalkBack: identity plus
+     * measured light/dark ratios with Pass/Fail. State never relies on color
+     * alone (ratios and Fail wording are always present).
+     */
+    fun themeStatusLabel(theme: String?, isDark: Boolean): String {
+        val surfaces = WorkspaceTheme.deriveSurfaces(theme, isDark)
+        val identity = if (WorkspaceTheme.isSystemTheme(theme)) {
+            "System theme"
+        } else {
+            "Custom tint ${WorkspaceTheme.sanitizeTheme(theme)}"
+        }
+        val mode = if (isDark) "dark" else "light"
+        return "$identity · $mode · ${WorkspaceTheme.statusLabel(theme, isDark)}"
+    }
+
+    /** Pure TalkBack description for the tint editor controls. */
+    fun themeEditorDescription(theme: String?, isDark: Boolean): String =
+        "Workspace tint. ${themeStatusLabel(theme, isDark)}. " +
+            "Failing contrast blocks saving until Auto-Fix passes."
 
     fun sanitizedName(raw: String?): String = raw?.trim().orEmpty()
 
@@ -130,6 +165,7 @@ object WorkspaceManager {
         val id: String,
         val name: String,
         val emoji: String,
+        val theme: String = WorkspaceTheme.THEME_SYSTEM,
         val sortOrder: Int,
         val isPrivate: Boolean,
         val tabs: List<SnapshotTabInput>,
@@ -147,6 +183,7 @@ object WorkspaceManager {
         val id: String,
         val name: String,
         val emoji: String,
+        val theme: String = WorkspaceTheme.THEME_SYSTEM,
         val sortOrder: Int,
         val tabs: List<SnapshotTabOutput>,
         val activeTabStableId: String?,
@@ -167,6 +204,7 @@ object WorkspaceManager {
                 id = ws.id,
                 name = ws.name,
                 emoji = ws.emoji,
+                theme = WorkspaceTheme.sanitizeTheme(ws.theme),
                 sortOrder = ws.sortOrder,
                 tabs = ws.tabs.filterNot { it.hidden || it.isPrivate }
                     .map { SnapshotTabOutput(it.safeUrl, it.domainLabel, it.stableId) },

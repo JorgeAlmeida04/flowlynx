@@ -49,7 +49,7 @@ class WorkspaceSwitchHandoffTest {
         @Volatile var emptyShown: Boolean? = null
         @Volatile var focusRequests = 0
         override fun onUrlChanged(url: String?) {}
-        override fun onToolbarStateChanged(emoji: String, tabCount: Int) {}
+        override fun onToolbarStateChanged(emoji: String, tabCount: Int, theme: String, isPrivate: Boolean) {}
         override fun onFocusUrlInput() {
             focusRequests++
         }
