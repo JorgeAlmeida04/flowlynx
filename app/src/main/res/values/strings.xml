@@ -12,4 +12,22 @@
     <string name="recovery_empty_title">Nothing to restore</string>
     <string name="recovery_empty_body">Enter an address above to start browsing.</string>
     <string name="recovery_close">Close recovery message</string>
+    <string name="side_rail_position_left">Sidebar on left</string>
+    <string name="side_rail_position_right">Sidebar on right</string>
+    <string name="desc_url_pill">Address bar</string>
+    <string name="desc_workspace_pill">Workspace, %1$s</string>
+    <plurals name="badge_announcement">
+        <item quantity="one">Tab switcher, %1$d open tab in %2$s workspace</item>
+        <item quantity="other">Tab switcher, %1$d open tabs in %2$s workspace</item>
+    </plurals>
+    <string name="badge_menu_title">Tabs</string>
+    <string name="badge_menu_new_tab">New Tab</string>
+    <string name="badge_menu_new_private">New Private Workspace</string>
+    <string name="badge_menu_close_all">Close All Tabs</string>
+    <string name="workspace_fast_switcher_title">Switch workspace</string>
+    <string name="overflow_move_tab">Move Tab to Workspace…</string>
+    <string name="side_rail_tab">Tab %1$d: %2$s</string>
+    <string name="side_rail_new_tab">New Tab</string>
+    <string name="side_rail_search">Search</string>
+    <string name="overflow_sidebar_position">Sidebar position</string>
 </resources>

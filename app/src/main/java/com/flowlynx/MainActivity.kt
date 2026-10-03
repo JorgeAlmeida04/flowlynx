@@ -1,6 +1,7 @@
 package com.flowlynx
 
 import android.os.Bundle
+import android.view.View
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
@@ -11,6 +12,11 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.lifecycleScope
 import com.flowlynx.browser.settings.PoolSettingsRow
 import com.flowlynx.browser.storage.AppPreferences
+import com.flowlynx.browser.toolbar.DockCallbacks
+import com.flowlynx.browser.toolbar.DockState
+import com.flowlynx.browser.toolbar.DockTabEntry
+import com.flowlynx.browser.toolbar.NavigationDockConfig
+import com.flowlynx.browser.toolbar.SideRail
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -32,6 +38,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private var recoveryStatus: android.widget.TextView? = null
     private var emptyRecoveryCard: android.view.View? = null
     private var poolDialogShown: Boolean = false
+    private var sidebarContainer: android.widget.FrameLayout? = null
+    private var sidebarCompose: ComposeView? = null
+    /** Latest stored LEFT/RIGHT override; null means leading-edge default. */
+    private var storedSideRail: String? = null
     /** Single rolling Undo banner: at most one, reset per dismissal. */
     private var undoSnackbar: Snackbar? = null
     /**
@@ -52,6 +62,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         geckoView = findViewById(R.id.my_geckoview)
         recoveryStatus = findViewById(R.id.recovery_status)
         emptyRecoveryCard = findViewById(R.id.empty_recovery_card)
+        sidebarContainer = findViewById(R.id.sidebar_container)
+        sidebarCompose = findViewById(R.id.sidebar_compose)
         findViewById<android.view.View>(R.id.btn_recovery_close)?.setOnClickListener {
             showEmptyRecovery(false)
             try {
@@ -83,6 +95,13 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         if (coordinator.pendingDismissCount() > 0) {
             showUndoSnackbar()
         }
+        // Adaptive surface: width class + persisted side-rail anchor. The
+        // Application-scoped coordinator (single runtime, workspaces,
+        // selection) survives rotation/fold, so rebind keeps the selected
+        // tab/workspace stable with no new runtime/session/reload; the old
+        // view binding releases before the new one attaches (attachSession).
+        applyAdaptiveLayout()
+        observeSideRailPreference()
         // Cold-start orchestrator runs off the fast path: hydrate standard
         // metadata, replay committed cleanup before exposing tabs, resolve
         // pointers with fallback, and initiate at most one foreground
@@ -99,6 +118,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 coordinator.activeWorkspace().theme,
                 coordinator.activeWorkspace().isPrivate,
             )
+            toolbarFragment.updateNavigationEnabled(coordinator.canGoBack, coordinator.canGoForward)
+            applyAdaptiveLayout()
             if (coordinator.activeTabOrNull()?.session == null) {
                 try {
                     toolbarFragment.focusUrlInput()
@@ -127,6 +148,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             } catch (_: Exception) {
             }
         }
+        applyAdaptiveLayout()
     }
 
     override fun onDestroy() {
@@ -145,6 +167,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 geckoView.releaseSession()
             } catch (_: Exception) {
             }
+        }
+        try {
+            sidebarCompose?.disposeComposition()
+        } catch (_: Exception) {
         }
         super.onDestroy()
     }
@@ -280,7 +306,209 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             workspace.theme,
             workspace.isPrivate,
         )
+        toolbarFragment.updateNavigationEnabled(coordinator.canGoBack, coordinator.canGoForward)
         refreshRecoveryUi()
+        applyAdaptiveLayout()
+    }
+
+    /** Wide (>= 600 dp) renders the sidebar; compact renders the bottom dock. */
+    private fun isWideLayout(): Boolean {
+        val widthDp = try {
+            resources.configuration.screenWidthDp
+        } catch (_: Exception) {
+            0
+        }
+        return NavigationDockConfig.isWide(widthDp)
+    }
+
+    private fun isRtlLayout(): Boolean {
+        return try {
+            resources.configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun observeSideRailPreference() {
+        val prefs = coordinator.appPreferences ?: return
+        lifecycleScope.launch {
+            try {
+                prefs.sideRailPosition.collect { stored ->
+                    storedSideRail = AppPreferences.sanitizeSideRailPosition(stored)
+                    if (!isFinishing && !isDestroyed) applyAdaptiveLayout()
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Single reachable surface per width class: compact shows the bottom
+     * dock fragment; wide hides it and shows the LEFT/RIGHT sidebar with
+     * full-height web viewport. Anchors per stored SIDE_RAIL_POSITION with
+     * leading-edge default when absent/invalid.
+     */
+    private fun applyAdaptiveLayout() {
+        val wide = isWideLayout()
+        val toolbarView = try {
+            findViewById<View>(R.id.toolbar_fragment)
+        } catch (_: Exception) {
+            null
+        }
+        val container = sidebarContainer
+        val compose = sidebarCompose
+        if (!wide || container == null || compose == null) {
+            try {
+                container?.visibility = View.GONE
+            } catch (_: Exception) {
+            }
+            try {
+                toolbarView?.visibility = View.VISIBLE
+            } catch (_: Exception) {
+            }
+            return
+        }
+        try {
+            toolbarView?.visibility = View.GONE
+        } catch (_: Exception) {
+        }
+        try {
+            container.visibility = View.VISIBLE
+        } catch (_: Exception) {
+        }
+        // Anchor LEFT/RIGHT: index 0 = left in LTR, end = right. Reorder the
+        // single sidebar child within the horizontal root per preference,
+        // skipping the detach/attach cycle when the order is already right.
+        try {
+            val resolved = NavigationDockConfig.resolveSideRailPosition(storedSideRail, isRtlLayout())
+            val root = findViewById<android.widget.LinearLayout>(R.id.root_horizontal)
+            val main = findViewById<View>(R.id.main_column)
+            if (root != null && main != null) {
+                val sidebarIndex = root.indexOfChild(container)
+                val mainIndex = root.indexOfChild(main)
+                val wantSidebarFirst = resolved != AppPreferences.SIDE_RAIL_RIGHT
+                val sidebarFirst = sidebarIndex != -1 && mainIndex != -1 && sidebarIndex < mainIndex
+                if (wantSidebarFirst != sidebarFirst) {
+                    root.removeView(container)
+                    root.removeView(main)
+                    if (resolved == AppPreferences.SIDE_RAIL_RIGHT) {
+                        root.addView(main)
+                        root.addView(container)
+                    } else {
+                        root.addView(container)
+                        root.addView(main)
+                    }
+                }
+            }
+            container.contentDescription = getString(
+                if (resolved == AppPreferences.SIDE_RAIL_RIGHT) {
+                    R.string.side_rail_position_right
+                } else {
+                    R.string.side_rail_position_left
+                },
+            )
+        } catch (_: Exception) {
+        }
+        renderSideRail()
+    }
+
+    /** Wide sidebar content: same commands as the dock, no forked actions. */
+    private fun renderSideRail() {
+        val compose = sidebarCompose ?: return
+        val workspace = try {
+            coordinator.activeWorkspace()
+        } catch (_: Exception) {
+            return
+        }
+        val tabs = try {
+            workspace.tabs.filterNot { it.pendingDelete || it.pendingDismiss }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val activeId = try {
+            workspace.activeTabOrNull()?.id
+        } catch (_: Exception) {
+            null
+        }
+        val resolved = NavigationDockConfig.resolveSideRailPosition(storedSideRail, isRtlLayout())
+        val state = DockState(
+            url = try {
+                coordinator.activeTabOrNull()?.currentUrl ?: ""
+            } catch (_: Exception) {
+                ""
+            },
+            workspaceEmoji = workspace.emoji,
+            workspaceName = workspace.name,
+            tabCount = tabs.size,
+            activeTabIndex = workspace.activeTabIndex,
+            canGoBack = coordinator.canGoBack,
+            canGoForward = coordinator.canGoForward,
+            sideRailPosition = resolved,
+        )
+        val entries = tabs.map { tab ->
+            DockTabEntry(
+                id = tab.id.toString(),
+                title = tab.title.ifEmpty {
+                    com.flowlynx.browser.storage.SafeNavigationUrl.domainLabel(
+                        com.flowlynx.browser.storage.SafeNavigationUrl.produce(tab.currentUrl),
+                    ).ifEmpty { getString(R.string.side_rail_new_tab) }
+                },
+                isSelected = tab.id == activeId,
+            )
+        }
+        val callbacks = DockCallbacks(
+            onBack = { onBackClicked() },
+            onForward = { onForwardClicked() },
+            onUrlClick = {
+                try {
+                    toolbarFragment.focusUrlInput()
+                } catch (_: Exception) {
+                }
+            },
+            onWorkspaceClick = { onWorkspaceClick() },
+            onWorkspaceLongPress = { onWorkspaceLongPress() },
+            onTabsClick = { onTabsClick() },
+            onTabsLongPress = { onTabsLongPress() },
+            onMenuClick = { onMenuClick() },
+            onTabSelected = { index ->
+                // The strip lists visible tabs only; resolve the stable id
+                // back to the full workspace index (pending holds shift
+                // filtered positions, so the row position is never valid
+                // input to switchToTab).
+                val tabId = entries.getOrNull(index)?.id ?: return@DockCallbacks
+                val fullIndex = workspace.tabs.indexOfFirst { it.id.toString() == tabId }
+                if (fullIndex == -1) return@DockCallbacks
+                coordinator.switchToTab(fullIndex)
+                attachActiveSession()
+                refreshToolbar()
+            },
+            onNewTab = {
+                coordinator.createTab()
+                attachActiveSession()
+                refreshToolbar()
+            },
+        )
+        try {
+            compose.setContent {
+                val localizedBadge = try {
+                    resources.getQuantityString(
+                        R.plurals.badge_announcement,
+                        tabs.size,
+                        tabs.size,
+                        workspace.name,
+                    )
+                } catch (_: Exception) {
+                    NavigationDockConfig.badgeAnnouncement(tabs.size, workspace.name)
+                }
+                SideRail(
+                    state = state,
+                    tabs = entries,
+                    callbacks = callbacks,
+                    badgeDescription = localizedBadge,
+                )
+            }
+        } catch (_: Exception) {
+        }
     }
 
     /** Honest loading text by actual recovery quality; empty card when NONE. */
@@ -344,21 +572,134 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     /**
-     * Overflow menu: `Move Tab to Workspace…` plus the resident-pool
-     * override. One dialog, no stacked modals; the destination picker opens
-     * only after this dialog dismisses.
+     * Workspace pill long-press: fast switcher built on the existing
+     * workspace command layer (same labels as the manager sheet, no fork).
+     * Tap (onWorkspaceClick) still opens the full manager.
+     */
+    override fun onWorkspaceLongPress() {
+        val names = coordinator.workspaces.map { "${it.emoji} ${it.name}" }.toTypedArray()
+        if (names.isEmpty()) {
+            onWorkspaceClick()
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.workspace_fast_switcher_title))
+            .setSingleChoiceItems(names, coordinator.workspaceIndex) { dialog, which ->
+                dialog.dismiss()
+                if (which != coordinator.workspaceIndex) {
+                    coordinator.switchToWorkspace(which)
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /**
+     * Tab badge long-press: New Tab / New Private Workspace / Close All Tabs.
+     * Tap (onTabsClick) still opens the existing tab selection controls.
+     */
+    override fun onTabsLongPress() {
+        val items = arrayOf(
+            getString(R.string.badge_menu_new_tab),
+            getString(R.string.badge_menu_new_private),
+            getString(R.string.badge_menu_close_all),
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.badge_menu_title))
+            .setItems(items) { dialog, which ->
+                dialog.dismiss()
+                when (which) {
+                    0 -> {
+                        coordinator.createTab()
+                        attachActiveSession()
+                        refreshToolbar()
+                    }
+                    1 -> {
+                        try {
+                            coordinator.createPrivateWorkspace()
+                        } catch (e: Exception) {
+                            val msg = e.message?.takeIf { it.isNotBlank() }
+                                ?: "Could not create workspace."
+                            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                        }
+                        attachActiveSession()
+                        refreshToolbar()
+                    }
+                    else -> {
+                        val activeSession = coordinator.activeTabOrNull()?.session
+                        coordinator.closeAllTabs()
+                        if (activeSession != null) {
+                            try {
+                                if (geckoView.session === activeSession) geckoView.releaseSession()
+                            } catch (_: Exception) {
+                            }
+                        }
+                        attachActiveSession()
+                        refreshToolbar()
+                    }
+                }
+            }
+            .show()
+    }
+
+    /**
+     * Overflow menu: `Move Tab to Workspace…`, `Sidebar position`, plus the
+     * resident-pool override. One dialog, no stacked modals; the destination
+     * picker opens only after this dialog dismisses.
      */
     private fun showOverflowMenu() {
-        val items = arrayOf("Move Tab to Workspace…", "Resident sessions")
+        val items = arrayOf(
+            getString(R.string.overflow_move_tab),
+            getString(R.string.overflow_sidebar_position),
+            "Resident sessions",
+        )
         MaterialAlertDialogBuilder(this)
             .setTitle("Menu")
             .setItems(items) { dialog, which ->
                 dialog.dismiss()
                 when (which) {
                     0 -> showMoveForActiveTab()
+                    1 -> showSideRailPositionPicker()
                     else -> showPoolSettings()
                 }
             }
+            .show()
+    }
+
+    /**
+     * Global LEFT/RIGHT sidebar anchor (wide viewports) reusing the
+     * single-choice dialog pattern. Persists via
+     * [AppPreferences.setSideRailPosition]; absent value keeps the
+     * leading-edge default.
+     */
+    private fun showSideRailPositionPicker() {
+        val prefs = coordinator.appPreferences
+        if (prefs == null) {
+            Toast.makeText(this, "Settings unavailable right now.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val options = arrayOf(
+            getString(R.string.side_rail_position_left),
+            getString(R.string.side_rail_position_right),
+        )
+        val current = NavigationDockConfig.resolveSideRailPosition(storedSideRail, isRtlLayout())
+        val checked = if (current == AppPreferences.SIDE_RAIL_RIGHT) 1 else 0
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.overflow_sidebar_position))
+            .setSingleChoiceItems(options, checked) { dialog, which ->
+                dialog.dismiss()
+                val next = if (which == 1) {
+                    AppPreferences.SIDE_RAIL_RIGHT
+                } else {
+                    AppPreferences.SIDE_RAIL_LEFT
+                }
+                lifecycleScope.launch {
+                    runCatching { prefs.setSideRailPosition(next) }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
 
@@ -850,12 +1191,24 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     override fun onUrlChanged(url: String?) {
         runOnUiThread {
             toolbarFragment.updateUrlText(url)
+            renderSideRail()
         }
     }
 
     override fun onToolbarStateChanged(emoji: String, tabCount: Int, theme: String, isPrivate: Boolean) {
         runOnUiThread {
             toolbarFragment.updateToolbarButtons(emoji, tabCount, theme, isPrivate)
+            renderSideRail()
+        }
+    }
+
+    override fun onNavigationStateChanged(canGoBack: Boolean, canGoForward: Boolean) {
+        runOnUiThread {
+            try {
+                toolbarFragment.updateNavigationEnabled(canGoBack, canGoForward)
+            } catch (_: Exception) {
+            }
+            renderSideRail()
         }
     }
 

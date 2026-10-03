@@ -36,6 +36,10 @@ class AppPreferences(private val context: Context) {
         val DEFAULT_SEARCH_ENGINE_URL = stringPreferencesKey("default_search_engine_url")
         val DESKTOP_SITE_DEFAULT = booleanPreferencesKey("desktop_site_default")
         val MAX_ACTIVE_SESSIONS = intPreferencesKey("max_active_sessions")
+        val SIDE_RAIL_POSITION = stringPreferencesKey("side_rail_position")
+
+        const val SIDE_RAIL_LEFT = "LEFT"
+        const val SIDE_RAIL_RIGHT = "RIGHT"
 
         const val DEFAULT_TAB_SWITCHER_MODE = "COMPACT_LIST"
         const val DEFAULT_EXTERNAL_INTENT_ROUTING = "ACTIVE_WORKSPACE"
@@ -47,6 +51,23 @@ class AppPreferences(private val context: Context) {
 
         /** Stored pool override range: 0 = Automatic, else 3..10 requested. */
         const val MAX_POOL_OVERRIDE = 10
+
+        /** Null unless the stored value is exactly LEFT or RIGHT. */
+        fun sanitizeSideRailPosition(value: String?): String? =
+            when (value) {
+                SIDE_RAIL_LEFT -> SIDE_RAIL_LEFT
+                SIDE_RAIL_RIGHT -> SIDE_RAIL_RIGHT
+                else -> null
+            }
+
+        /**
+         * Global layout choice for the wide (>= 600 dp) sidebar. An absent
+         * or invalid value falls back to the leading edge: LEFT in LTR,
+         * RIGHT in RTL. Never stores URIs or private IDs (LEFT/RIGHT only).
+         */
+        fun resolveSideRailPosition(stored: String?, isRtl: Boolean): String =
+            sanitizeSideRailPosition(stored)
+                ?: if (isRtl) SIDE_RAIL_RIGHT else SIDE_RAIL_LEFT
 
         /** Input clamp 0..10; tier clamp happens at resolve time via policy. */
         fun clampPoolOverride(value: Int): Int = value.coerceIn(0, MAX_POOL_OVERRIDE)
@@ -118,6 +139,23 @@ class AppPreferences(private val context: Context) {
 
     val maxActiveSessions: Flow<Int> =
         context.flowlynxStore.data.map { it[MAX_ACTIVE_SESSIONS] ?: DEFAULT_MAX_ACTIVE_SESSIONS }
+
+    val sideRailPosition: Flow<String?> =
+        context.flowlynxStore.data.map { it[SIDE_RAIL_POSITION] }
+
+    /** Stored LEFT/RIGHT override, or null when absent/invalid. */
+    suspend fun storedSideRailPosition(): String? =
+        sanitizeSideRailPosition(sideRailPosition.first())
+
+    /** Leading-edge default when absent: LEFT in LTR, RIGHT in RTL. */
+    suspend fun resolvedSideRailPosition(isRtl: Boolean): String =
+        resolveSideRailPosition(sideRailPosition.first(), isRtl)
+
+    /** Persist the global sidebar anchor; invalid values are ignored. */
+    suspend fun setSideRailPosition(position: String) {
+        val sanitized = sanitizeSideRailPosition(position) ?: return
+        editPreferences { it[SIDE_RAIL_POSITION] = sanitized }
+    }
 
     suspend fun setActiveWorkspaceId(workspaceId: String?, isPrivate: Boolean = false) = editPreferences {
         // Never store private ACTIVE_WORKSPACE_ID: the pure next-value keeps

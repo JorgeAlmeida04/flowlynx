@@ -17,6 +17,8 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
     private var pendingUrl: String? = null
     private var pendingEmoji: String? = null
     private var pendingTabCount: Int? = null
+    private var pendingCanGoBack: Boolean? = null
+    private var pendingCanGoForward: Boolean? = null
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -40,10 +42,21 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
                 btnTabs.text = count.toString()
             }
             applyWorkspaceTint(btnWorkspaces, pendingTheme, pendingPrivate)
+            pendingCanGoBack?.let { btnBack.isEnabled = it }
+            pendingCanGoForward?.let { btnForward.isEnabled = it }
             pendingEmoji = null
             pendingTabCount = null
+            pendingCanGoBack = null
+            pendingCanGoForward = null
             pendingTheme = com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM
             pendingPrivate = false
+        } else {
+            pendingCanGoBack?.let { btnBack.isEnabled = it }
+            pendingCanGoForward?.let { btnForward.isEnabled = it }
+            if (pendingCanGoBack != null || pendingCanGoForward != null) {
+                pendingCanGoBack = null
+                pendingCanGoForward = null
+            }
         }
 
         urlBar.setOnEditorActionListener { _, actionId, _ ->
@@ -65,9 +78,17 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         btnTabs.setOnClickListener {
             listener?.onTabsClick()
         }
+        btnTabs.setOnLongClickListener {
+            listener?.onTabsLongPress()
+            true
+        }
 
         btnWorkspaces.setOnClickListener {
             listener?.onWorkspaceClick()
+        }
+        btnWorkspaces.setOnLongClickListener {
+            listener?.onWorkspaceLongPress()
+            true
         }
 
         btnBack.setOnClickListener {
@@ -133,6 +154,23 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
             pendingTabCount = tabCount
             pendingTheme = theme
             pendingPrivate = isPrivate
+        }
+    }
+
+    /**
+     * Back/Forward enabled state derived from the navigation delegate
+     * ([FlowlynxApp.canGoBack]/[FlowlynxApp.canGoForward]). Never reads a
+     * nonexistent `session.canGoBack` property.
+     */
+    fun updateNavigationEnabled(canGoBack: Boolean, canGoForward: Boolean) {
+        val back = view?.findViewById<MaterialButton>(R.id.btn_back)
+        val forward = view?.findViewById<MaterialButton>(R.id.btn_forward)
+        if (back != null && forward != null) {
+            back.isEnabled = canGoBack
+            forward.isEnabled = canGoForward
+        } else {
+            pendingCanGoBack = canGoBack
+            pendingCanGoForward = canGoForward
         }
     }
 

@@ -1,62 +1,90 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root_horizontal"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical">
+    android:baselineAligned="false"
+    android:orientation="horizontal">
 
-    <!-- Recovery loading status: Restoring page… vs Reloading page… by actual quality. -->
-    <TextView
-        android:id="@+id/recovery_status"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:visibility="gone"
-        android:padding="8dp"
-        android:textSize="13sp"
-        android:contentDescription="@string/recovery_restoring" />
+    <!-- Wide (>= 600 dp) vertical sidebar container. GONE in compact; the
+         single Compose surface inside is anchored LEFT/RIGHT per
+         SIDE_RAIL_POSITION (leading edge when absent). -->
+    <FrameLayout
+        android:id="@+id/sidebar_container"
+        android:layout_width="wrap_content"
+        android:layout_height="match_parent"
+        android:visibility="gone">
 
-    <!-- The Browser Engine -->
-    <org.mozilla.geckoview.GeckoView
-        android:id="@+id/my_geckoview"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1" />
+        <androidx.compose.ui.platform.ComposeView
+            android:id="@+id/sidebar_compose"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent" />
+    </FrameLayout>
 
-    <!-- Empty recovery card: shown when no checkpoint and no safe URL. -->
     <LinearLayout
-        android:id="@+id/empty_recovery_card"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:visibility="gone"
-        android:padding="12dp">
+        android:id="@+id/main_column"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1"
+        android:orientation="vertical">
 
+        <!-- Recovery loading status: Restoring page… vs Reloading page… by actual quality. -->
         <TextView
-            android:id="@+id/empty_recovery_text"
-            android:layout_width="0dp"
+            android:id="@+id/recovery_status"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="@string/recovery_empty_body"
-            android:contentDescription="@string/recovery_empty_title" />
+            android:visibility="gone"
+            android:padding="8dp"
+            android:textSize="13sp"
+            android:contentDescription="@string/recovery_restoring" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btn_recovery_close"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:minWidth="48dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:padding="0dp"
-            android:text="X"
-            android:contentDescription="@string/recovery_close"
-            android:tooltipText="@string/recovery_close"
-            android:focusable="true" />
+        <!-- The Browser Engine -->
+        <org.mozilla.geckoview.GeckoView
+            android:id="@+id/my_geckoview"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <!-- Empty recovery card: shown when no checkpoint and no safe URL. -->
+        <LinearLayout
+            android:id="@+id/empty_recovery_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:visibility="gone"
+            android:padding="12dp">
+
+            <TextView
+                android:id="@+id/empty_recovery_text"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/recovery_empty_body"
+                android:contentDescription="@string/recovery_empty_title" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_recovery_close"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:minWidth="48dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:padding="0dp"
+                android:text="X"
+                android:contentDescription="@string/recovery_close"
+                android:tooltipText="@string/recovery_close"
+                android:focusable="true" />
+        </LinearLayout>
+
+        <!-- Compact (< 600 dp) 64 dp bottom dock host. GONE in wide; the
+             sidebar above replaces it without forking commands. -->
+        <androidx.fragment.app.FragmentContainerView
+            android:id="@+id/toolbar_fragment"
+            android:name="com.flowlynx.browser.toolbar.ToolbarFragment"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+
     </LinearLayout>
-
-    <androidx.fragment.app.FragmentContainerView
-        android:id="@+id/toolbar_fragment"
-        android:name="com.flowlynx.browser.toolbar.ToolbarFragment"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content" />
 
 </LinearLayout>

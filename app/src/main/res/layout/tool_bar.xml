@@ -7,6 +7,8 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_gravity="bottom"
+    android:minHeight="64dp"
+    android:fitsSystemWindows="true"
     app:backgroundTint="?attr/colorSurfaceContainer"
     app:elevation="8dp"
     tools:ignore="BottomAppBar">

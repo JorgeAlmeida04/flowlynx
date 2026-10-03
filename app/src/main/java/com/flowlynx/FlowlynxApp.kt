@@ -22,6 +22,7 @@ import com.flowlynx.browser.storage.TabSnapshot
 import com.flowlynx.browser.storage.WorkspaceEntity
 import com.flowlynx.browser.tabs.Tab
 import com.flowlynx.browser.tabs.TabSessionCoordinator
+import com.flowlynx.browser.toolbar.NavigationDockConfig
 import com.flowlynx.browser.workspaces.Workspace
 import com.flowlynx.browser.tabs.ResidentPoolPolicy
 import kotlinx.coroutines.CoroutineScope
@@ -59,6 +60,8 @@ class FlowlynxApp : Application() {
         fun onDuplicateBlocked(reason: String)
         fun onRecoveryLoading(text: String?)
         fun onEmptyRecoveryChanged(show: Boolean)
+        /** Back/Forward enabled state from the navigation delegate. */
+        fun onNavigationStateChanged(canGoBack: Boolean, canGoForward: Boolean) {}
     }
 
     var uiCallbacks: UiCallbacks? = null
@@ -80,6 +83,18 @@ class FlowlynxApp : Application() {
     val tabCoordinator = TabSessionCoordinator()
     private var poolOverride: Int = 0
     private var activeSeq: Long = 0L
+    /**
+     * Back/Forward availability from the navigation delegate
+     * (`onCanGoBack`/`onCanGoForward`). Never read a nonexistent
+     * `session.canGoBack` property; absent delegate state means disabled.
+     */
+    @Volatile var canGoBack: Boolean = false
+        private set
+    @Volatile var canGoForward: Boolean = false
+        private set
+    /** Per-session delegate history state, keyed by stable tab id. */
+    private val navigationAbility: MutableMap<UUID, Pair<Boolean, Boolean>> =
+        Collections.synchronizedMap(mutableMapOf())
     @Volatile var deviceTier: Int = ResidentPoolPolicy.TIER_SMALL
         private set
     @Volatile var pressureLatched: Boolean = false
@@ -464,6 +479,7 @@ class FlowlynxApp : Application() {
         }
         victim.session = null
         victim.latestStateCopy = null
+        clearNavigationAbility(victim.id)
         if (victim.recoveryQuality == RecoveryQuality.NONE) {
             victim.recoveryQuality = RecoveryQuality.RELOAD_ONLY
             victim.recoveryFallbackUrl =
@@ -1176,6 +1192,14 @@ class FlowlynxApp : Application() {
                     uiCallbacks?.onRecoveryLoading(null)
                 }
             }
+
+            override fun onCanGoBack(sess: GeckoSession, canGoBack: Boolean) {
+                onDelegateHistoryChanged(sess, back = canGoBack, forward = null)
+            }
+
+            override fun onCanGoForward(sess: GeckoSession, canGoForward: Boolean) {
+                onDelegateHistoryChanged(sess, back = null, forward = canGoForward)
+            }
         }
         newSession.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onTitleChange(sess: GeckoSession, title: String?) {
@@ -1661,6 +1685,7 @@ class FlowlynxApp : Application() {
         }
         victim.session = null
         victim.latestStateCopy = null
+        clearNavigationAbility(victim.id)
     }
 
     /**
@@ -2196,6 +2221,7 @@ class FlowlynxApp : Application() {
         sourceTab.pendingDelete = true
         sourceTab.isSharedPinned = false
         pendingCheckpoints.remove(sourceTab.id)
+        clearNavigationAbility(sourceTab.id)
         if (sourcePos != -1) {
             sourceWorkspace.tabs.removeAt(sourcePos)
             if (sourceWorkspace.tabs.isEmpty()) {
@@ -2686,6 +2712,7 @@ class FlowlynxApp : Application() {
             } catch (_: Exception) {
             }
             tab.session = null
+            clearNavigationAbility(tab.id)
         }
         notifyToolbarState()
         persistMetadataSnapshot()
@@ -2986,6 +3013,7 @@ class FlowlynxApp : Application() {
             } catch (_: Exception) {
             }
             tab.session = null
+            clearNavigationAbility(tab.id)
             // No disk artifact: delete any stray checkpoint/temp/legacy file.
             try {
                 cleanupTabFiles(tab.id)
@@ -3015,6 +3043,7 @@ class FlowlynxApp : Application() {
             } catch (_: Exception) {
             }
             entry.tab.session = null
+            clearNavigationAbility(entry.tab.id)
             try {
                 cleanupTabFiles(entry.tab.id)
             } catch (_: Exception) {
@@ -3424,6 +3453,7 @@ class FlowlynxApp : Application() {
             } catch (_: Exception) {
             }
             tab.session = null
+            clearNavigationAbility(tab.id)
         }
         for (entry in pendingDismissals.filter { it.workspaceId == workspaceId }) {
             try {
@@ -3444,6 +3474,7 @@ class FlowlynxApp : Application() {
             } catch (_: Exception) {
             }
             entry.tab.session = null
+            clearNavigationAbility(entry.tab.id)
         }
         // Workspace deletes carry no tab Undo window: drop holds outright.
         pendingDismissals.removeAll { it.workspaceId == workspaceId }
@@ -3649,6 +3680,53 @@ class FlowlynxApp : Application() {
         val workspace = activeWorkspace()
         val count = workspace.tabs.count { !it.pendingDelete && !it.pendingDismiss }
         uiCallbacks?.onToolbarStateChanged(workspace.emoji, count, workspace.theme, workspace.isPrivate)
+        notifyNavigationState()
+    }
+
+    /**
+     * Merge one navigation-delegate ability update into the per-tab map and,
+     * when it belongs to the foreground tab, publish the new Back/Forward
+     * enabled state. Stale callbacks after close/evict are rejected; missing
+     * state leaves buttons disabled. Main-confined (delegate is @UiThread).
+     */
+    fun onDelegateHistoryChanged(session: GeckoSession, back: Boolean?, forward: Boolean?) {
+        val found = workspaces.flatMap { it.tabs }.firstOrNull { it.session === session }
+            ?: pendingDismissals.map { it.tab }.firstOrNull { it.session === session }
+            ?: return
+        if (found.pendingDelete || found.pendingDismiss) return
+        val prev = navigationAbility[found.id]
+        val next = NavigationDockConfig.mergeHistoryAbility(prev?.first, prev?.second, back, forward)
+        navigationAbility[found.id] = next
+        if (runCatching { activeTabOrNull()?.id == found.id }.getOrDefault(false)) {
+            canGoBack = next.first
+            canGoForward = next.second
+            uiCallbacks?.onNavigationStateChanged(next.first, next.second)
+        }
+    }
+
+    /** Publish the foreground tab's delegate-derived Back/Forward state. */
+    fun notifyNavigationState() {
+        val active = runCatching { activeTabOrNull() }.getOrNull()
+        val stored = if (active != null) navigationAbility[active.id] else null
+        // Missing entry (fresh tab or post-cleanup) resolves to disabled.
+        val (back, fwd) = NavigationDockConfig.mergeHistoryAbility(
+            stored?.first, stored?.second, null, null,
+        )
+        canGoBack = back
+        canGoForward = fwd
+        uiCallbacks?.onNavigationStateChanged(back, fwd)
+    }
+
+    /**
+     * Forget delegate history for a retired tab id (close/commit/delete/
+     * evict). When the cleared id was foreground, re-publish so the surface
+     * drops to disabled instead of showing the dead tab's ability.
+     * Main-confined; callers retire sessions on Main.
+     */
+    fun clearNavigationAbility(tabId: UUID) {
+        if (navigationAbility.remove(tabId) == null) return
+        val activeId = runCatching { activeTabOrNull()?.id }.getOrNull()
+        if (activeId == tabId) notifyNavigationState()
     }
 
     private fun findTab(sess: GeckoSession): Pair<Workspace?, Int> {
