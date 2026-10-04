@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.flowlynx.browser.recovery.RecoveryQuality
+import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.storage.SafeNavigationUrl
 import com.flowlynx.browser.workspaces.WorkspaceManager
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
@@ -44,7 +45,41 @@ class TabsSheet(
     private val pinnedEntries: List<WorkspaceManager.SharedPinEntry> = emptyList(),
     private val onOpenPin: (String) -> Unit = {},
     private val isPrivateWorkspace: Boolean = false,
+    initialSwitcherMode: String = AppPreferences.DEFAULT_TAB_SWITCHER_MODE,
+    private val activeTabId: String? = null,
+    private val onSwitcherModeChanged: (String) -> Unit = {},
+    private val onDismissed: () -> Unit = {},
 ) : BottomSheetDialogFragment() {
+
+    /**
+     * Spec 4.1 dual-mode state: global Compact List / Visual Cards choice,
+     * sanitized on init (unknown/blank -> COMPACT_LIST). Selection anchors
+     * ([selectedIds], [selectionMode]) are never cleared by a mode toggle.
+     */
+    private var switcherMode: String =
+        AppPreferences.sanitizeTabSwitcherMode(initialSwitcherMode)
+
+    companion object {
+        /** Cross-fade budget: <=100 ms, 0 ms under reduced motion. */
+        const val CROSSFADE_MS = 80L
+
+        fun crossfadeDurationMs(reducedMotion: Boolean): Long =
+            if (reducedMotion) 0L else CROSSFADE_MS
+
+        /** Wide (>= 600 dp) presents the same controls as a side sheet. */
+        fun isWideLayout(widthDp: Int): Boolean = widthDp >= 600
+
+        /**
+         * Neutral item label: title when present, else domain-only fallback,
+         * else "New Tab". Never the full URL/query.
+         */
+        fun neutralLabel(title: String, domainFallback: String): String =
+            when {
+                title.isNotBlank() -> title
+                domainFallback.isNotBlank() -> domainFallback
+                else -> "New Tab"
+            }
+    }
 
     /** Transient batch selection keyed by stable tab UUIDs; never persisted. */
     private val selectedIds = LinkedHashSet<String>()
@@ -54,6 +89,9 @@ class TabsSheet(
 
     private var rootLayout: LinearLayout? = null
     private var density: Float = 1f
+
+    /** Selection/scroll anchors preserved across mode cross-fades. */
+    private var anchoredScrollY: Int = 0
 
     @SuppressLint("ResourceType")
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View? {
@@ -69,7 +107,102 @@ class TabsSheet(
 
     private fun dpToPx(dp: Int): Int = (dp * density).toInt()
 
-    private fun populate() {
+    override fun onStart() {
+        super.onStart()
+        applyAdaptivePresentation()
+    }
+
+    override fun onDismiss(dialog: android.content.DialogInterface) {
+        try {
+            rootLayout?.animate()?.cancel()
+        } catch (_: Exception) {
+        }
+        super.onDismiss(dialog)
+        // Dismiss via handle/scrim/Back: focus returns to the invoker via
+        // the host callback; selection is unchanged and no session spawns.
+        try {
+            onDismissed()
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onDestroyView() {
+        try {
+            rootLayout?.animate()?.cancel()
+        } catch (_: Exception) {
+        }
+        rootLayout = null
+        super.onDestroyView()
+    }
+
+    /**
+     * Spec 4.1 adaptive presentation: same controls in a side sheet at
+     * >=600 dp (end-anchored, fixed width) while sidebar tabs stay
+     * accessible underneath. Compact widths keep the bottom-sheet default.
+     */
+    private fun applyAdaptivePresentation() {
+        try {
+            val widthDp = resources.configuration.screenWidthDp
+            if (!isWideLayout(widthDp)) return
+            val window = dialog?.window ?: return
+            val widthPx = (400 * density).toInt().coerceAtLeast(dpToPx(320))
+            window.setLayout(widthPx, ViewGroup.LayoutParams.MATCH_PARENT)
+            window.setGravity(Gravity.END)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** True when system/reduced-motion requests 0 ms transitions. */
+    private fun isReducedMotion(): Boolean {
+        return try {
+            val scale = android.provider.Settings.Global.getFloat(
+                requireContext().contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            )
+            scale == 0f
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Persist + cross-fade to the new mode, preserving anchors. */
+    private fun switchMode(next: String) {
+        val sanitized = AppPreferences.sanitizeTabSwitcherMode(next)
+        if (sanitized == switcherMode) return
+        // Anchor: keep batch selection + scroll position across the toggle.
+        anchoredScrollY = try {
+            rootLayout?.scrollY ?: 0
+        } catch (_: Exception) {
+            0
+        }
+        switcherMode = sanitized
+        try {
+            onSwitcherModeChanged(sanitized)
+        } catch (_: Exception) {
+        }
+        val duration = crossfadeDurationMs(isReducedMotion())
+        val root = rootLayout
+        if (root == null || duration <= 0L) {
+            populate(restoreScrollY = anchoredScrollY)
+            return
+        }
+        try {
+            root.animate().alpha(0f).setDuration(duration / 2).withEndAction {
+                populate(restoreScrollY = anchoredScrollY)
+                try {
+                    root.alpha = 0f
+                    root.animate().alpha(1f).setDuration(duration / 2).start()
+                } catch (_: Exception) {
+                    root.alpha = 1f
+                }
+            }.start()
+        } catch (_: Exception) {
+            populate(restoreScrollY = anchoredScrollY)
+        }
+    }
+
+    private fun populate(restoreScrollY: Int = 0) {
         val root = rootLayout ?: return
         val ctx = runCatching { requireContext() }.getOrNull() ?: return
         root.removeAllViews()
@@ -78,6 +211,12 @@ class TabsSheet(
             buildTabRows(ctx, root)
         }
         buildRows()
+        if (restoreScrollY != 0) {
+            try {
+                root.scrollTo(0, restoreScrollY)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     @SuppressLint("ResourceType")
@@ -90,6 +229,71 @@ class TabsSheet(
         // Prune stale selection against current visible owned ids so the
         // count and Move never stay inflated after close/move.
         selectedIds.retainAll(visible.map { it.second.id.toString() }.toSet())
+
+        // --- Spec 4.1 dual-mode segmented toggle (always visible, even empty). ---
+        val toggleRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            contentDescription = "Tab switcher view mode"
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                setMargins(0, 0, 0, dpToPx(8))
+            }
+        }
+        val isCompact = switcherMode == AppPreferences.TAB_SWITCHER_COMPACT_LIST
+        val compactBtn = MaterialButton(ctx).apply {
+            text = "Compact List"
+            isCheckable = true
+            isChecked = isCompact
+            isSelected = isCompact
+            contentDescription = if (isCompact) {
+                "Compact List mode, selected"
+            } else {
+                "Compact List mode"
+            }
+            insetTop = 0
+            insetBottom = 0
+            minimumHeight = dpToPx(48)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, dpToPx(4), 0)
+            }
+            setOnClickListener { switchMode(AppPreferences.TAB_SWITCHER_COMPACT_LIST) }
+        }
+        val visualBtn = MaterialButton(ctx).apply {
+            text = "Visual Cards"
+            isCheckable = true
+            isChecked = !isCompact
+            isSelected = !isCompact
+            contentDescription = if (!isCompact) {
+                "Visual Cards mode, selected"
+            } else {
+                "Visual Cards mode"
+            }
+            insetTop = 0
+            insetBottom = 0
+            minimumHeight = dpToPx(48)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { switchMode(AppPreferences.TAB_SWITCHER_VISUAL_CARDS) }
+        }
+        toggleRow.addView(compactBtn)
+        toggleRow.addView(visualBtn)
+        root.addView(toggleRow)
+
+        // --- Empty workspace: toggle + empty state with URL entry path. ---
+        // No session is opened here; New Tab creates a session-less tab and
+        // focuses URL input via the host callback.
+        if (visible.isEmpty() && (pinnedEntries.isEmpty() || isPrivateWorkspace)) {
+            root.addView(
+                TextView(ctx).apply {
+                    text = "No tabs open"
+                    contentDescription = "No tabs open in this workspace"
+                    textSize = 14f
+                    setPadding(0, dpToPx(4), 0, dpToPx(8))
+                },
+            )
+        }
 
         // --- Shared Pinned section (standard workspaces only). ---
         if (!isPrivateWorkspace && pinnedEntries.isNotEmpty()) {
@@ -180,16 +384,106 @@ class TabsSheet(
         }
         root.addView(headerRow)
 
+        // --- Spec 4.1 Visual Cards: 2-column grid of neutral selectable
+        // cards (title/domain fallback, selected marker). Stable order/count
+        // from the same visible list + stable ids; tap selects via the
+        // existing switchToTab command path, no sessions spawned here. ---
+        if (switcherMode == AppPreferences.TAB_SWITCHER_VISUAL_CARDS && !selectionMode) {
+            val grid = android.widget.GridLayout(ctx).apply {
+                columnCount = 2
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+            }
+            for ((position, entry) in visible.withIndex()) {
+                val (index, tab) = entry
+                val domain = if (tab.currentUrl.isBlank()) {
+                    ""
+                } else {
+                    runCatching {
+                        SafeNavigationUrl.domainLabel(
+                            SafeNavigationUrl.produce(tab.currentUrl),
+                        )
+                    }.getOrDefault("")
+                }
+                val base = neutralLabel(tab.title, domain)
+                val isActive = tab.id.toString() == activeTabId
+                val card = MaterialButton(ctx).apply {
+                    text = if (isActive) "● $base" else base
+                    contentDescription = if (isActive) {
+                        "Selected tab $base"
+                    } else {
+                        "Select tab $base"
+                    }
+                    shapeAppearanceModel = ShapeAppearanceModel.builder()
+                        .setAllCorners(CornerFamily.ROUNDED, 48f)
+                        .build()
+                    minimumHeight = dpToPx(96)
+                    insetTop = 0
+                    insetBottom = 0
+                    layoutParams = android.widget.GridLayout.LayoutParams().apply {
+                        width = 0
+                        columnSpec = android.widget.GridLayout.spec(
+                            position % 2,
+                            1f,
+                        )
+                        setMargins(dpToPx(4), dpToPx(4), dpToPx(4), dpToPx(4))
+                    }
+                    if (isActive) {
+                        try {
+                            val ta = context.obtainStyledAttributes(
+                                intArrayOf(com.google.android.material.R.attr.colorOutline),
+                            )
+                            strokeWidth = (2 * density).toInt()
+                            setStrokeColor(ColorStateList.valueOf(ta.getColor(0, 0)))
+                            ta.recycle()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    setOnClickListener {
+                        onTabSelected(index)
+                        dismiss()
+                    }
+                }
+                grid.addView(card)
+            }
+            root.addView(grid)
+            // Footer stays shared: New Tab is the URL entry path for empty
+            // and populated workspaces alike.
+            val newTabButton = MaterialButton(ctx).apply {
+                text = "+ New Tab"
+                contentDescription = "Create a new tab"
+                shapeAppearanceModel = ShapeAppearanceModel.builder()
+                    .setAllCorners(CornerFamily.ROUNDED, 48f)
+                    .build()
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    setMargins(0, dpToPx(8), 0, 0)
+                }
+                setOnClickListener {
+                    onNewTabClicked()
+                    dismiss()
+                }
+            }
+            root.addView(newTabButton)
+            return
+        }
+
         for ((position, entry) in visible.withIndex()) {
             val (index, tab) = entry
-            val baseLabel = if (tab.title.isEmpty()) {
-                if (tab.currentUrl.isEmpty()) {
+            val baseLabel = if (tab.title.isBlank()) {
+                if (tab.currentUrl.isBlank()) {
                     "New Tab"
                 } else {
-                    val domain = SafeNavigationUrl.domainLabel(
-                        SafeNavigationUrl.produce(tab.currentUrl),
-                    )
-                    if (domain.isEmpty()) "New Tab" else domain
+                    val domain = runCatching {
+                        SafeNavigationUrl.domainLabel(
+                            SafeNavigationUrl.produce(tab.currentUrl),
+                        )
+                    }.getOrDefault("")
+                    if (domain.isBlank()) "New Tab" else domain
                 }
             } else {
                 tab.title
@@ -266,9 +560,15 @@ class TabsSheet(
             }
 
             val tabButton = MaterialButton(ctx).apply {
-                text = label
+                // Spec 4.1 neutral selectable item: title/domain fallback with
+                // a stable selected marker for the active tab. Order/count
+                // come from the same visible list; tap reuses switchToTab.
+                val isActive = tab.id.toString() == activeTabId
+                text = if (isActive && !selectionMode) "● $label" else label
                 contentDescription = if (selectionMode) {
                     if (selected) "Selected tab $label" else "Not selected tab $label"
+                } else if (isActive) {
+                    "Selected tab $label"
                 } else {
                     "Select tab $label"
                 }

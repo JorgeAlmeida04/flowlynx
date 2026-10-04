@@ -512,6 +512,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     /** Invoking Back/Forward control for focus-return on history dismiss. */
     private var historyInvokerViewId: Int = R.id.btn_back
 
+    /** Invoking tab-badge control for focus-return on switcher dismiss. */
+    private var tabsInvokerViewId: Int = R.id.btn_tabs
+
     /**
      * Spec 3.4 single ordered Activity Back handler: cancel the expanded
      * editor first, else dismiss the open sheet, else go back in page
@@ -1957,7 +1960,20 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         quality: com.flowlynx.browser.recovery.RecoveryQuality?,
     ): String? = coordinator.loadingTextFor(quality)
 
+    /**
+     * Spec 4.1 dual-mode switcher entry: badge tap and dock UP swipe land
+     * here. One bottom sheet (adaptive side sheet at >=600 dp) with a
+     * persistent Compact List / Visual Cards toggle and neutral selectable
+     * items. Replaces any open overlay via [showSingleSheet]; dismiss
+     * restores focus without changing selection or spawning sessions.
+     */
     override fun onTabsClick() {
+        // Remember the invoker for focus-return on dismiss. The toolbar badge
+        // is the canonical invoker; dock UP swipes fall back to it as well.
+        try {
+            tabsInvokerViewId = findViewById<View>(R.id.btn_tabs)?.id ?: R.id.btn_tabs
+        } catch (_: Exception) {
+        }
         val workspace = try {
             coordinator.activeWorkspace()
         } catch (_: Exception) {
@@ -1968,115 +1984,152 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         } catch (_: Exception) {
             emptyList()
         }
-        val sheet = TabsSheet(
-            tabs = workspace.tabs,
-            onTabSelected = { index ->
-                coordinator.switchToTab(index)
-                attachActiveSession()
-                refreshToolbar()
-            },
-            onNewTabClicked = {
-                coordinator.createTab()
-                attachActiveSession()
-                refreshToolbar()
-            },
-            onTabClosed = { index ->
-                val closingActive =
-                    index == coordinator.activeWorkspace().activeTabIndex
-                val closingSession = coordinator.activeWorkspace().tabs.getOrNull(index)?.session
-                coordinator.closeTab(index)
-                if (closingActive && closingSession != null && geckoView.session === closingSession) {
-                    try {
-                        geckoView.releaseSession()
+        val prefs = coordinator.appPreferences
+        lifecycleScope.launch {
+            // Resolved global mode for sheet init; unknown/blank -> COMPACT_LIST.
+            val initialMode = try {
+                prefs?.resolvedTabSwitcherMode()
+            } catch (_: Exception) {
+                null
+            } ?: AppPreferences.DEFAULT_TAB_SWITCHER_MODE
+            if (isFinishing || isDestroyed) return@launch
+            val activeId = try {
+                coordinator.activeTabOrNull()?.id?.toString()
+            } catch (_: Exception) {
+                null
+            }
+            val sheet = TabsSheet(
+                tabs = workspace.tabs,
+                onTabSelected = { index ->
+                    coordinator.switchToTab(index)
+                    attachActiveSession()
+                    refreshToolbar()
+                },
+                onNewTabClicked = {
+                    coordinator.createTab()
+                    attachActiveSession()
+                    refreshToolbar()
+                },
+                onTabClosed = { index ->
+                    val closingActive =
+                        index == coordinator.activeWorkspace().activeTabIndex
+                    val closingSession = coordinator.activeWorkspace().tabs.getOrNull(index)?.session
+                    coordinator.closeTab(index)
+                    if (closingActive && closingSession != null && geckoView.session === closingSession) {
+                        try {
+                            geckoView.releaseSession()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    attachActiveSession()
+                    refreshToolbar()
+                    showUndoSnackbar()
+                },
+                onTabDuplicated = { index ->
+                    coordinator.duplicateTab(index)
+                    attachActiveSession()
+                    refreshToolbar()
+                },
+                onTabMoved = { from, to ->
+                    coordinator.moveTab(from, to)
+                    refreshToolbar()
+                },
+                onCloseAllClicked = {
+                    val activeSession = coordinator.activeTabOrNull()?.session
+                    coordinator.closeAllTabs()
+                    // Detach the released foreground view; empty workspace keeps URL focus.
+                    if (activeSession != null) {
+                        try {
+                            if (geckoView.session === activeSession) geckoView.releaseSession()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    attachActiveSession()
+                    refreshToolbar()
+                    showUndoSnackbar()
+                },
+                onPinTab = { index ->
+                    val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
+                    if (tab != null) {
+                        coordinator.pinTab(tab.id)
+                        attachActiveSession()
+                        refreshToolbar()
+                    }
+                },
+                onUnpinTab = { index ->
+                    // Unpin resolves the original tab even from a shared entry:
+                    // shared rows are separate, so the index is always owned here.
+                    val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
+                    if (tab != null) {
+                        coordinator.unpinTab(tab.id)
+                        refreshToolbar()
+                    }
+                },
+                onRetryTab = { index ->
+                    val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
+                    if (tab != null) {
+                        coordinator.retryDestination(tab.id)
+                        attachActiveSession()
+                        refreshToolbar()
+                    }
+                },
+                onMoveSingleRequest = { index ->
+                    val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
+                    if (tab != null) {
+                        showMovePicker(listOf(tab.id), moveLabelFor(tab))
+                    }
+                },
+                onMoveBatchRequest = { indices ->
+                    val ws = coordinator.activeWorkspace()
+                    val ids = indices.mapNotNull { ws.tabs.getOrNull(it)?.id }
+                    if (ids.isNotEmpty()) {
+                        val label = if (ids.size == 1) {
+                            moveLabelFor(ws.tabs.first { it.id == ids[0] })
+                        } else {
+                            "${ids.size} tabs"
+                        }
+                        showMovePicker(ids, label)
+                    }
+                },
+                pinnedEntries = pins,
+                onOpenPin = { tabId ->
+                    val uuid = try {
+                        java.util.UUID.fromString(tabId)
                     } catch (_: Exception) {
+                        null
                     }
-                }
-                attachActiveSession()
-                refreshToolbar()
-                showUndoSnackbar()
-            },
-            onTabDuplicated = { index ->
-                coordinator.duplicateTab(index)
-                attachActiveSession()
-                refreshToolbar()
-            },
-            onTabMoved = { from, to ->
-                coordinator.moveTab(from, to)
-                refreshToolbar()
-            },
-            onCloseAllClicked = {
-                val activeSession = coordinator.activeTabOrNull()?.session
-                coordinator.closeAllTabs()
-                // Detach the released foreground view; empty workspace keeps URL focus.
-                if (activeSession != null) {
-                    try {
-                        if (geckoView.session === activeSession) geckoView.releaseSession()
-                    } catch (_: Exception) {
+                    if (uuid != null) {
+                        coordinator.openSharedPin(uuid)
+                        attachActiveSession()
+                        refreshToolbar()
                     }
-                }
-                attachActiveSession()
-                refreshToolbar()
-                showUndoSnackbar()
-            },
-            onPinTab = { index ->
-                val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
-                if (tab != null) {
-                    coordinator.pinTab(tab.id)
-                    attachActiveSession()
-                    refreshToolbar()
-                }
-            },
-            onUnpinTab = { index ->
-                // Unpin resolves the original tab even from a shared entry:
-                // shared rows are separate, so the index is always owned here.
-                val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
-                if (tab != null) {
-                    coordinator.unpinTab(tab.id)
-                    refreshToolbar()
-                }
-            },
-            onRetryTab = { index ->
-                val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
-                if (tab != null) {
-                    coordinator.retryDestination(tab.id)
-                    attachActiveSession()
-                    refreshToolbar()
-                }
-            },
-            onMoveSingleRequest = { index ->
-                val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
-                if (tab != null) {
-                    showMovePicker(listOf(tab.id), moveLabelFor(tab))
-                }
-            },
-            onMoveBatchRequest = { indices ->
-                val ws = coordinator.activeWorkspace()
-                val ids = indices.mapNotNull { ws.tabs.getOrNull(it)?.id }
-                if (ids.isNotEmpty()) {
-                    val label = if (ids.size == 1) {
-                        moveLabelFor(ws.tabs.first { it.id == ids[0] })
-                    } else {
-                        "${ids.size} tabs"
+                },
+                isPrivateWorkspace = workspace.isPrivate,
+                initialSwitcherMode = initialMode,
+                activeTabId = activeId,
+                onSwitcherModeChanged = { next ->
+                    // Global persistence only: mode tokens, never search
+                    // input, titles, URLs, or previews.
+                    lifecycleScope.launch {
+                        runCatching { prefs?.setTabSwitcherMode(next) }
                     }
-                    showMovePicker(ids, label)
-                }
-            },
-            pinnedEntries = pins,
-            onOpenPin = { tabId ->
-                val uuid = try {
-                    java.util.UUID.fromString(tabId)
-                } catch (_: Exception) {
-                    null
-                }
-                if (uuid != null) {
-                    coordinator.openSharedPin(uuid)
-                    attachActiveSession()
-                    refreshToolbar()
-                }
-            },
-            isPrivateWorkspace = workspace.isPrivate,
-        )
-        showSingleSheet(sheet, "TabsSheet")
+                },
+                onDismissed = { focusTabsInvoker() },
+            )
+            showSingleSheet(sheet, "TabsSheet")
+        }
+    }
+
+    /** Focus returns to the badge invoker on switcher dismiss. */
+    private fun focusTabsInvoker() {
+        runOnUiThread {
+            try {
+                val view = findViewById<View>(tabsInvokerViewId)
+                    ?: findViewById<View>(android.R.id.content)
+                view?.requestFocus()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     /**

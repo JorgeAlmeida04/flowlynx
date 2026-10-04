@@ -42,6 +42,8 @@ class AppPreferences(private val context: Context) {
         const val SIDE_RAIL_RIGHT = "RIGHT"
 
         const val DEFAULT_TAB_SWITCHER_MODE = "COMPACT_LIST"
+        const val TAB_SWITCHER_COMPACT_LIST = "COMPACT_LIST"
+        const val TAB_SWITCHER_VISUAL_CARDS = "VISUAL_CARDS"
         const val DEFAULT_EXTERNAL_INTENT_ROUTING = "ACTIVE_WORKSPACE"
 
         /** External-link routing modes: active workspace, designated Inbox, or one-shot prompt. */
@@ -121,6 +123,22 @@ class AppPreferences(private val context: Context) {
         ): String? = if (isPrivate) current else requested
 
         /**
+         * Spec 4.1 switcher-mode sanitizer: unknown/blank values fall back to
+         * `COMPACT_LIST`. Unit-testable with no Android deps. Never persists
+         * titles, URLs, or previews — mode tokens only.
+         */
+        fun sanitizeTabSwitcherMode(raw: String?): String =
+            when (raw?.trim()) {
+                TAB_SWITCHER_COMPACT_LIST -> TAB_SWITCHER_COMPACT_LIST
+                TAB_SWITCHER_VISUAL_CARDS -> TAB_SWITCHER_VISUAL_CARDS
+                else -> TAB_SWITCHER_COMPACT_LIST
+            }
+
+        /** Resolved global mode for sheet init; absent/invalid -> COMPACT_LIST. */
+        fun resolveTabSwitcherMode(stored: String?): String =
+            sanitizeTabSwitcherMode(stored)
+
+        /**
          * Spec 3.5 routing-mode sanitizer: unknown/blank modes fall back to
          * the active workspace. Unit-testable with no Android deps.
          */
@@ -152,7 +170,7 @@ class AppPreferences(private val context: Context) {
         context.flowlynxStore.data.map { it[DEFAULT_INBOX_WORKSPACE_ID] }
 
     val tabSwitcherMode: Flow<String> =
-        context.flowlynxStore.data.map { it[TAB_SWITCHER_MODE] ?: DEFAULT_TAB_SWITCHER_MODE }
+        context.flowlynxStore.data.map { sanitizeTabSwitcherMode(it[TAB_SWITCHER_MODE]) }
 
     val externalIntentRouting: Flow<String> =
         context.flowlynxStore.data.map { it[EXTERNAL_INTENT_ROUTING] ?: DEFAULT_EXTERNAL_INTENT_ROUTING }
@@ -203,7 +221,12 @@ class AppPreferences(private val context: Context) {
         if (next == null) it.remove(DEFAULT_INBOX_WORKSPACE_ID) else it[DEFAULT_INBOX_WORKSPACE_ID] = next
     }
 
-    suspend fun setTabSwitcherMode(mode: String) = editPreferences { it[TAB_SWITCHER_MODE] = mode }
+    /** Resolved read for sheet init; unknown/blank -> COMPACT_LIST. */
+    suspend fun resolvedTabSwitcherMode(): String =
+        resolveTabSwitcherMode(context.flowlynxStore.data.map { it[TAB_SWITCHER_MODE] }.first())
+
+    suspend fun setTabSwitcherMode(mode: String) =
+        editPreferences { it[TAB_SWITCHER_MODE] = sanitizeTabSwitcherMode(mode) }
 
     suspend fun setExternalIntentRouting(routing: String) = editPreferences {
         it[EXTERNAL_INTENT_ROUTING] = sanitizeExternalRouting(routing)

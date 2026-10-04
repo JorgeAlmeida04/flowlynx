@@ -47,4 +47,48 @@ class PreferencesResolveTest {
         assertNull(AppPreferences.resolvePointer(emptyList(), "ws-1"))
         assertNull(AppPreferences.resolvePointer(emptyList(), null))
     }
+
+    @Test
+    fun switcherMode_defaultIsCompactList() {
+        assertEquals("COMPACT_LIST", AppPreferences.DEFAULT_TAB_SWITCHER_MODE)
+        assertEquals("COMPACT_LIST", AppPreferences.TAB_SWITCHER_COMPACT_LIST)
+        assertEquals("VISUAL_CARDS", AppPreferences.TAB_SWITCHER_VISUAL_CARDS)
+        assertEquals("COMPACT_LIST", AppPreferences.resolveTabSwitcherMode(null))
+    }
+
+    @Test
+    fun switcherMode_sanitizeFallback() {
+        assertEquals("COMPACT_LIST", AppPreferences.sanitizeTabSwitcherMode(null))
+        assertEquals("COMPACT_LIST", AppPreferences.sanitizeTabSwitcherMode(""))
+        assertEquals("COMPACT_LIST", AppPreferences.sanitizeTabSwitcherMode("   "))
+        assertEquals("COMPACT_LIST", AppPreferences.sanitizeTabSwitcherMode("GRID"))
+        assertEquals("COMPACT_LIST", AppPreferences.sanitizeTabSwitcherMode("compact_list"))
+        assertEquals("COMPACT_LIST", AppPreferences.sanitizeTabSwitcherMode("COMPACT_LIST"))
+        assertEquals("VISUAL_CARDS", AppPreferences.sanitizeTabSwitcherMode("VISUAL_CARDS"))
+        assertEquals("VISUAL_CARDS", AppPreferences.sanitizeTabSwitcherMode("  VISUAL_CARDS  "))
+    }
+
+    @Test
+    fun switcherMode_resolveRoundTrip() {
+        // Write path funnels through the sanitizer, so only the two valid
+        // tokens ever persist; reads fall back to COMPACT_LIST otherwise.
+        assertEquals(
+            "COMPACT_LIST",
+            AppPreferences.resolveTabSwitcherMode(
+                AppPreferences.sanitizeTabSwitcherMode("UNKNOWN_MODE"),
+            ),
+        )
+        assertEquals(
+            "VISUAL_CARDS",
+            AppPreferences.resolveTabSwitcherMode(
+                AppPreferences.sanitizeTabSwitcherMode("VISUAL_CARDS"),
+            ),
+        )
+        assertEquals(
+            "COMPACT_LIST",
+            AppPreferences.resolveTabSwitcherMode(
+                AppPreferences.sanitizeTabSwitcherMode(null),
+            ),
+        )
+    }
 }
