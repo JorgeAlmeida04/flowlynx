@@ -63,8 +63,44 @@ class TabsSheet(
         /** Cross-fade budget: <=100 ms, 0 ms under reduced motion. */
         const val CROSSFADE_MS = 80L
 
+        /** Tap-select sheet dismiss budget: <=100 ms, 0 ms reduced motion. */
+        const val TAP_SELECT_DISMISS_MS = 100L
+
+        /** Compact row density: fixed minimum height for scanability. */
+        const val COMPACT_ROW_MIN_HEIGHT_DP = 48
+
+        /** Extra height per wrapped text line inside a dense compact row. */
+        const val COMPACT_EXTRA_LINE_DP = 20
+
+        /** Horizontal swipe-to-dismiss fraction of row width. */
+        const val DISMISS_FRACTION = 0.4f
+
+        /** Rows visible without scroll on 6-in 1080p baseline. */
+        const val VISIBLE_ROWS_WITHOUT_SCROLL = 7
+
+        /** Inter-row spacing used for the bounded scroll viewport math. */
+        const val ROW_SPACING_DP = 8
+
+        /** Font scale above which compact rows reflow to two lines. */
+        const val LARGE_FONT_SCALE = 1.3f
+
         fun crossfadeDurationMs(reducedMotion: Boolean): Long =
             if (reducedMotion) 0L else CROSSFADE_MS
+
+        fun tapSelectDismissMs(reducedMotion: Boolean): Long =
+            if (reducedMotion) 0L else TAP_SELECT_DISMISS_MS
+
+        /** Snap-back budget reuses the dismiss budget: 100 ms, 0 ms reduced. */
+        fun snapBackDurationMs(reducedMotion: Boolean): Long =
+            tapSelectDismissMs(reducedMotion)
+
+        /**
+         * Reduced motion honors both the animator scale and the system
+         * transition-animation scale (plus their unreadable/absent states).
+         * Either signal at 0 ms renders 0 ms transitions.
+         */
+        fun isReducedMotionScales(animatorScale: Float?, transitionScale: Float?): Boolean =
+            animatorScale == 0f || transitionScale == 0f
 
         /** Wide (>= 600 dp) presents the same controls as a side sheet. */
         fun isWideLayout(widthDp: Int): Boolean = widthDp >= 600
@@ -79,6 +115,107 @@ class TabsSheet(
                 domainFallback.isNotBlank() -> domainFallback
                 else -> "New Tab"
             }
+
+        /**
+         * Neutral domain-initial fallback glyph (no network fetch, no bitmap).
+         * Prefers the domain initial, then title initial, else "N".
+         */
+        fun fallbackInitial(title: String, domainFallback: String): String {
+            val fromDomain = domainFallback.trim().firstOrNull()
+            if (fromDomain != null && fromDomain.isLetterOrDigit()) {
+                return fromDomain.uppercaseChar().toString()
+            }
+            val fromTitle = title.trim().firstOrNull()
+            if (fromTitle != null && fromTitle.isLetterOrDigit()) {
+                return fromTitle.uppercaseChar().toString()
+            }
+            return "N"
+        }
+
+        /** 40% width dismissal threshold in px for a row of [widthPx]. */
+        fun dismissThresholdPx(widthPx: Int): Float =
+            (widthPx.coerceAtLeast(0) * DISMISS_FRACTION)
+
+        /** True when a horizontal drag of [dxPx] passes the 40% threshold. */
+        fun shouldDismissBySwipe(dxPx: Float, widthPx: Int): Boolean {
+            if (widthPx <= 0) return false
+            if (!dxPx.isFinite()) return false
+            return kotlin.math.abs(dxPx) >= dismissThresholdPx(widthPx)
+        }
+
+        /** Compact rows stay single-line until >130% font scale, then 2 lines. */
+        fun maxLinesForFontScale(fontScale: Float): Int =
+            if (fontScale > LARGE_FONT_SCALE) 2 else 1
+
+        /** True once a drag is horizontal-dominant past touch slop. */
+        fun shouldStartSwipe(dxPx: Float, dyPx: Float, slopPx: Int): Boolean {
+            if (!dxPx.isFinite() || !dyPx.isFinite()) return false
+            val ax = kotlin.math.abs(dxPx)
+            return ax > slopPx.coerceAtLeast(0).toFloat() && ax > kotlin.math.abs(dyPx)
+        }
+
+        /** True once vertical motion dominates an in-progress swipe: bail out. */
+        fun shouldBailToVertical(dxPx: Float, dyPx: Float, slopPx: Int): Boolean {
+            if (!dxPx.isFinite() || !dyPx.isFinite()) return false
+            val ay = kotlin.math.abs(dyPx)
+            return ay > slopPx.coerceAtLeast(0).toFloat() && ay > kotlin.math.abs(dxPx)
+        }
+
+        /** Clamp row translation to +-one row width so rows can't be flung off. */
+        fun clampSwipeTranslation(dxPx: Float, widthPx: Int): Float {
+            if (!dxPx.isFinite()) return 0f
+            if (widthPx <= 0) return dxPx
+            val w = widthPx.toFloat()
+            return dxPx.coerceIn(-w, w)
+        }
+
+        /**
+         * Resolve a stable tab UUID to its current backing index at gesture
+         * completion. Returns -1 when the tab is gone or hidden (pending
+         * delete/dismiss): the caller snaps back instead of closing.
+         */
+        fun resolveBackingIndex(
+            backingIds: List<String>,
+            hiddenIds: Set<String>,
+            tabId: String,
+        ): Int {
+            val index = backingIds.indexOf(tabId)
+            if (index == -1 || tabId in hiddenIds) return -1
+            return index
+        }
+
+        /** Reorder guard: both visible indices must be in range. */
+        fun isValidReorder(fromVisible: Int, toVisible: Int, size: Int): Boolean {
+            if (size <= 1) return false
+            if (fromVisible !in 0 until size) return false
+            if (toVisible !in 0 until size) return false
+            return fromVisible != toVisible
+        }
+
+        /** Estimated compact row height: 48 dp single-line, +20 dp per wrap. */
+        fun compactRowHeightDp(maxLines: Int): Int =
+            COMPACT_ROW_MIN_HEIGHT_DP + ((maxLines - 1).coerceAtLeast(0) * COMPACT_EXTRA_LINE_DP)
+
+        /**
+         * Bounded scroll viewport height (dp) showing >=7 full rows without
+         * scrolling. Scales with the applied max-lines so 7 two-line rows
+         * still fit above 130% font; at 200% scale rows may outgrow the
+         * estimate and fewer rows are allowed. Null when everything fits.
+         */
+        fun rowsViewportHeightDp(visibleCount: Int, maxLines: Int = 1): Int? =
+            if (visibleCount > VISIBLE_ROWS_WITHOUT_SCROLL) {
+                VISIBLE_ROWS_WITHOUT_SCROLL * (compactRowHeightDp(maxLines) + ROW_SPACING_DP)
+            } else {
+                null
+            }
+
+        /** TalkBack Close action label with the same tab-count suffix as rows. */
+        fun closeActionLabel(label: String, countSuffix: String): String =
+            "Close tab $label, $countSuffix"
+
+        /** TalkBack Move Up/Down action label with the tab-count suffix. */
+        fun moveActionLabel(label: String, countSuffix: String, up: Boolean): String =
+            "Move tab $label ${if (up) "up" else "down"}, $countSuffix"
     }
 
     /** Transient batch selection keyed by stable tab UUIDs; never persisted. */
@@ -88,7 +225,11 @@ class TabsSheet(
     private var selectionMode: Boolean = false
 
     private var rootLayout: LinearLayout? = null
+    internal var rowsScroller: android.widget.ScrollView? = null
     private var density: Float = 1f
+
+    /** TalkBack action ids per tab UUID ("$tabId:close/up/down"); test-visible. */
+    internal val rowActionIds = mutableMapOf<String, Int>()
 
     /** Selection/scroll anchors preserved across mode cross-fades. */
     private var anchoredScrollY: Int = 0
@@ -132,6 +273,7 @@ class TabsSheet(
         } catch (_: Exception) {
         }
         rootLayout = null
+        rowsScroller = null
         super.onDestroyView()
     }
 
@@ -152,15 +294,21 @@ class TabsSheet(
         }
     }
 
-    /** True when system/reduced-motion requests 0 ms transitions. */
+    /** True when animator or transition scales request 0 ms transitions. */
     private fun isReducedMotion(): Boolean {
         return try {
-            val scale = android.provider.Settings.Global.getFloat(
-                requireContext().contentResolver,
+            val resolver = requireContext().contentResolver
+            val animator = android.provider.Settings.Global.getFloat(
+                resolver,
                 android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
                 1f,
             )
-            scale == 0f
+            val transition = android.provider.Settings.Global.getFloat(
+                resolver,
+                android.provider.Settings.Global.TRANSITION_ANIMATION_SCALE,
+                1f,
+            )
+            isReducedMotionScales(animator, transition)
         } catch (_: Exception) {
             false
         }
@@ -172,7 +320,7 @@ class TabsSheet(
         if (sanitized == switcherMode) return
         // Anchor: keep batch selection + scroll position across the toggle.
         anchoredScrollY = try {
-            rootLayout?.scrollY ?: 0
+            rowsScroller?.scrollY ?: rootLayout?.scrollY ?: 0
         } catch (_: Exception) {
             0
         }
@@ -206,6 +354,8 @@ class TabsSheet(
         val root = rootLayout ?: return
         val ctx = runCatching { requireContext() }.getOrNull() ?: return
         root.removeAllViews()
+        rowsScroller = null
+        rowActionIds.clear()
         @Suppress("ResourceType")
         val buildRows = {
             buildTabRows(ctx, root)
@@ -213,8 +363,190 @@ class TabsSheet(
         buildRows()
         if (restoreScrollY != 0) {
             try {
-                root.scrollTo(0, restoreScrollY)
+                val scroller = rowsScroller
+                if (scroller != null) {
+                    scroller.post { runCatching { scroller.scrollTo(0, restoreScrollY) } }
+                } else {
+                    root.scrollTo(0, restoreScrollY)
+                }
             } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Resolve a stable tab UUID to its current backing index and run the same
+     * dismissal command as the explicit close button. Returns false when the
+     * tab is gone (caller snaps back). Internal for instrumented tests.
+     */
+    internal fun closeTabById(tabId: String): Boolean {
+        val backingIds = tabs.map { it.id.toString() }
+        val hidden = tabs.filter { it.pendingDelete || it.pendingDismiss }
+            .map { it.id.toString() }.toSet()
+        val current = resolveBackingIndex(backingIds, hidden, tabId)
+        if (current == -1) return false
+        try {
+            onTabClosed(current)
+        } catch (_: Exception) {
+            return false
+        }
+        try {
+            dismiss()
+        } catch (_: Exception) {
+            // Sheet already gone mid-gesture; close still ran.
+        }
+        return true
+    }
+
+    /**
+     * Spec 4.2 horizontal swipe-to-dismiss: past 40% row width the same
+     * [onTabClosed] command + rolling 4000 ms Undo batch runs; subthreshold
+     * or cancel snaps back, and vertical scroll never dismisses. The returned
+     * listener is attached to both the row background and the row's tap
+     * target (button) so swipes starting on either dismiss; clicks still work
+     * because the listener returns false until a horizontal swipe trips, and
+     * consumes the gesture once it does (suppressing the tap).
+     *
+     * The tab is resolved from its stable UUID tag to the *current* backing
+     * index at completion: a tab that vanished mid-gesture snaps back.
+     * Internal for instrumented swipe tests.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    internal fun swipeTouchListener(
+        row: View,
+        tabId: String,
+        reducedMotion: Boolean,
+    ): View.OnTouchListener {
+        val slop = try {
+            android.view.ViewConfiguration.get(row.context).scaledTouchSlop
+        } catch (_: Exception) {
+            (8 * density).toInt().coerceAtLeast(8)
+        }
+        return object : View.OnTouchListener {
+            var downX = 0f
+            var downY = 0f
+            var activePointerId = -1
+            var swiping = false
+
+            fun snapBack(v: View) {
+                val duration = snapBackDurationMs(reducedMotion)
+                if (duration <= 0L) {
+                    v.translationX = 0f
+                } else {
+                    try {
+                        v.animate().translationX(0f).setDuration(duration).start()
+                    } catch (_: Exception) {
+                        v.translationX = 0f
+                    }
+                }
+            }
+
+            fun release(v: View) {
+                try {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                } catch (_: Exception) {
+                }
+            }
+
+            fun complete(v: View, dx: Float) {
+                release(v)
+                if (shouldDismissBySwipe(dx, v.width)) {
+                    // Resolve the UUID tag to the current backing index: the
+                    // build-time position may be stale if tabs changed.
+                    if (!closeTabById(tabId)) {
+                        snapBack(v)
+                    }
+                } else {
+                    snapBack(v)
+                }
+                activePointerId = -1
+                swiping = false
+            }
+
+            override fun onTouch(v: View, event: android.view.MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        try {
+                            v.animate().cancel()
+                        } catch (_: Exception) {
+                        }
+                        activePointerId = event.getPointerId(0)
+                        downX = event.x
+                        downY = event.y
+                        swiping = false
+                        return false
+                    }
+                    android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                        // Extra fingers never hijack the tracked swipe.
+                        return swiping
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        val pointerIndex = event.findPointerIndex(activePointerId)
+                        if (pointerIndex == -1) return false
+                        val dx = event.getX(pointerIndex) - downX
+                        val dy = event.getY(pointerIndex) - downY
+                        if (!swiping) {
+                            if (shouldStartSwipe(dx, dy, slop)) {
+                                swiping = true
+                                try {
+                                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                                } catch (_: Exception) {
+                                }
+                            } else {
+                                return false
+                            }
+                        } else if (shouldBailToVertical(dx, dy, slop)) {
+                            // User turned vertical mid-swipe: hand back to
+                            // the scroll container instead of dismissing.
+                            snapBack(v)
+                            release(v)
+                            activePointerId = -1
+                            swiping = false
+                            return false
+                        }
+                        v.translationX = clampSwipeTranslation(dx, v.width)
+                        return true
+                    }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        val pointerIndex = event.findPointerIndex(activePointerId)
+                        if (!swiping || pointerIndex == -1) {
+                            activePointerId = -1
+                            swiping = false
+                            return false
+                        }
+                        complete(
+                            v,
+                            event.getX(pointerIndex) - downX,
+                        )
+                        return true
+                    }
+                    android.view.MotionEvent.ACTION_POINTER_UP -> {
+                        if (event.getPointerId(event.actionIndex) != activePointerId) {
+                            return swiping
+                        }
+                        if (!swiping) {
+                            activePointerId = -1
+                            return false
+                        }
+                        complete(
+                            v,
+                            event.getX(event.actionIndex) - downX,
+                        )
+                        return true
+                    }
+                    android.view.MotionEvent.ACTION_CANCEL -> {
+                        if (!swiping) {
+                            activePointerId = -1
+                            return false
+                        }
+                        release(v)
+                        snapBack(v)
+                        activePointerId = -1
+                        swiping = false
+                        return true
+                    }
+                    else -> return false
+                }
             }
         }
     }
@@ -472,22 +804,50 @@ class TabsSheet(
             return
         }
 
+        // --- Spec 4.2 dense compact rows in a bounded scroll viewport. ---
+        // >=7 full >=48 dp rows visible at 6-in 1080p baseline; extra rows
+        // scroll. Scroll position is anchored across mode toggles.
+        val fontScale = try {
+            ctx.resources.configuration.fontScale
+        } catch (_: Exception) {
+            1f
+        }
+        val rowMaxLines = maxLinesForFontScale(fontScale)
+        val reducedMotion = isReducedMotion()
+        val rowsBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        val viewportDp = rowsViewportHeightDp(visible.size, rowMaxLines)
+        val rowsScroll = android.widget.ScrollView(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                if (viewportDp != null) dpToPx(viewportDp) else LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            isFillViewport = false
+            // Never intercept horizontal swipes as vertical scrolls: the row
+            // claims horizontal-dominant gestures via disallow-intercept.
+            addView(rowsBox)
+        }
+        rowsScroller = rowsScroll
+        root.addView(rowsScroll)
+
         for ((position, entry) in visible.withIndex()) {
             val (index, tab) = entry
-            val baseLabel = if (tab.title.isBlank()) {
-                if (tab.currentUrl.isBlank()) {
-                    "New Tab"
-                } else {
-                    val domain = runCatching {
-                        SafeNavigationUrl.domainLabel(
-                            SafeNavigationUrl.produce(tab.currentUrl),
-                        )
-                    }.getOrDefault("")
-                    if (domain.isBlank()) "New Tab" else domain
-                }
+            val domain = if (tab.currentUrl.isBlank()) {
+                ""
             } else {
-                tab.title
+                runCatching {
+                    SafeNavigationUrl.domainLabel(
+                        SafeNavigationUrl.produce(tab.currentUrl),
+                    )
+                }.getOrDefault("")
             }
+            // Volatile only: never persisted, never the full URL/query.
+            val baseLabel = neutralLabel(tab.title, domain)
             val qualitySuffix = ResidentPoolPolicy.suspendLabelSuffix(
                 tab.session != null,
                 tab.recoveryQuality,
@@ -512,10 +872,23 @@ class TabsSheet(
             }
             val label = baseLabel + qualitySuffix + recoverySuffix
             val selected = tab.id.toString() in selectedIds
+            val isActiveRow = tab.id.toString() == activeTabId
+            // TalkBack identity/count/selection/recovery in one announcement.
+            val countSuffix = "tab ${position + 1} of ${visible.size}"
+            val rowIdentityDesc = if (selectionMode) {
+                if (selected) "Selected tab $label, $countSuffix" else "Not selected tab $label, $countSuffix"
+            } else if (isActiveRow) {
+                "Selected tab $label, $countSuffix"
+            } else {
+                "Select tab $label, $countSuffix"
+            }
 
             val tabRow = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                // Stable UUID rendering: tag follows the tab id, never position.
+                tag = tab.id.toString()
+                minimumHeight = dpToPx(COMPACT_ROW_MIN_HEIGHT_DP)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -560,18 +933,20 @@ class TabsSheet(
             }
 
             val tabButton = MaterialButton(ctx).apply {
-                // Spec 4.1 neutral selectable item: title/domain fallback with
-                // a stable selected marker for the active tab. Order/count
-                // come from the same visible list; tap reuses switchToTab.
-                val isActive = tab.id.toString() == activeTabId
-                text = if (isActive && !selectionMode) "● $label" else label
-                contentDescription = if (selectionMode) {
-                    if (selected) "Selected tab $label" else "Not selected tab $label"
-                } else if (isActive) {
-                    "Selected tab $label"
-                } else {
-                    "Select tab $label"
-                }
+                // Spec 4.2 dense compact item: title/domain fallback with the
+                // active dot as the single active marker (no text prefix).
+                // Order/count come from the same visible list; tap reuses
+                // switchToTab and dismisses <=100 ms (0 ms reduced motion).
+                // No sessions opened/closed here.
+                text = label
+                contentDescription = rowIdentityDesc
+                // Stable UUID tag so tests can find the labeled button.
+                tag = tab.id.toString()
+                minimumHeight = dpToPx(COMPACT_ROW_MIN_HEIGHT_DP)
+                // >130% font reflows to 2 lines; baseline stays single-line.
+                maxLines = rowMaxLines
+                isSingleLine = rowMaxLines == 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 shapeAppearanceModel = ShapeAppearanceModel.builder()
                     .setAllCorners(CornerFamily.ROUNDED, 48f)
                     .build()
@@ -601,10 +976,83 @@ class TabsSheet(
                 }
             }
 
+            // Favicon slot: neutral domain-initial fallback only (no fetch,
+            // no bitmap, no persistence). Decorative; the button announces.
+            val faviconFallback = TextView(ctx).apply {
+                text = fallbackInitial(tab.title, domain)
+                contentDescription = null
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                gravity = Gravity.CENTER
+                textSize = 14f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(dpToPx(32), dpToPx(32)).apply {
+                    setMargins(0, 0, dpToPx(8), 0)
+                }
+            }
+            // Active dot: visible marker for the foreground tab (decorative;
+            // selection is announced by the button description).
+            val activeDot = TextView(ctx).apply {
+                text = "●"
+                contentDescription = null
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                textSize = 8f
+                visibility = if (isActiveRow && !selectionMode) View.VISIBLE else View.INVISIBLE
+                layoutParams = LinearLayout.LayoutParams(dpToPx(16), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    setMargins(0, 0, dpToPx(4), 0)
+                }
+            }
+            tabRow.addView(faviconFallback)
+            tabRow.addView(activeDot)
             tabRow.addView(tabButton)
 
+            if (!selectionMode) {
+                // Swipe starts on the row background or the tap target; each
+                // view gets its own listener driving the shared row offset.
+                tabRow.setOnTouchListener(
+                    swipeTouchListener(tabRow, tab.id.toString(), reducedMotion),
+                )
+                tabButton.setOnTouchListener(
+                    swipeTouchListener(tabRow, tab.id.toString(), reducedMotion),
+                )
+                // TalkBack Close/Move equivalents live on the labeled button
+                // (the reachable announced control), with tab-count suffixes.
+                try {
+                    rowActionIds["${tab.id}:close"] =
+                        androidx.core.view.ViewCompat.addAccessibilityAction(
+                            tabButton,
+                            closeActionLabel(label, countSuffix),
+                        ) { _, _ ->
+                            closeTabById(tab.id.toString())
+                            true
+                        }
+                    if (isValidReorder(position, position - 1, visible.size)) {
+                        rowActionIds["${tab.id}:up"] =
+                            androidx.core.view.ViewCompat.addAccessibilityAction(
+                                tabButton,
+                                moveActionLabel(label, countSuffix, true),
+                            ) { _, _ ->
+                                onTabMoved(position, position - 1)
+                                dismiss()
+                                true
+                            }
+                    }
+                    if (isValidReorder(position, position + 1, visible.size)) {
+                        rowActionIds["${tab.id}:down"] =
+                            androidx.core.view.ViewCompat.addAccessibilityAction(
+                                tabButton,
+                                moveActionLabel(label, countSuffix, false),
+                            ) { _, _ ->
+                                onTabMoved(position, position + 1)
+                                dismiss()
+                                true
+                            }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+
             if (selectionMode) {
-                root.addView(tabRow)
+                rowsBox.addView(tabRow)
                 // Inline retry stays out of selection mode (simplified actions).
                 continue
             }
@@ -806,7 +1254,10 @@ class TabsSheet(
 
             val closeBtn = MaterialButton(ctx).apply {
                 text = "X"
-                contentDescription = "Close tab $label"
+                // Explicit close shares identical semantics with swipe
+                // dismissal: same onTabClosed command + rolling Undo batch,
+                // and the same TalkBack Close equivalence.
+                contentDescription = "Close tab $label, $countSuffix"
                 tooltipText = contentDescription
                 shapeAppearanceModel = ShapeAppearanceModel.builder()
                     .setAllCorners(CornerFamily.ROUNDED, 48f)
@@ -828,7 +1279,7 @@ class TabsSheet(
             tabRow.addView(moveUpBtn)
             tabRow.addView(moveDownBtn)
             tabRow.addView(closeBtn)
-            root.addView(tabRow)
+            rowsBox.addView(tabRow)
         }
 
         // --- Selection-mode action row: count, Move, Cancel. ---
