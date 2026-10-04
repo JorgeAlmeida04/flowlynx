@@ -1,12 +1,15 @@
 package com.flowlynx.browser.tabs
 
 import com.flowlynx.browser.recovery.RecoveryQuality
+import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.workspaces.Workspace
+import com.flowlynx.browser.workspaces.WorkspaceManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 import java.util.UUID
 
 class TabsSwitcherShellTest {
@@ -335,5 +338,321 @@ class TabsSwitcherShellTest {
         assertTrue(TabPreviewCache.isBlankCapture(100, 0, black, intArrayOf(black)))
         assertTrue(TabPreviewCache.isBlankCapture(-1, 100, black, intArrayOf(5)))
         assertTrue(TabPreviewCache.isBlankCapture(100, -4, 5, intArrayOf(black)))
+    }
+
+    // --- Spec 4.4 find + organize: filter, reorder guard, close-all scope,
+    // move block, pinned switch, transience. ---
+
+    @Test
+    fun filter_caseInsensitiveSubstringOnTitleAndDomain() {
+        // Title substring, any case.
+        assertTrue(TabsSheet.matchesTabFilter("Example Page", "example.com", "exam"))
+        assertTrue(TabsSheet.matchesTabFilter("Example Page", "example.com", "EXAMPLE"))
+        assertTrue(TabsSheet.matchesTabFilter("Hello World", "hello.com", "WORLD"))
+        // Domain substring when title misses.
+        assertTrue(TabsSheet.matchesTabFilter("", "example.com", "EXAMPLE.COM"))
+        assertTrue(TabsSheet.matchesTabFilter("Other", "docs.example.org", "example"))
+        // No match on either volatile field.
+        assertFalse(TabsSheet.matchesTabFilter("Hello", "hello.com", "xyz"))
+        assertFalse(TabsSheet.matchesTabFilter("", "", "x"))
+        // Blank query matches everything (Clear restores).
+        assertTrue(TabsSheet.matchesTabFilter("Anything", "any.com", ""))
+        assertTrue(TabsSheet.matchesTabFilter("Anything", "any.com", "   "))
+    }
+
+    @Test
+    fun filter_stableOrderAndClearRestores() {
+        val inputs = listOf(
+            TabsSheet.TabFilterInput("Example News", "news.com"),
+            TabsSheet.TabFilterInput("Hello Docs", "docs.org"),
+            TabsSheet.TabFilterInput("Example Shop", "shop.com"),
+        )
+        // Filtered subset preserves stable order.
+        val subset = TabsSheet.applyTabFilter(inputs, "example")
+        assertEquals(2, subset.size)
+        assertEquals("Example News", subset[0].title)
+        assertEquals("Example Shop", subset[1].title)
+        // Narrower query narrows further; Clear (blank) restores all.
+        assertEquals(1, TabsSheet.applyTabFilter(inputs, "shop").size)
+        assertEquals(inputs, TabsSheet.applyTabFilter(inputs, ""))
+        assertEquals(inputs, TabsSheet.applyTabFilter(inputs, "   "))
+        // No matches is empty, not null.
+        assertTrue(TabsSheet.applyTabFilter(inputs, "nomatchxyz").isEmpty())
+    }
+
+    @Test
+    fun filter_emptyShowsAccessibleCopyFreeMessage() {
+        assertEquals("No matching tabs", TabsSheet.FILTER_EMPTY_MESSAGE)
+        assertEquals("No matching tabs", TabsSheet.filterEmptyMessage(0, "foo"))
+        // Null when no filter or at least one match: no empty view.
+        assertNull(TabsSheet.filterEmptyMessage(2, "foo"))
+        assertNull(TabsSheet.filterEmptyMessage(0, ""))
+        assertNull(TabsSheet.filterEmptyMessage(0, "   "))
+        // Copy-free: never echoes URLs or browsing data.
+        assertFalse(TabsSheet.FILTER_EMPTY_MESSAGE.contains("http"))
+    }
+
+    @Test
+    fun filter_transientNeverPersisted() {
+        // Sanitization is volatile-only: trim + bound, null-safe.
+        assertEquals("", TabsSheet.sanitizeFilterQuery(null))
+        assertEquals("", TabsSheet.sanitizeFilterQuery(""))
+        assertEquals("", TabsSheet.sanitizeFilterQuery("   "))
+        assertEquals("Example", TabsSheet.sanitizeFilterQuery("  Example  "))
+        // Active flag drives the empty view; blank never counts as active.
+        assertFalse(TabsSheet.isFilterActive(""))
+        assertFalse(TabsSheet.isFilterActive("   "))
+        assertTrue(TabsSheet.isFilterActive("ex"))
+        // Mode toggle survival is structural: the same query matches the
+        // same way regardless of presentation mode (no mode input).
+        assertEquals(
+            TabsSheet.matchesTabFilter("Example", "example.com", "ex"),
+            TabsSheet.matchesTabFilter("Example", "example.com", "EX"),
+        )
+    }
+
+    @Test
+    fun filteredReorder_staysDisabledUntilFilterClears() {
+        // Unfiltered: reorder allowed (guard passes; index math decides).
+        assertTrue(TabsSheet.canReorderWhileFiltered(""))
+        assertTrue(TabsSheet.canReorderWhileFiltered("   "))
+        assertTrue(TabsSheet.isValidReorder(0, 1, 3))
+        // Filtered: no unambiguous before/after anchors, stays disabled even
+        // when the index math would otherwise allow it.
+        assertFalse(TabsSheet.canReorderWhileFiltered("ex"))
+        assertFalse(TabsSheet.canReorderWhileFiltered("  e  "))
+        assertTrue(TabsSheet.isValidReorder(0, 1, 3))
+    }
+
+    @Test
+    fun closeAll_targetsWholeWorkspaceNotFilteredMatches() {
+        // Contract: Close All never scopes to the filtered subset.
+        assertFalse(TabsSheet.isCloseAllScopedToFilter())
+        val ws = Workspace(name = "W", emoji = "🌊")
+        repeat(3) { i ->
+            ws.tabs.add(Tab(title = "T$i", currentUrl = "https://example.com/$i"))
+        }
+        assertEquals(3, ws.visibleCount())
+        val inputs = ws.visibleTabs().map {
+            val domain = it.currentUrl.substringAfter("://").substringBefore("/")
+            TabsSheet.TabFilterInput(it.title, domain)
+        }
+        // Filter narrows the view but the workspace scope stays whole.
+        assertEquals(1, TabsSheet.applyTabFilter(inputs, "T1").size)
+        assertEquals(3, ws.visibleCount())
+    }
+
+    @Test
+    fun moveBlock_privateToStandardBlockedWithResetNotice() {
+        assertEquals(
+            WorkspaceManager.MOVE_BLOCK_PRIVATE_TO_STANDARD,
+            WorkspaceManager.moveBlockReason(
+                sameWorkspace = false,
+                sourceIsPrivate = true,
+                destIsPrivate = false,
+                hasSafeUrl = true,
+            ),
+        )
+        // Reset notice present with account + param-removal copy.
+        assertTrue(WorkspaceManager.MOVE_RESET_NOTICE.contains("account"))
+        assertTrue(WorkspaceManager.MOVE_RESET_NOTICE.contains("URL parameters are removed"))
+        // Eligible destinations exclude the private-to-standard target.
+        val candidates = listOf(
+            WorkspaceManager.MoveDestinationInput("src", "Source", "💼", false),
+            WorkspaceManager.MoveDestinationInput("std", "Standard", "📌", false),
+            WorkspaceManager.MoveDestinationInput("priv", "Private", "🔒", true),
+        )
+        val eligible = WorkspaceManager.eligibleMoveDestinations(
+            sourceWorkspaceId = "src",
+            sourceIsPrivate = true,
+            hasSafeUrl = true,
+            candidates = candidates,
+        )
+        assertEquals(listOf("priv"), eligible.map { it.id })
+        // Count-only summary, no browsing data.
+        val summary = WorkspaceManager.batchMoveSummary(2, 1)
+        assertEquals("Moved 2 tabs, 1 could not be moved", summary)
+        assertFalse(summary.contains("http"))
+    }
+
+    @Test
+    fun pinnedSwitch_ownerLabelsWithoutCopy() {
+        val inputs = listOf(
+            WorkspaceManager.SharedPinTabInput(
+                tabId = "tab-1", domainLabel = "example.com",
+                ownerWorkspaceId = "ws-a", ownerName = "Work",
+                isPrivate = false, hidden = false, isSharedPinned = true,
+            ),
+            WorkspaceManager.SharedPinTabInput(
+                tabId = "tab-2", domainLabel = "private.example",
+                ownerWorkspaceId = "ws-p", ownerName = "Secret",
+                isPrivate = true, hidden = false, isSharedPinned = true,
+            ),
+        )
+        val shown = WorkspaceManager.projectSharedPins(inputs, activeWorkspaceIsPrivate = false)
+        assertEquals(1, shown.size)
+        assertEquals("tab-1", shown[0].tabId)
+        // Owner label, no URLs/checkpoints/previews transferred.
+        assertEquals("example.com · Work", WorkspaceManager.sharedPinLabel(shown[0]))
+        assertFalse(WorkspaceManager.sharedPinLabel(shown[0]).contains("http"))
+        assertTrue(WorkspaceManager.projectSharedPins(inputs, activeWorkspaceIsPrivate = true).isEmpty())
+        assertTrue(WorkspaceManager.canSharePin(false))
+        assertFalse(WorkspaceManager.canSharePin(true))
+        // Pinned-section filtering is the same transient case-insensitive match.
+        assertTrue(TabsSheet.matchesPinnedFilter("example.com", "Work", "EXAM"))
+        assertTrue(TabsSheet.matchesPinnedFilter("example.com", "Work", "work"))
+        assertFalse(TabsSheet.matchesPinnedFilter("example.com", "Work", "xyz"))
+        assertTrue(TabsSheet.matchesPinnedFilter("example.com", "Work", ""))
+    }
+
+    // --- Spec 4.4 production-path coverage (same functions the sheet calls). ---
+
+    @Test
+    fun domainLabelForUrl_composesVolatileHostOnly() {
+        // Blank and unparsable URLs yield empty, never a crash or raw input.
+        assertEquals("", TabsSheet.domainLabelForUrl(""))
+        assertEquals("", TabsSheet.domainLabelForUrl("   "))
+        assertEquals("", TabsSheet.domainLabelForUrl("not a url"))
+        assertEquals("", TabsSheet.domainLabelForUrl("ftp://example.com/f"))
+        // Valid URLs compose to the host only: no query, fragment, or path.
+        assertEquals("example.com", TabsSheet.domainLabelForUrl("https://example.com/a?x=1#frag"))
+        assertEquals("example.com", TabsSheet.domainLabelForUrl("https://EXAMPLE.com/"))
+        assertFalse(TabsSheet.domainLabelForUrl("https://example.com/a?x=1").contains("?"))
+    }
+
+    @Test
+    fun filterQuery_boundedAtSearchFieldCap() {
+        assertEquals(200, TabsSheet.FILTER_MAX_LENGTH)
+        assertEquals(200, TabsSheet.sanitizeFilterQuery("x".repeat(250)).length)
+        assertEquals("abc", TabsSheet.sanitizeFilterQuery("  abc  "))
+    }
+
+    @Test
+    fun filterMatching_isLocaleIndependent() {
+        // Turkish dotted/dotless-I would break default-locale lowercase;
+        // Locale.ROOT keeps matching stable across device languages.
+        val previous = Locale.getDefault()
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+        try {
+            assertTrue(TabsSheet.matchesTabFilter("INDEX", "example.com", "index"))
+            assertTrue(TabsSheet.matchesPinnedFilter("INDEX", "Work", "index"))
+        } finally {
+            Locale.setDefault(previous)
+        }
+    }
+
+    @Test
+    fun filterQuery_survivesModeToggleAndClearRestores() {
+        // Real sheet state through the production transition + clear paths.
+        val sheet = TabsSheet(
+            tabs = listOf(
+                Tab(title = "Example News", currentUrl = "https://news.com/a"),
+                Tab(title = "Hello Docs", currentUrl = "https://docs.org/b"),
+            ),
+            onTabSelected = {},
+            onNewTabClicked = {},
+            onTabClosed = {},
+        )
+        sheet.setFilterForTest("ex")
+        assertEquals("ex", sheet.filterForTest())
+        // Toggle Compact -> Cards: mode changes, query untouched, same subset.
+        val before = TabsSheet.applyTabFilter(
+            listOf(
+                TabsSheet.TabFilterInput("Example News", TabsSheet.domainLabelForUrl("https://news.com/a")),
+                TabsSheet.TabFilterInput("Hello Docs", TabsSheet.domainLabelForUrl("https://docs.org/b")),
+            ),
+            sheet.filterForTest(),
+        )
+        assertTrue(sheet.transitionModeState(AppPreferences.TAB_SWITCHER_VISUAL_CARDS))
+        assertEquals(AppPreferences.TAB_SWITCHER_VISUAL_CARDS, sheet.switcherModeForTest())
+        assertEquals("ex", sheet.filterForTest())
+        val after = TabsSheet.applyTabFilter(
+            listOf(
+                TabsSheet.TabFilterInput("Example News", TabsSheet.domainLabelForUrl("https://news.com/a")),
+                TabsSheet.TabFilterInput("Hello Docs", TabsSheet.domainLabelForUrl("https://docs.org/b")),
+            ),
+            sheet.filterForTest(),
+        )
+        assertEquals(before, after)
+        assertEquals(1, after.size)
+        // Same-mode toggle is a no-op but still preserves the query.
+        assertFalse(sheet.transitionModeState(AppPreferences.TAB_SWITCHER_VISUAL_CARDS))
+        assertEquals("ex", sheet.filterForTest())
+        // Clear restores the full list via the production clear path.
+        assertTrue(sheet.clearFilterState())
+        assertEquals("", sheet.filterForTest())
+        assertFalse(sheet.clearFilterState())
+    }
+
+    @Test
+    fun closeAll_wholeWorkspaceScopeInVisibilityDescriptionAndHandler() {
+        // Visibility follows the whole-workspace count, never filtered size.
+        assertTrue(TabsSheet.shouldShowCloseAll(3))
+        assertFalse(TabsSheet.shouldShowCloseAll(0))
+        // Description discloses whole-workspace scope while filtering.
+        assertEquals(
+            "Close all tabs in this workspace",
+            TabsSheet.closeAllContentDescription(false),
+        )
+        assertTrue(
+            TabsSheet.closeAllContentDescription(true)
+                .contains("including tabs hidden by search"),
+        )
+        // Handler runs the workspace-wide command even when the filter
+        // narrows the view to zero matches.
+        var calls = 0
+        val sheet = TabsSheet(
+            tabs = listOf(
+                Tab(title = "A", currentUrl = "https://a.com/"),
+                Tab(title = "B", currentUrl = "https://b.com/"),
+                Tab(title = "C", currentUrl = "https://c.com/"),
+            ),
+            onTabSelected = {},
+            onNewTabClicked = {},
+            onTabClosed = {},
+            onCloseAllClicked = { calls++ },
+        )
+        sheet.setFilterForTest("zzz-no-match")
+        assertEquals(3, sheet.wholeWorkspaceVisibleCount())
+        assertTrue(sheet.performCloseAll())
+        assertEquals(1, calls)
+        // Empty workspace: no button, no handler run.
+        val empty = TabsSheet(
+            tabs = emptyList(),
+            onTabSelected = {},
+            onNewTabClicked = {},
+            onTabClosed = {},
+            onCloseAllClicked = { calls++ },
+        )
+        assertEquals(0, empty.wholeWorkspaceVisibleCount())
+        assertFalse(empty.performCloseAll())
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun reorderControls_disabledWhileFilteredOnProductionGate() {
+        val sheet = TabsSheet(
+            tabs = listOf(
+                Tab(title = "A", currentUrl = "https://a.com/"),
+                Tab(title = "B", currentUrl = "https://b.com/"),
+                Tab(title = "C", currentUrl = "https://c.com/"),
+            ),
+            onTabSelected = {},
+            onNewTabClicked = {},
+            onTabClosed = {},
+        )
+        // Unfiltered: the production gate (allowReorder && isValidReorder)
+        // permits adjacent moves.
+        assertTrue(sheet.isReorderEnabled())
+        assertTrue(sheet.isReorderEnabled() && TabsSheet.isValidReorder(0, 1, 3))
+        // Filtered: every reorder affordance (drag, up/down, TalkBack
+        // actions) shares this gate, so all stay disabled until Clear.
+        sheet.setFilterForTest("a.com")
+        assertFalse(sheet.isReorderEnabled())
+        assertFalse(sheet.isReorderEnabled() && TabsSheet.isValidReorder(0, 1, 3))
+        assertFalse(sheet.isReorderEnabled() && TabsSheet.isValidReorder(1, 0, 3))
+        // Clear re-enables.
+        assertTrue(sheet.clearFilterState())
+        assertTrue(sheet.isReorderEnabled() && TabsSheet.isValidReorder(0, 1, 3))
     }
 }

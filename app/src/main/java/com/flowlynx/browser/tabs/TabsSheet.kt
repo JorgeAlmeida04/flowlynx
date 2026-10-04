@@ -19,6 +19,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.shape.CornerFamily
 import com.google.android.material.shape.ShapeAppearanceModel
+import java.util.Locale
 
 /**
  * Tab management surface (story 2.5): owned-tab rows with Pin/Unpin,
@@ -266,13 +267,131 @@ class TabsSheet(
         /** TalkBack Move Up/Down action label with the tab-count suffix. */
         fun moveActionLabel(label: String, countSuffix: String, up: Boolean): String =
             "Move tab $label ${if (up) "up" else "down"}, $countSuffix"
+
+        // --- Spec 4.4 transient filter + organization guards (pure-JVM). ---
+        //
+        // Filtering is local, case-insensitive substring on volatile
+        // titles/domains, transient (never persisted/logged), and survives
+        // mode toggle within the surface. Close All always targets the whole
+        // active workspace, never the filtered subset. Filtered reorder stays
+        // disabled until the filter clears (no unambiguous before/after
+        // anchors while filtered).
+
+        /** Accessible empty-results text; copy-free, no browsing data. */
+        const val FILTER_EMPTY_MESSAGE: String = "No matching tabs"
+
+        /** Accessible search field description. */
+        const val FILTER_HINT: String = "Search tabs"
+
+        /** Hard cap shared by the search field LengthFilter and sanitize. */
+        const val FILTER_MAX_LENGTH: Int = 200
+
+        /** View tag for the transient search field (focus-restore lookup). */
+        const val SEARCH_INPUT_TAG: String = "tabs_sheet_search_input"
+
+        /** Volatile-only sanitization: trim + bound length, never persisted/logged. */
+        fun sanitizeFilterQuery(raw: String?): String {
+            if (raw.isNullOrEmpty()) return ""
+            return raw.trim().take(FILTER_MAX_LENGTH)
+        }
+
+        /** True when a non-blank filter is active. */
+        fun isFilterActive(query: String): Boolean = query.trim().isNotEmpty()
+
+        /**
+         * Local real-time match: case-insensitive substring on volatile
+         * title or domain. Blank query matches everything (Clear restores).
+         * Locale.ROOT so casing never depends on the device language.
+         */
+        fun matchesTabFilter(title: String, domain: String, query: String): Boolean {
+            val q = query.trim().lowercase(Locale.ROOT)
+            if (q.isEmpty()) return true
+            return title.lowercase(Locale.ROOT).contains(q) ||
+                domain.lowercase(Locale.ROOT).contains(q)
+        }
+
+        /** Pinned-section match on volatile domain label or owner name. */
+        fun matchesPinnedFilter(domainLabel: String, ownerName: String, query: String): Boolean {
+            val q = query.trim().lowercase(Locale.ROOT)
+            if (q.isEmpty()) return true
+            return domainLabel.lowercase(Locale.ROOT).contains(q) ||
+                ownerName.lowercase(Locale.ROOT).contains(q)
+        }
+
+        /**
+         * Filtered-reorder guard: reorder is allowed only with no active
+         * filter. While filtered, positions lack unambiguous before/after
+         * anchors, so controls stay disabled until the filter clears.
+         */
+        fun canReorderWhileFiltered(query: String): Boolean = query.trim().isEmpty()
+
+        /**
+         * Accessible empty-results message when a filter is active but
+         * nothing matches. Null when no message should show (no filter, or
+         * at least one match). Never includes browsing data.
+         */
+        fun filterEmptyMessage(filteredCount: Int, query: String): String? {
+            if (!isFilterActive(query)) return null
+            if (filteredCount != 0) return null
+            return FILTER_EMPTY_MESSAGE
+        }
+
+        /** Close All scope: always the whole active workspace, never filtered matches. */
+        fun isCloseAllScopedToFilter(): Boolean = false
+
+        /** Close All visibility: whole-workspace count, never the filtered subset. */
+        fun shouldShowCloseAll(visibleCount: Int): Boolean = visibleCount > 0
+
+        /**
+         * Close All TalkBack scope cue. The visible label stays "Close All";
+         * while filtering the description discloses whole-workspace scope.
+         */
+        fun closeAllContentDescription(filterActive: Boolean): String =
+            if (filterActive) {
+                "Close all tabs in this workspace, including tabs hidden by search"
+            } else {
+                "Close all tabs in this workspace"
+            }
+
+        /**
+         * Volatile domain label for one URL: safe-URL host or empty. Never
+         * the full URL/query, never persisted. The exact composition the
+         * sheet rows, cards, and filter share.
+         */
+        fun domainLabelForUrl(currentUrl: String): String {
+            if (currentUrl.isBlank()) return ""
+            return runCatching {
+                SafeNavigationUrl.domainLabel(
+                    SafeNavigationUrl.produce(currentUrl),
+                )
+            }.getOrDefault("")
+        }
+
+        /** Filtered subset preserving stable order; blank query returns all. */
+        fun applyTabFilter(inputs: List<TabFilterInput>, query: String): List<TabFilterInput> {
+            if (!isFilterActive(query)) return inputs
+            return inputs.filter { matchesTabFilter(it.title, it.domain, query) }
+        }
     }
+
+    /** Data-only filter input so the matrix stays unit-testable. */
+    data class TabFilterInput(
+        val title: String,
+        val domain: String,
+    )
 
     /** Transient batch selection keyed by stable tab UUIDs; never persisted. */
     private val selectedIds = LinkedHashSet<String>()
 
     /** Explicit `Select tabs` mode; tapping toggles selection without opening. */
     private var selectionMode: Boolean = false
+
+    /**
+     * Spec 4.4 transient filter query: volatile RAM-only, never persisted,
+     * logged, or written to saved state. Survives Compact<->Cards toggle
+     * (switchMode never clears it) and Clear restores the full list.
+     */
+    private var filterQuery: String = ""
 
     private var rootLayout: LinearLayout? = null
     internal var rowsScroller: android.widget.ScrollView? = null
@@ -368,17 +487,18 @@ class TabsSheet(
 
     /** Persist + cross-fade to the new mode, preserving anchors. */
     private fun switchMode(next: String) {
-        val sanitized = AppPreferences.sanitizeTabSwitcherMode(next)
-        if (sanitized == switcherMode) return
         // Anchor: keep batch selection + scroll position across the toggle.
-        anchoredScrollY = try {
+        // Spec 4.4: filterQuery is volatile and survives the toggle untouched
+        // (transitionModeState never assigns it).
+        val currentScroll = try {
             rowsScroller?.scrollY ?: cardsScroller?.scrollY ?: rootLayout?.scrollY ?: 0
         } catch (_: Exception) {
             0
         }
-        switcherMode = sanitized
+        if (!transitionModeState(next)) return
+        anchoredScrollY = currentScroll
         try {
-            onSwitcherModeChanged(sanitized)
+            onSwitcherModeChanged(switcherMode)
         } catch (_: Exception) {
         }
         val duration = crossfadeDurationMs(isReducedMotion())
@@ -425,6 +545,67 @@ class TabsSheet(
             } catch (_: Exception) {
             }
         }
+    }
+
+    /**
+     * Volatile domain label for one tab: safe-URL domain or empty. Never the
+     * full URL/query, never persisted. Shared by compact, cards, and filter.
+     */
+    private fun domainFor(tab: Tab): String = domainLabelForUrl(tab.currentUrl)
+
+    /**
+     * Pure mode state transition shared by [switchMode] and tests: sanitize
+     * the next mode and assign it. [filterQuery] is deliberately untouched so
+     * the transient filter survives Compact<->Cards toggles.
+     */
+    internal fun transitionModeState(next: String): Boolean {
+        val sanitized = AppPreferences.sanitizeTabSwitcherMode(next)
+        if (sanitized == switcherMode) return false
+        switcherMode = sanitized
+        return true
+    }
+
+    /** Test-only writer for the transient filter (sanitized like typing). */
+    internal fun setFilterForTest(query: String) {
+        filterQuery = sanitizeFilterQuery(query)
+    }
+
+    /** Test-only reader for the transient filter. */
+    internal fun filterForTest(): String = filterQuery
+
+    /** Test-only reader for the current switcher mode. */
+    internal fun switcherModeForTest(): String = switcherMode
+
+    /**
+     * Clear the transient filter (Clear button path). Returns true when
+     * anything was cleared; the caller repopulates to restore the full list.
+     */
+    internal fun clearFilterState(): Boolean {
+        if (filterQuery.isEmpty()) return false
+        filterQuery = ""
+        return true
+    }
+
+    /** Reorder affordance gate used by every reorder control. */
+    internal fun isReorderEnabled(): Boolean = canReorderWhileFiltered(filterQuery)
+
+    /** Whole-workspace visible count backing Close All (never filtered). */
+    internal fun wholeWorkspaceVisibleCount(): Int =
+        tabs.count { !it.pendingDelete && !it.pendingDismiss }
+
+    /**
+     * Close All handler decision on whole-workspace scope: runs the existing
+     * workspace-wide command and reports whether it ran. The caller dismisses
+     * the sheet afterwards. Headless-safe (no dismiss here) for tests.
+     */
+    internal fun performCloseAll(): Boolean {
+        if (!shouldShowCloseAll(wholeWorkspaceVisibleCount())) return false
+        try {
+            onCloseAllClicked()
+        } catch (_: Exception) {
+            return false
+        }
+        return true
     }
 
     /**
@@ -692,10 +873,111 @@ class TabsSheet(
         toggleRow.addView(visualBtn)
         root.addView(toggleRow)
 
+        // --- Spec 4.4 transient search header: local case-insensitive
+        // title/domain filter, volatile only (never persisted/logged), kept
+        // across Compact<->Cards toggle via [filterQuery]. Clear restores. ---
+        val filterActive = isFilterActive(filterQuery)
+        val allowReorder = isReorderEnabled()
+        val searchRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                setMargins(0, 0, 0, dpToPx(8))
+            }
+        }
+        val searchInput = android.widget.EditText(ctx).apply {
+            tag = SEARCH_INPUT_TAG
+            hint = FILTER_HINT
+            contentDescription = FILTER_HINT
+            setSingleLine(true)
+            // Filter-style input with no personalized learning: transient
+            // query text must never feed keyboards, history, or saved state.
+            inputType = (
+                android.text.InputType.TYPE_CLASS_TEXT or
+                    android.text.InputType.TYPE_TEXT_VARIATION_FILTER
+                )
+            imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            isSaveEnabled = false
+            filters = arrayOf(android.text.InputFilter.LengthFilter(FILTER_MAX_LENGTH))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            minimumHeight = dpToPx(48)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(0, 0, dpToPx(8), 0)
+            }
+            setText(filterQuery)
+            setSelection(text?.length ?: 0)
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    val next = sanitizeFilterQuery(s?.toString())
+                    if (next == filterQuery) return
+                    filterQuery = next
+                    // Keep the list scroll anchor across filter keystrokes.
+                    val savedScroll = try {
+                        rowsScroller?.scrollY ?: cardsScroller?.scrollY ?: 0
+                    } catch (_: Exception) {
+                        0
+                    }
+                    populate(restoreScrollY = savedScroll)
+                    // Restore focus to the recreated search field so typing
+                    // continues without dismissal; selection stays at the end.
+                    try {
+                        val recreated =
+                            root.findViewWithTag<android.widget.EditText>(SEARCH_INPUT_TAG)
+                        recreated?.requestFocus()
+                        recreated?.setSelection(recreated.text?.length ?: 0)
+                    } catch (_: Exception) {
+                    }
+                }
+            })
+        }
+        searchRow.addView(searchInput)
+        searchRow.addView(
+            MaterialButton(ctx).apply {
+                text = "Clear"
+                contentDescription = "Clear search"
+                insetTop = 0
+                insetBottom = 0
+                minimumHeight = dpToPx(48)
+                isEnabled = filterActive
+                setOnClickListener {
+                    val savedScroll = try {
+                        rowsScroller?.scrollY ?: cardsScroller?.scrollY ?: 0
+                    } catch (_: Exception) {
+                        0
+                    }
+                    if (clearFilterState()) populate(restoreScrollY = savedScroll)
+                }
+            },
+        )
+        root.addView(searchRow)
+
+        // Filtered derivation: stable UUID order from visibleTabs(), local
+        // real-time subset on volatile title/domain. Selection pruning above
+        // uses the full visible set so filtering never drops selection.
+        val filtered = if (!filterActive) {
+            visible
+        } else {
+            visible.filter { (_, tab) ->
+                matchesTabFilter(tab.title, domainFor(tab), filterQuery)
+            }
+        }
+        val filteredPins = if (isPrivateWorkspace) {
+            emptyList()
+        } else if (!filterActive) {
+            pinnedEntries
+        } else {
+            pinnedEntries.filter { matchesPinnedFilter(it.domainLabel, it.ownerName, filterQuery) }
+        }
+
         // --- Empty workspace: toggle + empty state with URL entry path. ---
         // No session is opened here; New Tab creates a session-less tab and
         // focuses URL input via the host callback.
-        if (visible.isEmpty() && (pinnedEntries.isEmpty() || isPrivateWorkspace)) {
+        if (visible.isEmpty() && (pinnedEntries.isEmpty() || isPrivateWorkspace) && !filterActive) {
             root.addView(
                 TextView(ctx).apply {
                     text = "No tabs open"
@@ -706,8 +988,24 @@ class TabsSheet(
             )
         }
 
+        // Accessible empty-results message when the filter matches nothing.
+        // Never echoes titles/URLs; Clear restores the full list.
+        val emptyMessage = filterEmptyMessage(filtered.size + filteredPins.size, filterQuery)
+        if (emptyMessage != null) {
+            root.addView(
+                TextView(ctx).apply {
+                    text = emptyMessage
+                    contentDescription = emptyMessage
+                    textSize = 14f
+                    setPadding(0, dpToPx(4), 0, dpToPx(8))
+                },
+            )
+        }
+
         // --- Shared Pinned section (standard workspaces only). ---
-        if (!isPrivateWorkspace && pinnedEntries.isNotEmpty()) {
+        // Spec 4.4: filtered by the same transient query; tap switches to the
+        // owning workspace/account via the existing command (no copy).
+        if (!isPrivateWorkspace && filteredPins.isNotEmpty()) {
             root.addView(
                 TextView(ctx).apply {
                     text = "Pinned"
@@ -717,7 +1015,7 @@ class TabsSheet(
                     setPadding(0, 0, 0, dpToPx(4))
                 },
             )
-            for (entry in pinnedEntries) {
+            for (entry in filteredPins) {
                 val label = WorkspaceManager.sharedPinLabel(entry)
                 val row = LinearLayout(ctx).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -803,7 +1101,9 @@ class TabsSheet(
         // text with TalkBack status. Stable order/count from the same visible
         // list + stable ids; tap selects via the existing switchToTab command
         // path and 40% swipe / close share the same Undo dismissal command;
-        // no sessions are opened, activated, or closed here. ---
+        // no sessions are opened, activated, or closed here.
+        // Spec 4.4: grid renders the transient filtered subset; reorder has no
+        // card affordance while filtered (guard lives on rows). ---
         if (switcherMode == AppPreferences.TAB_SWITCHER_VISUAL_CARDS && !selectionMode) {
             val reducedMotion = isReducedMotion()
             val grid = android.widget.GridLayout(ctx).apply {
@@ -813,23 +1113,15 @@ class TabsSheet(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                 )
             }
-            for ((position, entry) in visible.withIndex()) {
+            for ((position, entry) in filtered.withIndex()) {
                 val tab = entry.second
                 val tabId = tab.id.toString()
-                val domain = if (tab.currentUrl.isBlank()) {
-                    ""
-                } else {
-                    runCatching {
-                        SafeNavigationUrl.domainLabel(
-                            SafeNavigationUrl.produce(tab.currentUrl),
-                        )
-                    }.getOrDefault("")
-                }
+                val domain = domainFor(tab)
                 val base = neutralLabel(tab.title, domain)
                 val isActive = tabId == activeTabId
                 val status = cardStatusText(tab.session != null, tab.recoveryQuality)
-                val countSuffix = "tab ${position + 1} of ${visible.size}"
-                val cardDesc = cardContentDescription(base, status, position + 1, visible.size, isActive)
+                val countSuffix = "tab ${position + 1} of ${filtered.size}"
+                val cardDesc = cardContentDescription(base, status, position + 1, filtered.size, isActive)
                 val card = LinearLayout(ctx).apply {
                     orientation = LinearLayout.VERTICAL
                     // Stable UUID rendering: tag follows the tab id, never position.
@@ -1031,7 +1323,7 @@ class TabsSheet(
             }
             // Bounded grid viewport reuses the shared compact cap so very
             // large workspaces scroll instead of mis-measuring the sheet.
-            val cardsViewportDp = rowsViewportHeightDp(visible.size)
+            val cardsViewportDp = rowsViewportHeightDp(filtered.size)
             val gridScroll = android.widget.ScrollView(ctx).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1082,7 +1374,7 @@ class TabsSheet(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             )
         }
-        val viewportDp = rowsViewportHeightDp(visible.size, rowMaxLines)
+        val viewportDp = rowsViewportHeightDp(filtered.size, rowMaxLines)
         val rowsScroll = android.widget.ScrollView(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1096,17 +1388,9 @@ class TabsSheet(
         rowsScroller = rowsScroll
         root.addView(rowsScroll)
 
-        for ((position, entry) in visible.withIndex()) {
+        for ((position, entry) in filtered.withIndex()) {
             val (index, tab) = entry
-            val domain = if (tab.currentUrl.isBlank()) {
-                ""
-            } else {
-                runCatching {
-                    SafeNavigationUrl.domainLabel(
-                        SafeNavigationUrl.produce(tab.currentUrl),
-                    )
-                }.getOrDefault("")
-            }
+            val domain = domainFor(tab)
             // Volatile only: never persisted, never the full URL/query.
             val baseLabel = neutralLabel(tab.title, domain)
             val qualitySuffix = ResidentPoolPolicy.suspendLabelSuffix(
@@ -1135,7 +1419,8 @@ class TabsSheet(
             val selected = tab.id.toString() in selectedIds
             val isActiveRow = tab.id.toString() == activeTabId
             // TalkBack identity/count/selection/recovery in one announcement.
-            val countSuffix = "tab ${position + 1} of ${visible.size}"
+            // Spec 4.4: count reflects the transient filtered subset.
+            val countSuffix = "tab ${position + 1} of ${filtered.size}"
             val rowIdentityDesc = if (selectionMode) {
                 if (selected) "Selected tab $label, $countSuffix" else "Not selected tab $label, $countSuffix"
             } else if (isActiveRow) {
@@ -1171,7 +1456,7 @@ class TabsSheet(
                     }
                 }
                 setOnDragListener { _, event ->
-                    if (selectionMode) {
+                    if (selectionMode || !allowReorder) {
                         false
                     } else if (event.action == DragEvent.ACTION_DROP) {
                         val from = try {
@@ -1286,7 +1571,10 @@ class TabsSheet(
                             closeTabById(tab.id.toString())
                             true
                         }
-                    if (isValidReorder(position, position - 1, visible.size)) {
+                    // Spec 4.4 filtered-reorder guard: no unambiguous
+                    // before/after anchors while filtered, so Move actions
+                    // stay disabled until the filter clears.
+                    if (allowReorder && isValidReorder(position, position - 1, filtered.size)) {
                         rowActionIds["${tab.id}:up"] =
                             androidx.core.view.ViewCompat.addAccessibilityAction(
                                 tabButton,
@@ -1297,7 +1585,7 @@ class TabsSheet(
                                 true
                             }
                     }
-                    if (isValidReorder(position, position + 1, visible.size)) {
+                    if (allowReorder && isValidReorder(position, position + 1, filtered.size)) {
                         rowActionIds["${tab.id}:down"] =
                             androidx.core.view.ViewCompat.addAccessibilityAction(
                                 tabButton,
@@ -1423,7 +1711,13 @@ class TabsSheet(
 
             val dragHandle = MaterialButton(ctx).apply {
                 text = "⠿"
-                contentDescription = "Reorder tab $label. Use move up or down to reorder."
+                // Spec 4.4: while filtered, reorder lacks unambiguous
+                // anchors, so the handle stays disabled until Clear.
+                contentDescription = if (allowReorder) {
+                    "Reorder tab $label. Use move up or down to reorder."
+                } else {
+                    "Reorder unavailable while search is active. Clear search to reorder."
+                }
                 tooltipText = contentDescription
                 shapeAppearanceModel = ShapeAppearanceModel.builder()
                     .setAllCorners(CornerFamily.ROUNDED, 48f)
@@ -1434,10 +1728,12 @@ class TabsSheet(
                 minWidth = 0
                 minimumWidth = 0
                 isFocusable = true
+                isEnabled = allowReorder
                 layoutParams = LinearLayout.LayoutParams(dpToPx(48), dpToPx(48)).apply {
                     setMargins(0, 0, dpToPx(4), 0)
                 }
                 setOnLongClickListener { view ->
+                    if (!allowReorder) return@setOnLongClickListener false
                     val data = ClipData.newPlainText("tab-position", position.toString())
                     view.startDragAndDrop(data, View.DragShadowBuilder(tabRow), null, 0)
                     true
@@ -1467,7 +1763,11 @@ class TabsSheet(
 
             val moveUpBtn = MaterialButton(ctx).apply {
                 text = "↑"
-                contentDescription = "Move tab $label up"
+                contentDescription = if (allowReorder) {
+                    "Move tab $label up"
+                } else {
+                    "Move tab $label up unavailable while search is active"
+                }
                 tooltipText = contentDescription
                 shapeAppearanceModel = ShapeAppearanceModel.builder()
                     .setAllCorners(CornerFamily.ROUNDED, 48f)
@@ -1477,12 +1777,12 @@ class TabsSheet(
                 setPadding(0, 0, 0, 0)
                 minWidth = 0
                 minimumWidth = 0
-                isEnabled = position > 0
+                isEnabled = allowReorder && position > 0
                 layoutParams = LinearLayout.LayoutParams(dpToPx(48), dpToPx(48)).apply {
                     setMargins(0, 0, dpToPx(4), 0)
                 }
                 setOnClickListener {
-                    if (position > 0) {
+                    if (allowReorder && position > 0) {
                         onTabMoved(position, position - 1)
                         dismiss()
                     }
@@ -1491,7 +1791,11 @@ class TabsSheet(
 
             val moveDownBtn = MaterialButton(ctx).apply {
                 text = "↓"
-                contentDescription = "Move tab $label down"
+                contentDescription = if (allowReorder) {
+                    "Move tab $label down"
+                } else {
+                    "Move tab $label down unavailable while search is active"
+                }
                 tooltipText = contentDescription
                 shapeAppearanceModel = ShapeAppearanceModel.builder()
                     .setAllCorners(CornerFamily.ROUNDED, 48f)
@@ -1501,12 +1805,12 @@ class TabsSheet(
                 setPadding(0, 0, 0, 0)
                 minWidth = 0
                 minimumWidth = 0
-                isEnabled = position < visible.size - 1
+                isEnabled = allowReorder && position < filtered.size - 1
                 layoutParams = LinearLayout.LayoutParams(dpToPx(48), dpToPx(48)).apply {
                     setMargins(0, 0, dpToPx(4), 0)
                 }
                 setOnClickListener {
-                    if (position < visible.size - 1) {
+                    if (allowReorder && position < filtered.size - 1) {
                         onTabMoved(position, position + 1)
                         dismiss()
                     }
@@ -1631,10 +1935,13 @@ class TabsSheet(
         }
         root.addView(newTabButton)
 
-        if (visible.isNotEmpty()) {
+        // Spec 4.4: Close All always targets the whole active workspace,
+        // never the filtered subset (isCloseAllScopedToFilter() == false).
+        // The label stays "Close All"; the description discloses scope.
+        if (shouldShowCloseAll(visible.size)) {
             val closeAllButton = MaterialButton(ctx).apply {
                 text = "Close All"
-                contentDescription = "Close all tabs in this workspace"
+                contentDescription = closeAllContentDescription(filterActive)
                 shapeAppearanceModel = ShapeAppearanceModel.builder()
                     .setAllCorners(CornerFamily.ROUNDED, 48f)
                     .build()
@@ -1645,8 +1952,12 @@ class TabsSheet(
                     setMargins(0, dpToPx(8), 0, 0)
                 }
                 setOnClickListener {
-                    onCloseAllClicked()
-                    dismiss()
+                    if (performCloseAll()) {
+                        try {
+                            dismiss()
+                        } catch (_: Exception) {
+                        }
+                    }
                 }
             }
             root.addView(closeAllButton)
