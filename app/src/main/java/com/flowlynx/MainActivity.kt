@@ -18,6 +18,8 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.lifecycleScope
 import com.flowlynx.browser.extensions.ExtensionConsent
 import com.flowlynx.browser.extensions.ExtensionInstaller
+import com.flowlynx.browser.extensions.ExtensionPopupGuard
+import com.flowlynx.browser.extensions.ExtensionPopupSheet
 import com.flowlynx.browser.settings.PoolSettingsRow
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.toolbar.DockCallbacks
@@ -28,6 +30,7 @@ import com.flowlynx.browser.toolbar.NavigationDockConfig
 import com.flowlynx.browser.toolbar.SideRail
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -88,6 +91,52 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private var pendingStaging: java.io.File? = null
     private var pendingPromptResult: GeckoResult<WebExtension.PermissionPromptResponse>? = null
     private val extensionPromptGuard = ExtensionInstaller.SinglePromptGuard()
+    /**
+     * Spec 5.3 single bounded popup: exactly one auxiliary popup session
+     * independent of the browser-tab resident pool. The slot binds one
+     * extension id; [popupOpen] gates the exactly-once Main-thread
+     * deactivate/detach/close so double-teardown is a no-op; [popupGeneration]
+     * fences stale engine callbacks after teardown.
+     */
+    private val extensionPopupSlot = ExtensionPopupGuard.PopupSlot()
+    private var popupSession: GeckoSession? = null
+    private var popupExtensionId: String? = null
+    private var popupOpen: Boolean = false
+    private var popupGeneration: Long = 0L
+    private var popupSheet: ExtensionPopupSheet? = null
+    private var popupGeckoView: GeckoView? = null
+    /** No-popup fallback after `Action.click()`; cancelled when the engine calls back. */
+    private var popupFallbackJob: Job? = null
+    /** Engine-owned actions per extension id; never duplicated or persisted. */
+    private val extensionActions: MutableMap<String, WebExtension.Action> = mutableMapOf()
+    private val extensionById: MutableMap<String, WebExtension> = mutableMapOf()
+    private val extensionPopupActionDelegate = object : WebExtension.ActionDelegate {
+        override fun onBrowserAction(
+            extension: WebExtension,
+            session: GeckoSession?,
+            action: WebExtension.Action,
+        ) {
+            onExtensionAction(extension, action)
+        }
+
+        override fun onPageAction(
+            extension: WebExtension,
+            session: GeckoSession?,
+            action: WebExtension.Action,
+        ) {
+            onExtensionAction(extension, action)
+        }
+
+        override fun onTogglePopup(
+            extension: WebExtension,
+            action: WebExtension.Action,
+        ): GeckoResult<GeckoSession>? = onPopupRequested(extension, action)
+
+        override fun onOpenPopup(
+            extension: WebExtension,
+            action: WebExtension.Action,
+        ): GeckoResult<GeckoSession>? = onPopupRequested(extension, action)
+    }
 
     /**
      * System picker for a local `.xpi`. Picker cancel delivers null and
@@ -452,6 +501,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         extensionConsentDialog = null
         extensionInstallActive = false
         pendingStaging = null
+        // Spec 5.3: Activity loss ends popup ownership. The auxiliary session
+        // deactivates/detaches/closes exactly once on Main; the shared runtime
+        // itself survives in the Application.
+        closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
         if (::toolbarFragment.isInitialized && toolbarFragment.listener === this) {
             toolbarFragment.listener = null
         }
@@ -657,6 +710,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     private fun attachActiveSession() {
+        // Spec 5.3: tab/workspace/selection changes end popup ownership.
+        closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
         rememberWorkspaceSelectionRam()
         attachSession(coordinator.activeTabOrNull()?.session)
         refreshRecoveryUi()
@@ -776,7 +831,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * and move pickers share this lookup so [showSingleSheet] never stacks.
      */
     private fun visibleSheet(): com.google.android.material.bottomsheet.BottomSheetDialogFragment? {
-        val tags = listOf("HistorySheet", "TabsSheet", "WorkspacesSheet", "MoveDestinationSheet")
+        val tags = listOf("HistorySheet", "TabsSheet", "WorkspacesSheet", "MoveDestinationSheet", "ExtensionPopupSheet")
         for (tag in tags) {
             try {
                 val found = supportFragmentManager.findFragmentByTag(tag)
@@ -2170,6 +2225,19 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 ExtensionInstaller.sweepStaleStaging(cacheDir, inFlight)
             }
             val installed = queryInstalledExtensionRows()
+            val installedExts = queryInstalledExtensions()
+            refreshExtensionActionDelegates(installedExts)
+            // Engine-owned rows paired with stable ids for per-row Open
+            // actions; labels only, never duplicated or persisted.
+            val installedRows = installedExts.mapNotNull { ext ->
+                try {
+                    val meta = ext.metaData
+                    val label = ExtensionInstaller.formatInstalledRow(meta.name, ext.id, meta.enabled)
+                    if (label != null) label to ext.id else null
+                } catch (_: Exception) {
+                    null
+                }
+            }
             if (isFinishing || isDestroyed) {
                 extensionDialogShown = false
                 return@launch
@@ -2197,13 +2265,59 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             val installedView = android.widget.TextView(this@MainActivity).apply {
                 text = summary
             }
+            container.addView(installedView)
+            // Per-row Open popup action: one 48 dp button per installed
+            // extension. No toolbar layout change; the popup itself opens in
+            // the single bounded sheet (never stacked here).
+            val density = resources.displayMetrics.density
+            val openLabel = try {
+                getString(R.string.extensions_open_popup)
+            } catch (_: Exception) {
+                "Open"
+            }
+            for ((label, extId) in installedRows) {
+                val rowLayout = android.widget.LinearLayout(this@MainActivity).apply {
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                }
+                val rowText = android.widget.TextView(this@MainActivity).apply {
+                    text = try {
+                        getString(R.string.extensions_installed_row, label)
+                    } catch (_: Exception) {
+                        label
+                    }
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        0,
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                        1f,
+                    )
+                }
+                val openButton = android.widget.Button(this@MainActivity).apply {
+                    text = openLabel
+                    contentDescription = try {
+                        getString(R.string.extensions_popup_open_desc, label)
+                    } catch (_: Exception) {
+                        "Open $label popup"
+                    }
+                    minimumHeight = (48 * density).toInt()
+                    setOnClickListener {
+                        try {
+                            extensionDialog?.dismiss()
+                        } catch (_: Exception) {
+                        }
+                        openExtensionPopup(extId)
+                    }
+                }
+                rowLayout.addView(rowText)
+                rowLayout.addView(openButton)
+                container.addView(rowLayout)
+            }
             val input = android.widget.EditText(this@MainActivity).apply {
                 hint = getString(R.string.extensions_url_hint)
                 setSingleLine(true)
                 inputType = android.text.InputType.TYPE_CLASS_TEXT or
                     android.text.InputType.TYPE_TEXT_VARIATION_URI
             }
-            container.addView(installedView)
             container.addView(input)
             val ublockDesc = android.widget.TextView(this@MainActivity).apply {
                 text = getString(R.string.extensions_ublock_desc)
@@ -2294,6 +2408,353 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 if (!cont.isCompleted) cont.resume(null)
             }
         }
+
+    /** Engine-owned installed extensions; never duplicated or persisted. */
+    private suspend fun queryInstalledExtensions(): List<WebExtension> {
+        return try {
+            suspendInstalledExtensions()
+        } catch (_: Exception) {
+            null
+        } ?: emptyList()
+    }
+
+    /**
+     * Spec 5.3 pinned-engine popup wiring: one shared `ActionDelegate` per
+     * installed extension on the single `FlowlynxApp.runtime`. Never a second
+     * runtime; engine-owned actions are tracked in memory only.
+     */
+    private fun refreshExtensionActionDelegates(extensions: List<WebExtension>) {
+        for (ext in extensions) {
+            try {
+                val id = ext.id ?: continue
+                extensionById[id] = ext
+                ext.setActionDelegate(extensionPopupActionDelegate)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Track the latest engine-owned default action per extension id. */
+    private fun onExtensionAction(extension: WebExtension, action: WebExtension.Action) {
+        try {
+            val id = extension.id ?: return
+            extensionById[id] = extension
+            extensionActions[id] = action
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Per-row Open popup action from the Extensions surface. The stored
+     * engine action click asks the engine for the popup URI; the engine then
+     * calls [onPopupRequested], which opens the single bounded sheet.
+     * Extensions with no known action show a safe notice immediately, and a
+     * click with no engine callback falls back to the same notice.
+     */
+    private fun openExtensionPopup(extensionId: String) {
+        val action = try {
+            extensionActions[extensionId]
+        } catch (_: Exception) {
+            null
+        }
+        if (action == null || !extensionById.containsKey(extensionId)) {
+            Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_UNSUPPORTED)
+            toastShort(getString(R.string.extensions_popup_unsupported))
+            return
+        }
+        val requestGeneration = popupGeneration
+        try {
+            action.click()
+        } catch (_: Exception) {
+            Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_FAILED)
+            toastShort(getString(R.string.extensions_popup_failed))
+            return
+        }
+        // No-popup fallback: an action without a popup URI never calls back.
+        // A stale generation means a popup opened (or another request ran),
+        // so only the unchanged generation with no bound slot shows notice.
+        // The job is cancelled when the engine calls back (or the popup
+        // closes), so a slow engine never fires a spurious notice.
+        try {
+            popupFallbackJob?.cancel()
+        } catch (_: Exception) {
+        }
+        popupFallbackJob = lifecycleScope.launch {
+            try {
+                kotlinx.coroutines.delay(ExtensionPopupGuard.OPEN_FALLBACK_DELAY_MILLIS)
+            } catch (_: Exception) {
+                return@launch
+            }
+            if (isFinishing || isDestroyed) return@launch
+            try {
+                if (coordinator.tabCoordinator.isStaleCallback(popupGeneration, requestGeneration)) return@launch
+                if (extensionPopupSlot.current() == extensionId) return@launch
+                Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_UNSUPPORTED)
+                toastShort(getString(R.string.extensions_popup_unsupported))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Pinned-engine popup delegate: render at most one auxiliary popup
+     * session in the single bounded bottom sheet on the existing runtime.
+     * Runs on Main (open before attach); null means no popup is displayed.
+     */
+    private fun onPopupRequested(
+        extension: WebExtension,
+        action: WebExtension.Action,
+    ): GeckoResult<GeckoSession>? {
+        val extId = try {
+            extension.id
+        } catch (_: Exception) {
+            null
+        }
+        if (extId.isNullOrBlank()) {
+            Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_FAILED)
+            toastShort(getString(R.string.extensions_popup_failed))
+            return null
+        }
+        // The engine called back: a pending no-popup fallback must never fire.
+        try {
+            popupFallbackJob?.cancel()
+        } catch (_: Exception) {
+        }
+        popupFallbackJob = null
+        try {
+            onExtensionAction(extension, action)
+        } catch (_: Exception) {
+        }
+        // Private authorization + secure-window rules gate rendering before
+        // any session opens: standard popups never expose private content.
+        // Private access is default-deny (install path), so a private context
+        // denies until an explicit authorization surface exists.
+        val isPrivateContext = try {
+            val workspace = coordinator.activeWorkspace()
+            val tabPrivate = try {
+                workspace.activeTabOrNull()?.isPrivate == true
+            } catch (_: Exception) {
+                true
+            }
+            ExtensionPopupGuard.isPrivateContext(workspace.isPrivate, tabPrivate)
+        } catch (_: Exception) {
+            true
+        }
+        if (!ExtensionPopupGuard.canRenderPopup(isPrivateContext, allowedInPrivate = false)) {
+            Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_DENIED_PRIVATE)
+            toastShort(getString(R.string.extensions_popup_private_denied))
+            return null
+        }
+        // Exactly one auxiliary popup: replacing dismisses the old sheet and
+        // closes the prior session before another opens; a re-request for the
+        // open popup is a no-op. The old sheet's dismiss callback is
+        // generation-fenced (see showPopupSheet), so replacing never kills
+        // the new popup.
+        val decision = extensionPopupSlot.acquireOrReplace(extId)
+        if (decision is ExtensionPopupGuard.AcquireResult.AlreadyOpen) {
+            val current = popupSession
+            return if (current != null && popupOpen) GeckoResult.fromValue(current) else null
+        }
+        if (decision is ExtensionPopupGuard.AcquireResult.Replaced) {
+            val oldSheet = popupSheet
+            popupSheet = null
+            if (oldSheet != null) {
+                try {
+                    oldSheet.dismissAllowingStateLoss()
+                } catch (_: Exception) {
+                }
+            }
+            teardownPopupSession()
+        }
+        if (decision is ExtensionPopupGuard.AcquireResult.Rejected) {
+            toastShort(getString(R.string.extensions_popup_failed))
+        }
+        ExtensionPopupGuard.outcomeForAcquire(decision)?.let { outcome ->
+            Log.w(extTag, "extension_popup:$outcome")
+        }
+        if (decision is ExtensionPopupGuard.AcquireResult.Rejected) {
+            return null
+        }
+        val session = try {
+            GeckoSession()
+        } catch (_: Exception) {
+            null
+        }
+        if (session == null) {
+            extensionPopupSlot.release(extId)
+            Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_FAILED)
+            toastShort(getString(R.string.extensions_popup_failed))
+            return null
+        }
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onCloseRequest(session: GeckoSession) {
+                // Engine-initiated close (popup JS window.close()).
+                runOnUiThread {
+                    closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
+                }
+            }
+        }
+        try {
+            session.open(coordinator.runtime)
+        } catch (_: Exception) {
+            extensionPopupSlot.release(extId)
+            try {
+                session.close()
+            } catch (_: Exception) {
+            }
+            Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_FAILED)
+            toastShort(getString(R.string.extensions_popup_failed))
+            return null
+        }
+        popupSession = session
+        popupExtensionId = extId
+        popupOpen = true
+        popupGeneration++
+        // FLAG_SECURE precedes the first frame; the gate above already denied
+        // private contexts, so this retains standard state.
+        try {
+            updateSecureFlag()
+        } catch (_: Exception) {
+        }
+        if (!showPopupSheet(extId, session)) {
+            closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_FAILED)
+            toastShort(getString(R.string.extensions_popup_failed))
+            return null
+        }
+        try {
+            session.setActive(true)
+        } catch (_: Exception) {
+            closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_FAILED)
+            toastShort(getString(R.string.extensions_popup_failed))
+            return null
+        }
+        // The engine sets isExtensionPopup and loads the popup URI into the
+        // returned session; attachment above precedes that load.
+        return GeckoResult.fromValue(session)
+    }
+
+    /**
+     * Attach the popup session to a fresh view in the single bounded sheet
+     * via [showSingleSheet]. False when the sheet cannot be shown.
+     */
+    private fun showPopupSheet(extensionId: String, session: GeckoSession): Boolean {
+        return try {
+            val title = try {
+                val label = extensionById[extensionId]?.metaData?.name?.trim()
+                    .takeUnless { it.isNullOrEmpty() } ?: extensionId
+                ExtensionInstaller.formatInstalledRow(label, extensionId, true) ?: extensionId
+            } catch (_: Exception) {
+                extensionId
+            }
+            val closeLabel = try {
+                getString(R.string.extensions_popup_close)
+            } catch (_: Exception) {
+                "Close"
+            }
+            val view = GeckoView(this).apply {
+                contentDescription = title
+            }
+            try {
+                view.setSession(session)
+            } catch (_: Exception) {
+                return false
+            }
+            popupGeckoView = view
+            // Generation-fenced dismissal: only the currently owned sheet may
+            // end the popup. A replaced sheet's late dismiss carries a stale
+            // generation and is a no-op, so replacing never kills the new
+            // popup; teardown itself bumps the generation.
+            val sheetGeneration = popupGeneration
+            val sheet = ExtensionPopupSheet(
+                popupTitle = title,
+                closeLabel = closeLabel,
+                onDismissed = {
+                    if (!coordinator.tabCoordinator.isStaleCallback(popupGeneration, sheetGeneration)) {
+                        closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
+                    }
+                },
+            )
+            sheet.setPopupView(view)
+            popupSheet = sheet
+            showSingleSheet(sheet, "ExtensionPopupSheet")
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Idempotent ownership end: dismissal, tab/workspace switch, disable/
+     * error, or Activity loss. The auxiliary session deactivates/detaches/
+     * closes exactly once on Main; double-teardown is a no-op. Safe to call
+     * from any thread; no popup state is persisted.
+     */
+    private fun closeExtensionPopup(outcome: String) {
+        try {
+            if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+                runOnUiThread { closeExtensionPopup(outcome) }
+                return
+            }
+        } catch (_: Exception) {
+        }
+        if (!popupOpen && popupSession == null && popupSheet == null &&
+            !extensionPopupSlot.isOpen()
+        ) {
+            return
+        }
+        popupGeneration++
+        val owned = popupOpen
+        popupOpen = false
+        try {
+            popupFallbackJob?.cancel()
+        } catch (_: Exception) {
+        }
+        popupFallbackJob = null
+        val id = popupExtensionId
+        popupExtensionId = null
+        extensionPopupSlot.release(id)
+        teardownPopupSession(owned)
+        val sheet = popupSheet
+        popupSheet = null
+        if (sheet != null) {
+            try {
+                sheet.dismissAllowingStateLoss()
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            updateSecureFlag()
+        } catch (_: Exception) {
+        }
+        if (owned || id != null) {
+            Log.w(extTag, "extension_popup:$outcome")
+        }
+    }
+
+    /**
+     * Exactly-once auxiliary session close: deactivate/detach/close on Main.
+     * Runs only when [owned] (the single open binding); stale or repeated
+     * calls detach the view at most, never double-close.
+     */
+    private fun teardownPopupSession(owned: Boolean = popupOpen) {
+        val session = popupSession
+        popupSession = null
+        val view = popupGeckoView
+        popupGeckoView = null
+        try {
+            view?.releaseSession()
+        } catch (_: Exception) {
+        }
+        if (session == null || !owned) return
+        try {
+            session.setActive(false)
+        } catch (_: Exception) {
+        }
+        try {
+            session.close()
+        } catch (_: Exception) {
+        }
+    }
 
     private fun launchXpiPicker() {
         if (extensionInstallActive) {
@@ -2690,6 +3151,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             try {
                 coordinator.runtime.webExtensionController
                     .setAllowedInPrivateBrowsing(extension, false)
+            } catch (_: Exception) {
+            }
+            // Spec 5.3: newly installed extensions join the pinned popup
+            // delegate on the same shared runtime.
+            try {
+                refreshExtensionActionDelegates(listOf(extension))
             } catch (_: Exception) {
             }
         }

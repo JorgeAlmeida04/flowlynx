@@ -117,4 +117,11 @@
     <string name="extensions_ublock_desc">Bundled ad blocker. Installs offline, no download needed.</string>
     <string name="extensions_ublock_already">uBlock Origin is already installed.</string>
     <string name="extensions_ublock_missing">Bundled blocker is missing or invalid.</string>
+    <string name="extensions_open_popup">Open</string>
+    <string name="extensions_installed_row">• %1$s</string>
+    <string name="extensions_popup_open_desc">Open %1$s popup</string>
+    <string name="extensions_popup_close">Close</string>
+    <string name="extensions_popup_private_denied">Popups aren’t available in private browsing.</string>
+    <string name="extensions_popup_unsupported">This extension has no popup on this device.</string>
+    <string name="extensions_popup_failed">Couldn’t open that popup.</string>
 </resources>
