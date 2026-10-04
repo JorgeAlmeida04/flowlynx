@@ -24,6 +24,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.flowlynx.browser.tabs.TabSessionCoordinator
+import com.flowlynx.browser.tabs.TabPreviewCache
 import com.flowlynx.browser.tabs.TabsSheet
 import com.flowlynx.browser.history.HistoryInspector
 import com.flowlynx.browser.history.HistorySheet
@@ -69,6 +70,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         coordinator = application as FlowlynxApp
         coordinator.ensureDefaultWorkspace()
         coordinator.uiCallbacks = this
+        // Spec 4.3: install the bounded RAM-only preview budget before any
+        // capture can run; capture stays disabled until this is configured.
+        try {
+            TabPreviewCache.configure()
+        } catch (_: Exception) {
+        }
 
         geckoView = findViewById(R.id.my_geckoview)
         recoveryStatus = findViewById(R.id.recovery_status)
@@ -427,6 +434,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         // release the old view before attaching/activating the target, so a
         // switch never shows two sessions at once.
         if (current != null && current !== session) {
+            // Spec 4.3: capture the deactivating foreground tab's RAM-only
+            // preview before its pixels leave the view (best-effort; a miss
+            // renders the domain-plus-fallback icon instead).
+            capturePreviewForSession(current)
             try {
                 current.setActive(false)
             } catch (_: Exception) {
@@ -457,6 +468,131 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
     }
 
+    /**
+     * Spec 4.3 preview capture on foreground-tab deactivation: best-effort
+     * RAM-only snapshot of the outgoing view into the preconfigured
+     * byte-budget LRU. Ineligible surfaces (unmeasured, degenerate, no live
+     * tab) or non-truthful pixels (a uniform blank frame) leave the card
+     * without a preview; browsing never blocks.
+     */
+    private fun capturePreviewForSession(outgoing: GeckoSession) {
+        try {
+            if (!TabPreviewCache.isCaptureEnabled) return
+            val tab = findTabBySession(outgoing) ?: return
+            val view = try {
+                if (::geckoView.isInitialized) geckoView else return
+            } catch (_: Exception) {
+                return
+            }
+            val surfaceWidth = try {
+                view.width
+            } catch (_: Exception) {
+                0
+            }
+            val surfaceHeight = try {
+                view.height
+            } catch (_: Exception) {
+                0
+            }
+            if (!TabPreviewCache.isEligibleForCapture(
+                    surfaceWidth,
+                    surfaceHeight,
+                    hasSession = true,
+                    isCaptureEnabled = TabPreviewCache.isCaptureEnabled,
+                )
+            ) {
+                return
+            }
+            val (drawWidth, drawHeight) = TabPreviewCache.scaledDimensions(surfaceWidth, surfaceHeight)
+            if (drawWidth <= 0 || drawHeight <= 0) return
+            // Any capture failure (including OOM) recycles and falls back to
+            // the domain-plus-fallback icon; tab switch never crashes here.
+            val bitmap = try {
+                android.graphics.Bitmap.createBitmap(
+                    drawWidth,
+                    drawHeight,
+                    android.graphics.Bitmap.Config.ARGB_8888,
+                )
+            } catch (_: Throwable) {
+                return
+            } ?: return
+            var drawn = false
+            try {
+                val canvas = android.graphics.Canvas(bitmap)
+                canvas.scale(
+                    drawWidth.toFloat() / surfaceWidth.toFloat(),
+                    drawHeight.toFloat() / surfaceHeight.toFloat(),
+                )
+                view.draw(canvas)
+                drawn = true
+            } catch (_: Throwable) {
+                drawn = false
+            }
+            if (!drawn || isUniformBitmap(bitmap)) {
+                try {
+                    bitmap.recycle()
+                } catch (_: Throwable) {
+                }
+                return
+            }
+            val stored = try {
+                TabPreviewCache.putOnDeactivate(tab.id, bitmap, tab.isPrivate)
+            } catch (_: Throwable) {
+                false
+            }
+            if (!stored) {
+                try {
+                    bitmap.recycle()
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun findTabBySession(session: GeckoSession): com.flowlynx.browser.tabs.Tab? {
+        return try {
+            for (workspace in coordinator.workspaces) {
+                for (tab in workspace.tabs) {
+                    if (tab.session === session) return tab
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Blank-frame guard: a uniform capture carries no page signal (e.g. an
+     * uncomposited surface placeholder), so it is dropped instead of cached
+     * as a misleading preview. Sampling is bounded; the uniformity decision
+     * itself is the pure [TabPreviewCache.isBlankCapture] helper.
+     */
+    private fun isUniformBitmap(bitmap: android.graphics.Bitmap): Boolean {
+        return try {
+            val width = bitmap.width
+            val height = bitmap.height
+            if (width <= 0 || height <= 0) return true
+            val first = bitmap.getPixel(0, 0)
+            val stepX = maxOf(1, width / 32)
+            val stepY = maxOf(1, height / 32)
+            val sampled = ArrayList<Int>(1024)
+            var y = 0
+            while (y < height) {
+                var x = 0
+                while (x < width) {
+                    sampled.add(bitmap.getPixel(x, y))
+                    x += stepX
+                }
+                y += stepY
+            }
+            TabPreviewCache.isBlankCapture(width, height, first, sampled.toIntArray())
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
     private fun attachActiveSession() {
         rememberWorkspaceSelectionRam()
         attachSession(coordinator.activeTabOrNull()?.session)
@@ -469,16 +605,22 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * or active private tab). Fail closed: lookup failure defaults to secure.
      * Ordinary backgrounding retains RAM state (no purge here).
      */
-    private fun updateSecureFlag(forceSecure: Boolean = false) {
+    private fun updateSecureFlag(forceSecure: Boolean = false): Boolean {
         val activePrivate = try {
             val ws = coordinator.workspaces.getOrNull(coordinator.workspaceIndex)
-                ?: return setSecure(true)
+                ?: return try {
+                    setSecure(true)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
             ws.isPrivate || ws.activeTabOrNull()?.isPrivate == true
         } catch (_: Exception) {
             true
         }
         val secure = forceSecure || activePrivate
         setSecure(secure)
+        return secure
     }
 
     private fun setSecure(secure: Boolean) {
@@ -1998,6 +2140,13 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             } catch (_: Exception) {
                 null
             }
+            // Spec 4.3: FLAG_SECURE precedes any private preview rendering in
+            // the cards below; without it private cards show the fallback.
+            val secureEnforced = try {
+                updateSecureFlag()
+            } catch (_: Exception) {
+                false
+            }
             val sheet = TabsSheet(
                 tabs = workspace.tabs,
                 onTabSelected = { index ->
@@ -2107,6 +2256,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 isPrivateWorkspace = workspace.isPrivate,
                 initialSwitcherMode = initialMode,
                 activeTabId = activeId,
+                privatePreviewsSecure = secureEnforced,
                 onSwitcherModeChanged = { next ->
                     // Global persistence only: mode tokens, never search
                     // input, titles, URLs, or previews.

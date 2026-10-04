@@ -49,6 +49,13 @@ class TabsSheet(
     private val activeTabId: String? = null,
     private val onSwitcherModeChanged: (String) -> Unit = {},
     private val onDismissed: () -> Unit = {},
+    /**
+     * Spec 4.3 FLAG_SECURE gate: the host enforces `FLAG_SECURE` before
+     * showing private previews (MainActivity calls `updateSecureFlag()`
+     * before the sheet opens and passes true). When false, private cards
+     * always render the domain-plus-fallback icon even if a bitmap exists.
+     */
+    private val privatePreviewsSecure: Boolean = true,
 ) : BottomSheetDialogFragment() {
 
     /**
@@ -213,6 +220,49 @@ class TabsSheet(
         fun closeActionLabel(label: String, countSuffix: String): String =
             "Close tab $label, $countSuffix"
 
+        /**
+         * Spec 4.3 honest card status from residency + recovery quality.
+         * Residency is never conflated with recovery quality: a live session
+         * is Active, a suspended tab with a checkpoint is Suspended, a
+         * suspended tab with only a safe URL Will reload, and a fresh tab
+         * with no recovery info is Suspended (no reload promised, no
+         * preserved-form claim).
+         */
+        fun cardStatusText(hasSession: Boolean, quality: RecoveryQuality): String =
+            when {
+                hasSession -> "Active"
+                quality == RecoveryQuality.CHECKPOINT -> "Suspended"
+                quality == RecoveryQuality.RELOAD_ONLY -> "Will reload"
+                else -> "Suspended"
+            }
+
+        /**
+         * Spec 4.3 preview-slot decision: domain label plus neutral fallback
+         * icon renders immediately on cache miss, eviction, or post-restart
+         * (no retry loop), and private bitmaps never render unless the host
+         * enforced FLAG_SECURE first.
+         */
+        fun shouldShowCardFallback(
+            hasPreview: Boolean,
+            isPrivate: Boolean,
+            secureEnforced: Boolean,
+        ): Boolean {
+            if (isPrivate && !secureEnforced) return true
+            return !hasPreview
+        }
+
+        /** TalkBack card announcement: identity, recovery status, order. */
+        fun cardContentDescription(
+            label: String,
+            status: String,
+            positionOneBased: Int,
+            count: Int,
+            isActive: Boolean,
+        ): String {
+            val verb = if (isActive) "Selected" else "Select"
+            return "$verb tab $label, $status, tab $positionOneBased of $count"
+        }
+
         /** TalkBack Move Up/Down action label with the tab-count suffix. */
         fun moveActionLabel(label: String, countSuffix: String, up: Boolean): String =
             "Move tab $label ${if (up) "up" else "down"}, $countSuffix"
@@ -226,6 +276,7 @@ class TabsSheet(
 
     private var rootLayout: LinearLayout? = null
     internal var rowsScroller: android.widget.ScrollView? = null
+    internal var cardsScroller: android.widget.ScrollView? = null
     private var density: Float = 1f
 
     /** TalkBack action ids per tab UUID ("$tabId:close/up/down"); test-visible. */
@@ -274,6 +325,7 @@ class TabsSheet(
         }
         rootLayout = null
         rowsScroller = null
+        cardsScroller = null
         super.onDestroyView()
     }
 
@@ -320,7 +372,7 @@ class TabsSheet(
         if (sanitized == switcherMode) return
         // Anchor: keep batch selection + scroll position across the toggle.
         anchoredScrollY = try {
-            rowsScroller?.scrollY ?: rootLayout?.scrollY ?: 0
+            rowsScroller?.scrollY ?: cardsScroller?.scrollY ?: rootLayout?.scrollY ?: 0
         } catch (_: Exception) {
             0
         }
@@ -355,6 +407,7 @@ class TabsSheet(
         val ctx = runCatching { requireContext() }.getOrNull() ?: return
         root.removeAllViews()
         rowsScroller = null
+        cardsScroller = null
         rowActionIds.clear()
         @Suppress("ResourceType")
         val buildRows = {
@@ -363,7 +416,7 @@ class TabsSheet(
         buildRows()
         if (restoreScrollY != 0) {
             try {
-                val scroller = rowsScroller
+                val scroller = rowsScroller ?: cardsScroller
                 if (scroller != null) {
                     scroller.post { runCatching { scroller.scrollTo(0, restoreScrollY) } }
                 } else {
@@ -394,6 +447,32 @@ class TabsSheet(
             dismiss()
         } catch (_: Exception) {
             // Sheet already gone mid-gesture; close still ran.
+        }
+        return true
+    }
+
+    /**
+     * Spec 4.3 tap-select: resolve the stable tab UUID to its current backing
+     * index at tap time and run the existing switch command, dismissing the
+     * sheet synchronously (well within the <=100 ms budget, 0 ms reduced
+     * motion). Returns false when the tab is gone (no selection change).
+     * Internal for instrumented tests.
+     */
+    internal fun selectTabById(tabId: String): Boolean {
+        val backingIds = tabs.map { it.id.toString() }
+        val hidden = tabs.filter { it.pendingDelete || it.pendingDismiss }
+            .map { it.id.toString() }.toSet()
+        val current = resolveBackingIndex(backingIds, hidden, tabId)
+        if (current == -1) return false
+        try {
+            onTabSelected(current)
+        } catch (_: Exception) {
+            return false
+        }
+        try {
+            dismiss()
+        } catch (_: Exception) {
+            // Sheet already gone mid-tap; selection still ran.
         }
         return true
     }
@@ -716,11 +795,17 @@ class TabsSheet(
         }
         root.addView(headerRow)
 
-        // --- Spec 4.1 Visual Cards: 2-column grid of neutral selectable
-        // cards (title/domain fallback, selected marker). Stable order/count
-        // from the same visible list + stable ids; tap selects via the
-        // existing switchToTab command path, no sessions spawned here. ---
+        // --- Spec 4.3 Visual Cards: 2-column scrolling grid of hardened
+        // cards. Each card shows a bounded RAM-only preview slot (bitmap, or
+        // domain label plus neutral fallback icon on miss/eviction/restart),
+        // favicon, volatile title/domain fallback, domain, a >=48 dp close
+        // target, a selected ring, and honest Active/Suspended/Will reload
+        // text with TalkBack status. Stable order/count from the same visible
+        // list + stable ids; tap selects via the existing switchToTab command
+        // path and 40% swipe / close share the same Undo dismissal command;
+        // no sessions are opened, activated, or closed here. ---
         if (switcherMode == AppPreferences.TAB_SWITCHER_VISUAL_CARDS && !selectionMode) {
+            val reducedMotion = isReducedMotion()
             val grid = android.widget.GridLayout(ctx).apply {
                 columnCount = 2
                 layoutParams = LinearLayout.LayoutParams(
@@ -729,7 +814,8 @@ class TabsSheet(
                 )
             }
             for ((position, entry) in visible.withIndex()) {
-                val (index, tab) = entry
+                val tab = entry.second
+                val tabId = tab.id.toString()
                 val domain = if (tab.currentUrl.isBlank()) {
                     ""
                 } else {
@@ -740,20 +826,14 @@ class TabsSheet(
                     }.getOrDefault("")
                 }
                 val base = neutralLabel(tab.title, domain)
-                val isActive = tab.id.toString() == activeTabId
-                val card = MaterialButton(ctx).apply {
-                    text = if (isActive) "● $base" else base
-                    contentDescription = if (isActive) {
-                        "Selected tab $base"
-                    } else {
-                        "Select tab $base"
-                    }
-                    shapeAppearanceModel = ShapeAppearanceModel.builder()
-                        .setAllCorners(CornerFamily.ROUNDED, 48f)
-                        .build()
-                    minimumHeight = dpToPx(96)
-                    insetTop = 0
-                    insetBottom = 0
+                val isActive = tabId == activeTabId
+                val status = cardStatusText(tab.session != null, tab.recoveryQuality)
+                val countSuffix = "tab ${position + 1} of ${visible.size}"
+                val cardDesc = cardContentDescription(base, status, position + 1, visible.size, isActive)
+                val card = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    // Stable UUID rendering: tag follows the tab id, never position.
+                    tag = tabId
                     layoutParams = android.widget.GridLayout.LayoutParams().apply {
                         width = 0
                         columnSpec = android.widget.GridLayout.spec(
@@ -762,6 +842,111 @@ class TabsSheet(
                         )
                         setMargins(dpToPx(4), dpToPx(4), dpToPx(4), dpToPx(4))
                     }
+                }
+                // Preview slot: bounded RAM-only bitmap when present and
+                // allowed, else domain label + neutral fallback icon rendered
+                // immediately (no retry loop; card stays selectable). A
+                // recycled bitmap (post-eviction race) falls back like a miss.
+                val rawBitmap = try {
+                    if (tab.isPrivate && !privatePreviewsSecure) {
+                        null
+                    } else {
+                        TabPreviewCache.get(tab.id)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                val bitmap = try {
+                    if (rawBitmap?.isRecycled == true) null else rawBitmap
+                } catch (_: Exception) {
+                    null
+                }
+                if (!shouldShowCardFallback(bitmap != null, tab.isPrivate, privatePreviewsSecure)) {
+                    val preview = android.widget.ImageView(ctx).apply {
+                        contentDescription = null
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            dpToPx(96),
+                        )
+                        try {
+                            setImageBitmap(bitmap)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    card.addView(preview)
+                } else {
+                    val fallbackBox = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            dpToPx(96),
+                        )
+                    }
+                    fallbackBox.addView(
+                        TextView(ctx).apply {
+                            text = fallbackInitial(tab.title, domain)
+                            contentDescription = null
+                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                            gravity = Gravity.CENTER
+                            textSize = 24f
+                            setTypeface(null, android.graphics.Typeface.BOLD)
+                        },
+                    )
+                    fallbackBox.addView(
+                        TextView(ctx).apply {
+                            text = domain.ifEmpty { "New Tab" }
+                            contentDescription = null
+                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                            gravity = Gravity.CENTER
+                            textSize = 12f
+                            maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                        },
+                    )
+                    card.addView(fallbackBox)
+                }
+                // Title row: favicon slot (neutral initial only, decorative)
+                // plus the select control announcing identity + status + order.
+                val titleRow = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    )
+                }
+                titleRow.addView(
+                    TextView(ctx).apply {
+                        text = fallbackInitial(tab.title, domain)
+                        contentDescription = null
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        gravity = Gravity.CENTER
+                        textSize = 14f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                        layoutParams = LinearLayout.LayoutParams(dpToPx(32), dpToPx(32)).apply {
+                            setMargins(0, 0, dpToPx(8), 0)
+                        }
+                    },
+                )
+                val selectBtn = MaterialButton(ctx).apply {
+                    text = base
+                    contentDescription = cardDesc
+                    // Stable UUID tag so tests can find the labeled button.
+                    tag = tabId
+                    minimumHeight = dpToPx(48)
+                    maxLines = 1
+                    isSingleLine = true
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    insetTop = 0
+                    insetBottom = 0
+                    shapeAppearanceModel = ShapeAppearanceModel.builder()
+                        .setAllCorners(CornerFamily.ROUNDED, 48f)
+                        .build()
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     if (isActive) {
                         try {
                             val ta = context.obtainStyledAttributes(
@@ -774,13 +959,89 @@ class TabsSheet(
                         }
                     }
                     setOnClickListener {
-                        onTabSelected(index)
-                        dismiss()
+                        selectTabById(tabId)
                     }
+                }
+                titleRow.addView(selectBtn)
+                card.addView(titleRow)
+                // Meta row: domain + honest recovery status (decorative; the
+                // select control announces) plus the >=48 dp close target
+                // sharing the same dismissal command as swipe.
+                val metaRow = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    )
+                }
+                metaRow.addView(
+                    TextView(ctx).apply {
+                        text = if (domain.isEmpty()) status else "$domain • $status"
+                        contentDescription = null
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        textSize = 12f
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    },
+                )
+                metaRow.addView(
+                    MaterialButton(ctx).apply {
+                        text = "X"
+                        contentDescription = closeActionLabel(base, countSuffix)
+                        tooltipText = contentDescription
+                        shapeAppearanceModel = ShapeAppearanceModel.builder()
+                            .setAllCorners(CornerFamily.ROUNDED, 48f)
+                            .build()
+                        insetTop = 0
+                        insetBottom = 0
+                        setPadding(0, 0, 0, 0)
+                        minWidth = 0
+                        minimumWidth = 0
+                        layoutParams = LinearLayout.LayoutParams(dpToPx(48), dpToPx(48))
+                        setOnClickListener {
+                            closeTabById(tabId)
+                        }
+                    },
+                )
+                card.addView(metaRow)
+                // 40% swipe on the card or its select target runs the same
+                // Undo dismissal; subthreshold/cancel snaps back and vertical
+                // scroll hands back to the grid scroller (never dismisses).
+                card.setOnTouchListener(
+                    swipeTouchListener(card, tabId, reducedMotion),
+                )
+                selectBtn.setOnTouchListener(
+                    swipeTouchListener(card, tabId, reducedMotion),
+                )
+                // TalkBack Close equivalent on the announced select control.
+                try {
+                    rowActionIds["$tabId:close"] =
+                        androidx.core.view.ViewCompat.addAccessibilityAction(
+                            selectBtn,
+                            closeActionLabel(base, countSuffix),
+                        ) { _, _ ->
+                            closeTabById(tabId)
+                            true
+                        }
+                } catch (_: Exception) {
                 }
                 grid.addView(card)
             }
-            root.addView(grid)
+            // Bounded grid viewport reuses the shared compact cap so very
+            // large workspaces scroll instead of mis-measuring the sheet.
+            val cardsViewportDp = rowsViewportHeightDp(visible.size)
+            val gridScroll = android.widget.ScrollView(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    if (cardsViewportDp != null) dpToPx(cardsViewportDp) else LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+                isFillViewport = false
+                addView(grid)
+            }
+            cardsScroller = gridScroll
+            root.addView(gridScroll)
             // Footer stays shared: New Tab is the URL entry path for empty
             // and populated workspaces alike.
             val newTabButton = MaterialButton(ctx).apply {

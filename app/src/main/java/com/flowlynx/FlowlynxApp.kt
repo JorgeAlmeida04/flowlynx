@@ -21,6 +21,7 @@ import com.flowlynx.browser.storage.SafeNavigationUrl
 import com.flowlynx.browser.storage.TabSnapshot
 import com.flowlynx.browser.storage.WorkspaceEntity
 import com.flowlynx.browser.tabs.Tab
+import com.flowlynx.browser.tabs.TabPreviewCache
 import com.flowlynx.browser.tabs.TabSessionCoordinator
 import com.flowlynx.browser.toolbar.NavigationDockConfig
 import com.flowlynx.browser.workspaces.Workspace
@@ -3245,6 +3246,17 @@ class FlowlynxApp : Application() {
      * retryable tombstones; private purges RAM-only; stale work cannot
      * recreate entries.
      */
+    /**
+     * Spec 4.3: drop a hard-closed tab's RAM-only preview reference. No-op
+     * until the preview budget is configured (JVM unit tests included).
+     */
+    private fun dropTabPreview(tabId: UUID) {
+        try {
+            TabPreviewCache.remove(tabId)
+        } catch (_: Exception) {
+        }
+    }
+
     fun commitPendingDismissals() {
         requireMainThread()
         if (pendingDismissals.isEmpty()) return
@@ -3280,6 +3292,7 @@ class FlowlynxApp : Application() {
             }
             tab.session = null
             clearNavigationAbility(tab.id)
+            dropTabPreview(tab.id)
         }
         notifyToolbarState()
         persistMetadataSnapshot()
@@ -3619,6 +3632,12 @@ class FlowlynxApp : Application() {
                 recoveryStorage?.delete(entry.tab.id.toString())
             } catch (_: Exception) {
             }
+        }
+        // Spec 4.3: a private-workspace close drops every victim preview
+        // reference immediately (RAM-only, like standard hard closes).
+        for (tab in victim.tabs.toList()) dropTabPreview(tab.id)
+        for (entry in pendingDismissals.filter { it.workspaceId == workspaceId }) {
+            dropTabPreview(entry.tab.id)
         }
         pendingDismissals.removeAll { it.workspaceId == workspaceId }
         workspaces.removeAt(position)
@@ -4043,6 +4062,8 @@ class FlowlynxApp : Application() {
             entry.tab.session = null
             clearNavigationAbility(entry.tab.id)
         }
+        // Spec 4.3: a deleted workspace drops every victim preview reference.
+        for (tabId in victimTabIds) dropTabPreview(tabId)
         // Workspace deletes carry no tab Undo window: drop holds outright.
         pendingDismissals.removeAll { it.workspaceId == workspaceId }
         workspaces.removeAt(position)
