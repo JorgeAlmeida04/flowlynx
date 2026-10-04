@@ -42,6 +42,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private lateinit var toolbarFragment: ToolbarFragment
     private var recoveryStatus: android.widget.TextView? = null
     private var emptyRecoveryCard: android.view.View? = null
+    private var recoveryText: android.widget.TextView? = null
+    private var recoveryRetry: android.view.View? = null
+    private var recoveryCached: android.view.View? = null
+    /** Cert dialog identity: shown once per blocked tab/generation. */
+    private var certDialogKey: String? = null
+    private var certDialog: androidx.appcompat.app.AlertDialog? = null
     private var poolDialogShown: Boolean = false
     private var sidebarContainer: android.widget.FrameLayout? = null
     private var sidebarCompose: ComposeView? = null
@@ -67,6 +73,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         geckoView = findViewById(R.id.my_geckoview)
         recoveryStatus = findViewById(R.id.recovery_status)
         emptyRecoveryCard = findViewById(R.id.empty_recovery_card)
+        recoveryText = findViewById(R.id.empty_recovery_text)
+        recoveryRetry = findViewById(R.id.btn_recovery_retry)
+        recoveryCached = findViewById(R.id.btn_recovery_cached)
         sidebarContainer = findViewById(R.id.sidebar_container)
         sidebarCompose = findViewById(R.id.sidebar_compose)
         findViewById<android.view.View>(R.id.btn_recovery_close)?.setOnClickListener {
@@ -75,6 +84,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 toolbarFragment.focusUrlInput()
             } catch (_: Exception) {
             }
+        }
+        findViewById<android.view.View>(R.id.btn_recovery_retry)?.setOnClickListener {
+            onRecoveryRetryClicked()
+        }
+        findViewById<android.view.View>(R.id.btn_recovery_cached)?.setOnClickListener {
+            onRecoveryCachedClicked()
         }
         toolbarFragment =
             supportFragmentManager.findFragmentById(R.id.toolbar_fragment) as ToolbarFragment
@@ -361,6 +376,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         if (::coordinator.isInitialized && coordinator.uiCallbacks === this) {
             coordinator.uiCallbacks = null
         }
+        try {
+            certDialog?.dismiss()
+        } catch (_: Exception) {
+        }
+        certDialog = null
+        certDialogKey = null
         if (::toolbarFragment.isInitialized && toolbarFragment.listener === this) {
             toolbarFragment.listener = null
         }
@@ -852,7 +873,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
     }
 
-    /** Honest loading text by actual recovery quality; empty card when NONE. */
+    /**
+     * Spec 3.6 recovery surfaces: empty emoji/title card, failed-restore
+     * card, offline Retry (+ conditional cached), crash RELOAD TAB, and the
+     * blocking cert warning. Dock/URL/workspace/close stay live on every
+     * surface; one-sheet invariant and ordered Back are untouched.
+     */
     private fun refreshRecoveryUi() {
         val tab = coordinator.activeTabOrNull()
         val quality = tab?.recoveryQuality
@@ -869,9 +895,353 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             quality?.let { coordinator.loadingTextFor(it) }
         }
         showRecoveryLoading(text)
-        val showEmpty = tab != null && tab.session == null &&
-            (quality == null || quality == com.flowlynx.browser.recovery.RecoveryQuality.NONE)
-        showEmptyRecovery(showEmpty)
+        val hasSafe = try {
+            com.flowlynx.browser.storage.SafeNavigationUrl.revalidate(
+                tab?.currentUrl?.ifEmpty { null },
+            ) ?: com.flowlynx.browser.storage.SafeNavigationUrl.revalidate(
+                tab?.recoveryFallbackUrl?.ifEmpty { null },
+            )
+        } catch (_: Exception) {
+            null
+        } != null
+        val surface = com.flowlynx.browser.recovery.ErrorRecovery.selectSurface(
+            hasTab = tab != null,
+            hasSession = hasSession,
+            isOffline = tab?.isOffline == true,
+            isCrashed = tab?.isCrashed == true,
+            certBlocked = tab?.certBlocked == true,
+            restoreFailed = tab?.restoreFailed == true,
+            hasSafeUrl = hasSafe,
+        )
+        when (surface) {
+            com.flowlynx.browser.recovery.ErrorRecovery.Surface.EMPTY -> {
+                setRecoveryCard(
+                    show = true,
+                    text = getString(R.string.recovery_empty_emoji_title) + "\n" +
+                        getString(R.string.recovery_empty_body),
+                    description = getString(R.string.recovery_empty_title),
+                    retryLabel = null,
+                    showCached = false,
+                )
+            }
+            com.flowlynx.browser.recovery.ErrorRecovery.Surface.FAILED_RESTORE -> {
+                // Never claims preserved state; URL input + Close stay usable.
+                setRecoveryCard(
+                    show = true,
+                    text = getString(R.string.recovery_failed_title) + "\n" +
+                        getString(R.string.recovery_failed_body),
+                    description = getString(R.string.recovery_failed_title),
+                    retryLabel = null,
+                    showCached = false,
+                )
+            }
+            com.flowlynx.browser.recovery.ErrorRecovery.Surface.OFFLINE -> {
+                // Bundled local page is loaded in-engine; Retry reloads the
+                // safe destination (only when one resolves), cached only
+                // when actually held.
+                val offerCached = com.flowlynx.browser.recovery.ErrorRecovery
+                    .shouldOfferCachedCopy(tab?.hasCachedCopy == true)
+                val retrySafe = com.flowlynx.browser.recovery.ErrorRecovery.resolveRetryUrl(
+                    tab?.currentUrl, tab?.recoveryFallbackUrl,
+                )
+                setRecoveryCard(
+                    show = true,
+                    text = getString(R.string.recovery_offline_title) + "\n" +
+                        getString(R.string.recovery_offline_body),
+                    description = getString(R.string.recovery_offline_title),
+                    retryLabel = retrySafe?.let { getString(R.string.recovery_retry) },
+                    showCached = offerCached,
+                )
+            }
+            com.flowlynx.browser.recovery.ErrorRecovery.Surface.CRASHED -> {
+                // Identity-preserving RELOAD TAB (no second runtime/session),
+                // offered only when a safe destination resolves.
+                val retrySafe = com.flowlynx.browser.recovery.ErrorRecovery.resolveRetryUrl(
+                    tab?.currentUrl, tab?.recoveryFallbackUrl,
+                )
+                setRecoveryCard(
+                    show = true,
+                    text = getString(R.string.recovery_crash_title) + "\n" +
+                        getString(R.string.recovery_crash_body),
+                    description = getString(R.string.recovery_crash_title),
+                    retryLabel = retrySafe?.let { getString(R.string.recovery_reload_tab) },
+                    showCached = false,
+                )
+            }
+            com.flowlynx.browser.recovery.ErrorRecovery.Surface.CERT_BLOCKED -> {
+                // Tonal blocking warning: safe Go Back + explicit unsafe
+                // Proceed live in the card; the dialog mirrors them once.
+                setRecoveryCard(
+                    show = true,
+                    text = getString(R.string.recovery_cert_title) + "\n" +
+                        getString(R.string.recovery_cert_body),
+                    description = getString(R.string.recovery_cert_title),
+                    retryLabel = getString(R.string.recovery_cert_go_back),
+                    showCached = true,
+                    cachedLabel = getString(R.string.recovery_cert_proceed),
+                )
+                maybeShowCertDialog(tab)
+            }
+            com.flowlynx.browser.recovery.ErrorRecovery.Surface.LIVE -> {
+                setRecoveryCard(show = false)
+            }
+        }
+        // Single dismiss path: leaving the blocked state retires the dialog
+        // key, and a showing dialog is dismissed before the key clears so it
+        // never leaks over live content.
+        if (surface != com.flowlynx.browser.recovery.ErrorRecovery.Surface.CERT_BLOCKED) {
+            if (certDialogKey != null) {
+                try {
+                    certDialog?.dismiss()
+                } catch (_: Exception) {
+                }
+                certDialog = null
+                certDialogKey = null
+            }
+        }
+    }
+
+    /** Single writer for the recovery card: copy, contentDescription, buttons. */
+    private fun setRecoveryCard(
+        show: Boolean,
+        text: String = "",
+        description: String = "",
+        retryLabel: String? = null,
+        showCached: Boolean = false,
+        cachedLabel: String? = null,
+    ) {
+        runOnUiThread {
+            val card = emptyRecoveryCard ?: return@runOnUiThread
+            card.visibility = if (show) android.view.View.VISIBLE else android.view.View.GONE
+            if (!show) return@runOnUiThread
+            try {
+                recoveryText?.text = text
+                if (description.isNotEmpty()) recoveryText?.contentDescription = description
+            } catch (_: Exception) {
+            }
+            try {
+                val retry = recoveryRetry as? android.widget.Button
+                if (retryLabel != null) {
+                    retry?.text = retryLabel
+                    retry?.contentDescription = retryLabel
+                    retry?.tooltipText = retryLabel
+                    retry?.visibility = android.view.View.VISIBLE
+                } else {
+                    retry?.visibility = android.view.View.GONE
+                }
+            } catch (_: Exception) {
+            }
+            try {
+                val cached = recoveryCached as? android.widget.Button
+                val label = cachedLabel ?: try {
+                    getString(R.string.recovery_cached)
+                } catch (_: Exception) {
+                    "View cached version"
+                }
+                if (showCached) {
+                    cached?.text = label
+                    cached?.contentDescription = label
+                    cached?.tooltipText = label
+                    cached?.visibility = android.view.View.VISIBLE
+                } else {
+                    cached?.visibility = android.view.View.GONE
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Recovery Retry button: offline Retry, crash RELOAD, or cert Go Back. */
+    private fun onRecoveryRetryClicked() {
+        val tab = try {
+            coordinator.activeTabOrNull()
+        } catch (_: Exception) {
+            null
+        } ?: return
+        try {
+            when {
+                tab.certBlocked -> {
+                    coordinator.certGoBack(tab.id)
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+                tab.isCrashed -> {
+                    coordinator.reloadCrashedTab(tab.id)
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+                tab.isOffline -> {
+                    coordinator.retryOffline(tab.id)
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+                tab.loadFailed -> {
+                    coordinator.retryDestination(tab.id)
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+                else -> {
+                    try {
+                        toolbarFragment.focusUrlInput()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Cached button: offline cached copy, or explicit unsafe Proceed on cert. */
+    private fun onRecoveryCachedClicked() {
+        val tab = try {
+            coordinator.activeTabOrNull()
+        } catch (_: Exception) {
+            null
+        } ?: return
+        try {
+            if (tab.certBlocked) {
+                // Engine-unsupported bypass stays blocked with explanation.
+                val proceeded = coordinator.certProceed(tab.id)
+                if (!proceeded) {
+                    try {
+                        android.widget.Toast.makeText(
+                            this,
+                            getString(R.string.recovery_cert_unsupported),
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    } catch (_: Exception) {
+                    }
+                }
+                refreshToolbar()
+                return
+            }
+            if (tab.isOffline) {
+                coordinator.openCachedCopy(tab.id)
+                attachActiveSession()
+                refreshToolbar()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Blocking cert warning dialog: Go Back (Recommended) is safe and
+     * default; Proceed (Unsafe) is explicit and stays blocked with an
+     * explanation when the engine cannot bypass. Cancel/dismiss never
+     * bypasses TLS. Shown once per blocked tab/generation.
+     */
+    private fun maybeShowCertDialog(tab: com.flowlynx.browser.tabs.Tab?) {
+        if (tab == null) return
+        val key = tab.id.toString() + ":" + tab.generation
+        if (certDialogKey == key) return
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            // One-sheet invariant: dismiss any open sheet first.
+            try {
+                visibleSheet()?.dismissAllowingStateLoss()
+            } catch (_: Exception) {
+            }
+            certDialogKey = key
+            val domain = try {
+                val safe = com.flowlynx.browser.storage.SafeNavigationUrl.produce(tab.currentUrl)
+                    ?: com.flowlynx.browser.storage.SafeNavigationUrl.revalidate(tab.recoveryFallbackUrl)
+                com.flowlynx.browser.storage.SafeNavigationUrl.domainLabel(safe)
+            } catch (_: Exception) {
+                ""
+            }
+            val message = try {
+                getString(R.string.recovery_cert_body) +
+                    if (domain.isNotEmpty()) "\n$domain" else ""
+            } catch (_: Exception) {
+                "The site’s certificate could not be verified."
+            }
+            try {
+                certDialog?.dismiss()
+            } catch (_: Exception) {
+            }
+            val dialog = MaterialAlertDialogBuilder(this)
+                .setTitle(
+                    try {
+                        getString(R.string.recovery_cert_title)
+                    } catch (_: Exception) {
+                        "This connection is not trusted"
+                    },
+                )
+                .setMessage(message)
+                .setPositiveButton(
+                    try {
+                        getString(R.string.recovery_cert_go_back)
+                    } catch (_: Exception) {
+                        "Go Back (Recommended)"
+                    },
+                ) { d, _ ->
+                    try {
+                        coordinator.certGoBack(tab.id)
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        d.dismiss()
+                    } catch (_: Exception) {
+                    }
+                    certDialogKey = null
+                    certDialog = null
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+                .setNegativeButton(
+                    try {
+                        getString(R.string.recovery_cert_proceed)
+                    } catch (_: Exception) {
+                        "Proceed (Unsafe)"
+                    },
+                ) { d, _ ->
+                    val proceeded = try {
+                        coordinator.certProceed(tab.id)
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (!proceeded) {
+                        try {
+                            android.widget.Toast.makeText(
+                                this,
+                                getString(R.string.recovery_cert_unsupported),
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    // Stays blocked: retain the key exactly like the cancel
+                    // path so the dialog does not loop; the card buttons
+                    // remain the re-entry point.
+                    certDialogKey = key
+                    certDialog = null
+                    try {
+                        d.dismiss()
+                    } catch (_: Exception) {
+                    }
+                    refreshToolbar()
+                }
+                .setOnCancelListener {
+                    try {
+                        coordinator.dismissCertWarning(tab.id)
+                    } catch (_: Exception) {
+                    }
+                    // Cancel never bypasses: the block stays and the dialog key
+                    // is retained so nothing re-loops; the card remains the
+                    // re-entry point.
+                    certDialogKey = key
+                    certDialog = null
+                    refreshToolbar()
+                }
+                .create()
+            certDialog = dialog
+            try {
+                dialog.show()
+            } catch (_: Exception) {
+                certDialogKey = null
+                certDialog = null
+            }
+        }
     }
 
     private fun showRecoveryLoading(text: String?) {
@@ -1971,5 +2341,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
     override fun onEmptyRecoveryChanged(show: Boolean) {
         showEmptyRecovery(show)
+    }
+
+    override fun onErrorSurfaceChanged() {
+        try {
+            refreshRecoveryUi()
+        } catch (_: Exception) {
+        }
     }
 }

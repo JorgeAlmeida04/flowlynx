@@ -41,6 +41,8 @@ import kotlinx.coroutines.withTimeout
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.MediaSession
 import java.io.File
 import java.util.Collections
@@ -62,6 +64,8 @@ class FlowlynxApp : Application() {
         fun onEmptyRecoveryChanged(show: Boolean)
         /** Back/Forward enabled state from the navigation delegate. */
         fun onNavigationStateChanged(canGoBack: Boolean, canGoForward: Boolean) {}
+        /** Spec 3.6 error-surface change: offline/crash/cert cards refresh. */
+        fun onErrorSurfaceChanged() {}
         /** Spec 3.5 confirmation for an external link routed to a workspace. */
         fun onExternalLinkRouted(workspaceName: String) {}
     }
@@ -1186,12 +1190,23 @@ class FlowlynxApp : Application() {
                     if (tab.pendingDelete || tab.pendingDismiss) return
                     if (ownerId != null && tab.id != ownerId) return
                     if (tab.generation != creationGeneration) return
+                    // Bundled offline page never becomes navigation state: it
+                    // carries no safe URL and must never reach persistence.
+                    if (com.flowlynx.browser.recovery.ErrorRecovery.OFFLINE_PAGE_URL == url) return
                     tab.currentUrl = url ?: ""
+                    // Committed location resolves transient error flags.
+                    tab.isOffline = false
+                    tab.isCrashed = false
+                    tab.restoreFailed = false
+                    tab.loadFailed = false
                 }
                 if (runCatching { sess == activeTabOrNull()?.session }.getOrDefault(false)) {
-                    uiCallbacks?.onUrlChanged(url)
+                    if (com.flowlynx.browser.recovery.ErrorRecovery.OFFLINE_PAGE_URL != url) {
+                        uiCallbacks?.onUrlChanged(url)
+                    }
                     // Committed location: any recovery loading state is resolved.
                     uiCallbacks?.onRecoveryLoading(null)
+                    uiCallbacks?.onErrorSurfaceChanged()
                 }
             }
 
@@ -1201,6 +1216,23 @@ class FlowlynxApp : Application() {
 
             override fun onCanGoForward(sess: GeckoSession, canGoForward: Boolean) {
                 onDelegateHistoryChanged(sess, back = null, forward = canGoForward)
+            }
+
+            override fun onLoadError(
+                sess: GeckoSession,
+                uri: String?,
+                error: WebRequestError,
+            ): GeckoResult<String>? {
+                // Bundled-page loads never re-enter error handling.
+                if (uri == com.flowlynx.browser.recovery.ErrorRecovery.OFFLINE_PAGE_URL) return null
+                try {
+                    handleLoadError(sess, uri, error)
+                } catch (_: Exception) {
+                }
+                // Null keeps the engine default page underneath our native
+                // card/dialog; offline navigation additionally loads the
+                // bundled asset (guarded above against recursion).
+                return null
             }
         }
         newSession.contentDelegate = object : GeckoSession.ContentDelegate {
@@ -1213,6 +1245,13 @@ class FlowlynxApp : Application() {
                     if (ownerId != null && tab.id != ownerId) return
                     if (tab.generation != creationGeneration) return
                     tab.title = title ?: ""
+                }
+            }
+
+            override fun onCrash(sess: GeckoSession) {
+                try {
+                    handleContentCrash(sess, ownerId, creationGeneration)
+                } catch (_: Exception) {
                 }
             }
         }
@@ -1245,6 +1284,30 @@ class FlowlynxApp : Application() {
                 if (tab.generation != creationGeneration) return
                 if (tab.isPrivate) return
                 tab.latestStateCopy = copyString
+            }
+
+            override fun onSecurityChange(
+                sess: GeckoSession,
+                securityInfo: GeckoSession.ProgressDelegate.SecurityInformation,
+            ) {
+                // A verified-secure signal clears a stale cert block; failure
+                // states arrive via onLoadError (default-block there).
+                if (!securityInfo.isSecure) return
+                val (workspace, tabIndex) = findTab(sess)
+                if (workspace != null && tabIndex != -1) {
+                    if (tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return
+                    val tab = workspace.tabs[tabIndex]
+                    if (tab.pendingDelete || tab.pendingDismiss) return
+                    if (ownerId != null && tab.id != ownerId) return
+                    if (tab.generation != creationGeneration) return
+                    if (tab.certBlocked) {
+                        tab.certBlocked = false
+                        if (runCatching { sess == activeTabOrNull()?.session }.getOrDefault(false)) {
+                            uiCallbacks?.onErrorSurfaceChanged()
+                        }
+                        notifyToolbarState()
+                    }
+                }
             }
         }
         // Verified single background-audio pin: only `onPlay` acquires
@@ -1289,6 +1352,287 @@ class FlowlynxApp : Application() {
         }
         newSession.open(runtime)
         return newSession
+    }
+
+    // --- Spec 3.6 error recovery: offline / crash / certificate. ---
+    //
+    // All session/view mutations on Main under the single shared runtime;
+    // every reload re-enters admission (ensureSessionForTab) plus the
+    // SafeNavigationUrl gate. Diagnostics carry outcome codes only, never
+    // full URLs/titles/queries. No second runtime, no duplicate session on
+    // crash/reload/retry, no saveState calls, no new schemas.
+
+    /**
+     * Classify one engine load failure. Cert failures block by default;
+     * offline/DNS/reset failures show the bundled page with Retry (cached
+     * only when actually held); anything else marks inline retry.
+     * Must run on Main (session ops are Main-confined).
+     */
+    fun handleLoadError(session: GeckoSession, uri: String?, error: WebRequestError) {
+        requireMainThread()
+        val found = workspaces.flatMap { it.tabs }.firstOrNull { it.session === session }
+            ?: return
+        if (found.pendingDelete || found.pendingDismiss) return
+        if (tabCoordinator.isWorkspaceFenced(
+                workspaces.firstOrNull { ws -> ws.tabs.any { it.id == found.id } }?.id.toString(),
+            )
+        ) {
+            return
+        }
+        // Subframe/tracker failures carry their own uri: only the top-level
+        // destination may mark the tab. The bundled asset never re-enters.
+        if (!uri.isNullOrEmpty() && uri != com.flowlynx.browser.recovery.ErrorRecovery.OFFLINE_PAGE_URL &&
+            uri != found.currentUrl && uri != found.recoveryFallbackUrl
+        ) {
+            return
+        }
+        val code = error.code
+        val category = error.category
+        when {
+            com.flowlynx.browser.recovery.ErrorRecovery.isCertError(code, category) -> {
+                // Default-block TLS: no navigation, warning state only.
+                found.certBlocked = true
+                found.isOffline = false
+                found.loadFailed = false
+                uiCallbacks?.onRecoveryLoading(null)
+                uiCallbacks?.onErrorSurfaceChanged()
+                notifyToolbarState()
+            }
+            else -> {
+                // Offline-class presentation for every non-cert failure (the
+                // classifier covers offline/DNS/reset; unknown errors still
+                // need a visible Retry surface, never silent LIVE with a
+                // dangling loadFailed flag).
+                val safe = com.flowlynx.browser.recovery.ErrorRecovery.resolveRetryUrl(
+                    found.currentUrl, found.recoveryFallbackUrl,
+                )
+                if (safe != null) found.recoveryFallbackUrl = safe
+                found.isOffline = true
+                found.loadFailed = true
+                found.restoreFailed = false
+                // Cached option only when actually held (RAM quality, no IO).
+                found.hasCachedCopy = found.recoveryQuality == RecoveryQuality.CHECKPOINT
+                try {
+                    session.loadUri(com.flowlynx.browser.recovery.ErrorRecovery.OFFLINE_PAGE_URL)
+                } catch (_: Exception) {
+                }
+                uiCallbacks?.onRecoveryLoading(null)
+                uiCallbacks?.onErrorSurfaceChanged()
+                notifyToolbarState()
+            }
+        }
+    }
+
+    /**
+     * Retire a crashed content session safely: pause audio/pin, deactivate,
+     * close, null the reference, bump the generation, and mark RELOAD_ONLY
+     * with only a safe fallback. Workspace/tab identity (UUID, index) is
+     * preserved; no second runtime/session is created here.
+     */
+    fun handleContentCrash(session: GeckoSession, ownerId: UUID?, creationGeneration: Long) {
+        requireMainThread()
+        val located = workspaces.flatMap { it.tabs }.firstOrNull { it.session === session }
+            ?: ownerId?.let { findTabById(it)?.second }?.takeIf { it.session === session }
+            ?: return
+        if (located.pendingDelete || located.pendingDismiss) return
+        if (ownerId != null && located.id != ownerId) return
+        if (located.generation != creationGeneration) return
+        val retired = com.flowlynx.browser.recovery.ErrorRecovery.prepareCrashRetire(
+            located.id.toString(), located.generation, located.currentUrl, located.recoveryFallbackUrl,
+        )
+        pauseAndReleasePinForClosing(located.id)
+        try {
+            located.session?.setActive(false)
+        } catch (_: Exception) {
+        }
+        try {
+            located.session?.close()
+        } catch (_: Exception) {
+        }
+        located.session = null
+        located.latestStateCopy = null
+        located.generation = retired.newGeneration
+        located.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+        located.recoveryFallbackUrl = retired.safeFallbackUrl
+        located.isCrashed = true
+        located.isOffline = false
+        located.certBlocked = false
+        located.loadFailed = false
+        // Stale retry/reload state must not fence later recovery: a crash
+        // mid-retry clears the single-flight gate so RELOAD TAB stays reachable.
+        located.retryInFlight = false
+        located.isReloading = false
+        located.restoreFailed = false
+        clearNavigationAbility(located.id)
+        uiCallbacks?.onRecoveryLoading(null)
+        uiCallbacks?.onErrorSurfaceChanged()
+        notifyToolbarState()
+    }
+
+    /**
+     * RELOAD TAB after a crash: clears the crash flag and re-enters normal
+     * admission + safe-recovery (no second runtime/session, no excluded-input
+     * restore). Returns false when no safe destination exists.
+     */
+    fun reloadCrashedTab(tabId: UUID): Boolean {
+        requireMainThread()
+        val found = findTabById(tabId) ?: return false
+        val workspace = found.first
+        val tab = found.second
+        if (tab.pendingDelete || tab.pendingDismiss) return false
+        if (!tab.isCrashed) return false
+        val safe = com.flowlynx.browser.recovery.ErrorRecovery.resolveRetryUrl(
+            tab.currentUrl, tab.recoveryFallbackUrl,
+        ) ?: return false
+        tab.loadFailed = false
+        tab.isReloading = true
+        tab.retryInFlight = true
+        notifyToolbarState()
+        try {
+            val session = try {
+                ensureSessionForTab(workspace, tab)
+            } catch (_: Exception) {
+                null
+            }
+            val live = findTabById(tabId)?.second
+            if (live == null || live !== tab || live.pendingDelete || live.pendingDismiss) return false
+            if (session == null) return false
+            try {
+                session.loadUri(safe)
+            } catch (_: Exception) {
+                tab.loadFailed = true
+                return false
+            }
+            tab.currentUrl = safe
+            tab.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+            tab.recoveryFallbackUrl = safe
+            tab.loadFailed = false
+            // Crash card clears only on confirmed navigation; every failure
+            // return above retains isCrashed so RELOAD TAB stays reachable.
+            tab.isCrashed = false
+            uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.RELOAD_ONLY))
+            uiCallbacks?.onErrorSurfaceChanged()
+            activateForeground()
+            return true
+        } finally {
+            tab.retryInFlight = false
+            tab.isReloading = false
+            notifyToolbarState()
+            uiCallbacks?.onErrorSurfaceChanged()
+            persistMetadataSnapshot()
+        }
+    }
+
+    /**
+     * Offline Retry: reloads the existing tab's safe URL through admission.
+     * Clears the offline flag on success; keeps the bundled page on failure.
+     */
+    fun retryOffline(tabId: UUID): Boolean {
+        requireMainThread()
+        val found = findTabById(tabId) ?: return false
+        val tab = found.second
+        if (tab.pendingDelete || tab.pendingDismiss) return false
+        if (!tab.isOffline) return false
+        if (tab.retryInFlight) return false
+        val safe = com.flowlynx.browser.recovery.ErrorRecovery.resolveRetryUrl(
+            tab.currentUrl, tab.recoveryFallbackUrl,
+        ) ?: return false
+        // Reuse the committed-destination retry path (admission + fencing).
+        // The offline flag clears only on confirmed navigation: pending
+        // admission also reports loadFailed=false, so the session check
+        // distinguishes it from a completed reload.
+        retryDestination(tabId)
+        val confirmed = tab.session != null && !tab.loadFailed
+        if (confirmed) tab.isOffline = false
+        uiCallbacks?.onErrorSurfaceChanged()
+        return confirmed
+    }
+
+    /**
+     * Cached-version fallback: reloads the safe fallback when one is actually
+     * held. Returns false (no-op) when no cached copy exists.
+     */
+    fun openCachedCopy(tabId: UUID): Boolean {
+        requireMainThread()
+        val found = findTabById(tabId) ?: return false
+        val tab = found.second
+        if (tab.pendingDelete || tab.pendingDismiss) return false
+        if (!tab.isOffline) return false
+        if (!com.flowlynx.browser.recovery.ErrorRecovery.shouldOfferCachedCopy(tab.hasCachedCopy)) return false
+        com.flowlynx.browser.recovery.ErrorRecovery.resolveRetryUrl(
+            tab.currentUrl, tab.recoveryFallbackUrl,
+        ) ?: return false
+        retryDestination(tabId)
+        // Confirmed navigation only: pending admission keeps the offline
+        // card, and currentUrl is written by retryDestination itself.
+        val confirmed = tab.session != null && !tab.loadFailed
+        if (confirmed) tab.isOffline = false
+        uiCallbacks?.onErrorSurfaceChanged()
+        return confirmed
+    }
+
+    /**
+     * Safe Go Back from the cert warning: steps back in the target tab's own
+     * page history when possible, else falls back to the safe URL. The block
+     * clears only after goBack or the safe load succeeds (re-set on
+     * failure). Never bypasses TLS.
+     */
+    fun certGoBack(tabId: UUID) {
+        requireMainThread()
+        val found = findTabById(tabId) ?: return
+        val tab = found.second
+        if (tab.pendingDelete || tab.pendingDismiss) return
+        // Per-tab delegate history, never the global foreground state.
+        val tabCanGoBack = navigationAbility[tab.id]?.first == true && tab.session != null
+        var navigated = false
+        try {
+            if (tabCanGoBack) {
+                tab.session?.goBack()
+                navigated = true
+            } else {
+                val safe = com.flowlynx.browser.recovery.ErrorRecovery.resolveRetryUrl(
+                    tab.currentUrl, tab.recoveryFallbackUrl,
+                )
+                if (safe != null && tab.session != null) {
+                    try {
+                        tab.session?.loadUri(safe)
+                        navigated = true
+                    } catch (_: Exception) {
+                        navigated = false
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            navigated = false
+        }
+        tab.certBlocked = !navigated
+        uiCallbacks?.onErrorSurfaceChanged()
+        notifyToolbarState()
+    }
+
+    /**
+     * Explicit unsafe Proceed: the engine exposes no cert-bypass API, so the
+     * bypass stays blocked with an explanation. Returns false always (never
+     * bypasses TLS); callers surface [R.string.recovery_cert_unsupported].
+     */
+    fun certProceed(tabId: UUID): Boolean {
+        requireMainThread()
+        val tab = findTabById(tabId)?.second ?: return false
+        if (!tab.certBlocked) return false
+        val remainBlocked = com.flowlynx.browser.recovery.ErrorRecovery.certShouldRemainBlocked(
+            userConfirmedBypass = true,
+            bypassSupported = false,
+        )
+        if (remainBlocked) return false
+        return false
+    }
+
+    /** Dismiss the cert warning without bypassing (cancel never bypasses TLS). */
+    fun dismissCertWarning(tabId: UUID) {
+        requireMainThread()
+        val tab = findTabById(tabId)?.second ?: return
+        // Dismiss keeps the block: loading stays stopped on the warning.
+        uiCallbacks?.onErrorSurfaceChanged()
     }
 
     /**
@@ -1530,6 +1874,7 @@ class FlowlynxApp : Application() {
         if (safe != null) {
             tab.recoveryQuality = RecoveryQuality.RELOAD_ONLY
             tab.recoveryFallbackUrl = safe
+            tab.restoreFailed = false
             try {
                 session.loadUri(safe)
             } catch (_: Exception) {
@@ -1538,6 +1883,12 @@ class FlowlynxApp : Application() {
             uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.RELOAD_ONLY))
             uiCallbacks?.onEmptyRecoveryChanged(false)
         } else {
+            // Failed restore with no safe URL: honest "could not be
+            // restored" card (never claims preserved state) vs a fresh
+            // empty tab. URL input and Close stay usable in both.
+            val hadSomething = tab.currentUrl.isNotEmpty() ||
+                tab.recoveryFallbackUrl.isNotEmpty() ||
+                tab.recoveryQuality != RecoveryQuality.NONE
             if (tab.currentUrl.isNotEmpty() &&
                 SafeNavigationUrl.revalidate(tab.currentUrl) == null
             ) {
@@ -1548,11 +1899,15 @@ class FlowlynxApp : Application() {
                     if (tab.recoveryFallbackUrl.isNotEmpty()) RecoveryQuality.RELOAD_ONLY
                     else RecoveryQuality.NONE
             }
+            tab.restoreFailed = hadSomething && SafeNavigationUrl.revalidate(
+                tab.recoveryFallbackUrl.ifEmpty { null },
+            ) == null
             uiCallbacks?.onRecoveryLoading(null)
             // Empty recovery card retains URL input and Close (no safe URL here).
             uiCallbacks?.onEmptyRecoveryChanged(true)
             if (tab.session == null) uiCallbacks?.onFocusUrlInput()
         }
+        uiCallbacks?.onErrorSurfaceChanged()
     }
 
     fun loadingTextFor(quality: RecoveryQuality?): String? = StartupRecovery.loadingTextFor(quality)
@@ -1843,7 +2198,14 @@ class FlowlynxApp : Application() {
         } catch (_: Exception) {
         }
         tab.currentUrl = target
+        // Fresh navigation resolves transient error presentation.
+        tab.isOffline = false
+        tab.isCrashed = false
+        tab.certBlocked = false
+        tab.restoreFailed = false
+        tab.loadFailed = false
         tab.lastActiveSeq = ++activeSeq
+        uiCallbacks?.onErrorSurfaceChanged()
     }
 
     fun goBack() {
@@ -2386,6 +2748,11 @@ class FlowlynxApp : Application() {
                 tab.recoveryQuality = RecoveryQuality.RELOAD_ONLY
                 tab.recoveryFallbackUrl = safe
                 tab.loadFailed = false
+                // Successful retry resolves offline/crash presentation (cert
+                // blocks are never cleared here: TLS stays default-blocked).
+                tab.isOffline = false
+                tab.isCrashed = false
+                tab.restoreFailed = false
             } else {
                 // Still awaiting admission: keep `Will reload`.
                 tab.loadFailed = false
@@ -2394,6 +2761,7 @@ class FlowlynxApp : Application() {
             tab.retryInFlight = false
             tab.isReloading = false
             notifyToolbarState()
+            uiCallbacks?.onErrorSurfaceChanged()
             persistMetadataSnapshot()
         }
     }

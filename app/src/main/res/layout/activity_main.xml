@@ -64,6 +64,34 @@
                 android:contentDescription="@string/recovery_empty_title" />
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_recovery_retry"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:visibility="gone"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/recovery_retry"
+                android:contentDescription="@string/recovery_retry"
+                android:tooltipText="@string/recovery_retry"
+                android:focusable="true" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_recovery_cached"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:visibility="gone"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/recovery_cached"
+                android:contentDescription="@string/recovery_cached"
+                android:tooltipText="@string/recovery_cached"
+                android:focusable="true" />
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btn_recovery_close"
                 android:layout_width="48dp"
                 android:layout_height="48dp"

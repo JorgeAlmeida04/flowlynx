@@ -63,6 +63,29 @@ data class Tab(
     var isReloading: Boolean = false,
     /** RAM-only: true while a retry is queued/in flight (single-flight gate). */
     var retryInFlight: Boolean = false,
+    /**
+     * Spec 3.6 transient error flags (RAM-only, never persisted/logged).
+     * Reuse the [loadFailed] pattern: each distinguishes card copy without
+     * durable state. Cleared on the next committed location or explicit
+     * retry/reload; never carry URLs/titles.
+     */
+    /** RAM-only: true when the last navigation failed offline/DNS/reset. */
+    var isOffline: Boolean = false,
+    /** RAM-only: true after a content crash retired the session. */
+    var isCrashed: Boolean = false,
+    /** RAM-only: true while a TLS failure blocks loading. Default-block. */
+    var certBlocked: Boolean = false,
+    /**
+     * RAM-only: true when the engine actually holds a cached copy worth
+     * offering. The offline cached-version button renders only when true.
+     */
+    var hasCachedCopy: Boolean = false,
+    /**
+     * RAM-only: true when a restore was attempted but no safe URL exists,
+     * so the card reads "This page could not be restored" instead of the
+     * fresh-workspace empty copy. Never claims preserved state.
+     */
+    var restoreFailed: Boolean = false,
     @Transient var latestStateCopy: String? = null,
 ) {
     val hasSession: Boolean get() = session != null
