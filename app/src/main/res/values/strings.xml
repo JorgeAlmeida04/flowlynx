@@ -84,4 +84,33 @@
     <string name="external_link_invalid">Couldn’t open that link</string>
     <string name="external_no_destination">No workspace available for that link</string>
     <string name="external_opened_in">Opened in %1$s</string>
+    <string name="extensions_title">Extensions</string>
+    <string name="extensions_intro">Install from a direct HTTPS .xpi link or a picked .xpi file.</string>
+    <string name="extensions_url_hint">https://host/addon.xpi</string>
+    <string name="extensions_install">Install</string>
+    <string name="extensions_pick_file">Pick file</string>
+    <string name="extensions_no_installed">No extensions installed.</string>
+    <string name="extensions_installed">Installed (%1$d):</string>
+    <plurals name="extensions_more">
+        <item quantity="one">+ %1$d more</item>
+        <item quantity="other">+ %1$d more</item>
+    </plurals>
+    <string name="extensions_invalid_url">Enter a direct HTTPS .xpi link.</string>
+    <string name="extensions_busy">An install is already in progress.</string>
+    <string name="extensions_picker_unavailable">Couldn’t open the file picker.</string>
+    <string name="extensions_pick_xpi">Pick a .xpi file.</string>
+    <string name="extensions_unreadable">Couldn’t read that file.</string>
+    <string name="extensions_too_large">That file is too large.</string>
+    <string name="extensions_consent_title">Allow extension install?</string>
+    <string name="extensions_consent_requests">%1$s requests:</string>
+    <string name="extensions_consent_none">• No special permissions listed</string>
+    <string name="extensions_consent_private_off">Private browsing stays off for this extension.</string>
+    <string name="extensions_unknown_name">This extension</string>
+    <string name="extensions_allow_install">Allow Install</string>
+    <string name="extensions_cancelled">Install cancelled.</string>
+    <string name="extensions_installed_ok">Extension installed.</string>
+    <string name="extensions_download_failed">Download failed. Check connection and retry.</string>
+    <string name="extensions_invalid_xpi">That file isn’t a valid extension.</string>
+    <string name="extensions_unsupported">This extension isn’t supported on this device.</string>
+    <string name="extensions_failed">Install failed. Try again.</string>
 </resources>

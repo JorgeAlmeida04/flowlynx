@@ -1,10 +1,14 @@
 package com.flowlynx
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.util.Log
 import android.view.View
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -12,6 +16,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.lifecycleScope
+import com.flowlynx.browser.extensions.ExtensionConsent
+import com.flowlynx.browser.extensions.ExtensionInstaller
 import com.flowlynx.browser.settings.PoolSettingsRow
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.toolbar.DockCallbacks
@@ -21,8 +27,15 @@ import com.flowlynx.browser.toolbar.DockTabEntry
 import com.flowlynx.browser.toolbar.NavigationDockConfig
 import com.flowlynx.browser.toolbar.SideRail
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebExtensionController
+import kotlin.coroutines.resume
 import com.flowlynx.browser.tabs.TabSessionCoordinator
 import com.flowlynx.browser.tabs.TabPreviewCache
 import com.flowlynx.browser.tabs.TabsSheet
@@ -61,6 +74,29 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * DataStore/Bundle; standard pointers stay owned by AppPreferences).
      */
     private val workspaceTabSelectionRam: MutableMap<String, Int> = mutableMapOf()
+    /** Sanitized log tag for the extension install path (outcome codes only). */
+    private val extTag = "FlowlynxExtensions"
+    /** Spec 5.1 install guards: one entry dialog, one consent, one install. */
+    private var extensionDialogShown: Boolean = false
+    private var extensionConsentShown: Boolean = false
+    private var extensionInstallActive: Boolean = false
+    private var extensionCancelToasted: Boolean = false
+    /** Set by an explicit consent-button choice before dismiss fires. */
+    private var extensionConsentChoiceMade: Boolean = false
+    private var extensionDialog: androidx.appcompat.app.AlertDialog? = null
+    private var extensionConsentDialog: androidx.appcompat.app.AlertDialog? = null
+    private var pendingStaging: java.io.File? = null
+    private var pendingPromptResult: GeckoResult<WebExtension.PermissionPromptResponse>? = null
+    private val extensionPromptGuard = ExtensionInstaller.SinglePromptGuard()
+
+    /**
+     * System picker for a local `.xpi`. Picker cancel delivers null and
+     * leaves nothing installed; no traversal (staged names are sanitized).
+     */
+    private val xpiPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            onXpiPicked(uri)
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -389,6 +425,33 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
         certDialog = null
         certDialogKey = null
+        // Spec 5.1: Activity loss releases the pending install prompt without
+        // stalling it and dismisses extension dialogs. In-flight staging is
+        // left for the engine result callbacks, which own its cleanup;
+        // orphans from killed processes are swept when the Extensions
+        // surface opens or a new stage begins. The shared runtime itself
+        // survives in the Application.
+        if (extensionPromptGuard.tryResolve()) {
+            try {
+                pendingPromptResult?.complete(ExtensionConsent.responseFor(false))
+            } catch (_: Exception) {
+            }
+            pendingPromptResult = null
+        }
+        extensionConsentShown = false
+        extensionDialogShown = false
+        try {
+            extensionDialog?.dismiss()
+        } catch (_: Exception) {
+        }
+        extensionDialog = null
+        try {
+            extensionConsentDialog?.dismiss()
+        } catch (_: Exception) {
+        }
+        extensionConsentDialog = null
+        extensionInstallActive = false
+        pendingStaging = null
         if (::toolbarFragment.isInitialized && toolbarFragment.listener === this) {
             toolbarFragment.listener = null
         }
@@ -1785,9 +1848,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
     /**
      * Overflow menu: `Move Tab to Workspace…`, `Sidebar position`, the
-     * resident-pool override, plus external-link routing mode and Inbox
-     * designation. One dialog, no stacked modals; destination pickers open
-     * only after this dialog dismisses.
+     * resident-pool override, external-link routing mode, Inbox
+     * designation, plus the Extensions entry. One dialog, no stacked
+     * modals; destination pickers open only after this dialog dismisses.
      */
     private fun showOverflowMenu() {
         val items = arrayOf(
@@ -1796,6 +1859,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             "Resident sessions",
             getString(R.string.external_routing_title),
             getString(R.string.external_inbox_title),
+            getString(R.string.extensions_title),
         )
         MaterialAlertDialogBuilder(this)
             .setTitle("Menu")
@@ -1806,7 +1870,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     1 -> showSideRailPositionPicker()
                     2 -> showPoolSettings()
                     3 -> showRoutingModePicker()
-                    else -> showInboxPicker()
+                    4 -> showInboxPicker()
+                    else -> showExtensionsDialog()
                 }
             }
             .show()
@@ -2088,6 +2153,458 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     }
                 }
                 .show()
+        }
+    }
+
+    /**
+     * Spec 5.1 Extensions surface: engine-owned installed list plus a direct
+     * HTTPS `.xpi` URL field and a system-picker entry. One dialog, never
+     * stacked over sheets; an install starts only from a verified URI.
+     */
+    private fun showExtensionsDialog() {
+        if (extensionDialogShown) return
+        extensionDialogShown = true
+        lifecycleScope.launch {
+            val inFlight = pendingStaging
+            withContext(Dispatchers.IO) {
+                ExtensionInstaller.sweepStaleStaging(cacheDir, inFlight)
+            }
+            val installed = queryInstalledExtensionRows()
+            if (isFinishing || isDestroyed) {
+                extensionDialogShown = false
+                return@launch
+            }
+            val summary = if (installed.isEmpty()) {
+                getString(R.string.extensions_no_installed)
+            } else {
+                val shown = installed.take(20)
+                buildString {
+                    append(getString(R.string.extensions_installed, installed.size))
+                    for (row in shown) {
+                        append("\n• ").append(row)
+                    }
+                    val rest = installed.size - shown.size
+                    if (rest > 0) {
+                        append("\n").append(resources.getQuantityString(R.plurals.extensions_more, rest, rest))
+                    }
+                }
+            }
+            val padding = (16 * resources.displayMetrics.density).toInt()
+            val container = android.widget.LinearLayout(this@MainActivity).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setPadding(padding, 0, padding, 0)
+            }
+            val installedView = android.widget.TextView(this@MainActivity).apply {
+                text = summary
+            }
+            val input = android.widget.EditText(this@MainActivity).apply {
+                hint = getString(R.string.extensions_url_hint)
+                setSingleLine(true)
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                    android.text.InputType.TYPE_TEXT_VARIATION_URI
+            }
+            container.addView(installedView)
+            container.addView(input)
+            try {
+                extensionDialog?.dismiss()
+            } catch (_: Exception) {
+            }
+            extensionDialog = MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle(getString(R.string.extensions_title))
+                .setMessage(getString(R.string.extensions_intro))
+                .setView(container)
+                .setPositiveButton(getString(R.string.extensions_install)) { dialog, _ ->
+                    val raw = try {
+                        input.text?.toString()
+                    } catch (_: Exception) {
+                        null
+                    }
+                    // Validate before dismissing so a rejection keeps the
+                    // dialog open with the typed text retained for correction.
+                    val verified = ExtensionInstaller.validateRemoteXpiUrl(raw)
+                    if (verified == null) {
+                        Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_INVALID_URL)
+                        toastShort(getString(R.string.extensions_invalid_url))
+                        return@setPositiveButton
+                    }
+                    dialog.dismiss()
+                    beginExtensionInstall(verified, staging = null)
+                }
+                .setNeutralButton(getString(R.string.extensions_pick_file)) { dialog, _ ->
+                    dialog.dismiss()
+                    launchXpiPicker()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .setOnDismissListener {
+                    extensionDialogShown = false
+                    extensionDialog = null
+                }
+                .show()
+        }
+    }
+
+    /** Engine-owned installed/active state; never duplicated or persisted. */
+    private suspend fun queryInstalledExtensionRows(): List<String> {
+        val extensions = try {
+            suspendInstalledExtensions()
+        } catch (_: Exception) {
+            null
+        } ?: return emptyList()
+        return extensions.mapNotNull { ext ->
+            try {
+                val meta = ext.metaData
+                ExtensionInstaller.formatInstalledRow(meta.name, ext.id, meta.enabled)
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    private suspend fun suspendInstalledExtensions(): List<WebExtension>? =
+        suspendCancellableCoroutine { cont ->
+            try {
+                coordinator.runtime.webExtensionController.list().accept(
+                    { value ->
+                        if (!cont.isCompleted) cont.resume(value ?: emptyList())
+                    },
+                    { _ ->
+                        if (!cont.isCompleted) cont.resume(null)
+                    },
+                )
+            } catch (_: Exception) {
+                if (!cont.isCompleted) cont.resume(null)
+            }
+        }
+
+    private fun launchXpiPicker() {
+        if (extensionInstallActive) {
+            toastShort(getString(R.string.extensions_busy))
+            return
+        }
+        try {
+            xpiPickerLauncher.launch(arrayOf("*/*"))
+        } catch (_: Exception) {
+            Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_STAGING_FAILED)
+            toastShort(getString(R.string.extensions_picker_unavailable))
+        }
+    }
+
+    /** Picker result: cancel leaves nothing installed; files stage bounded. */
+    private fun onXpiPicked(uri: Uri?) {
+        if (uri == null) return
+        if (extensionInstallActive) {
+            toastShort(getString(R.string.extensions_busy))
+            return
+        }
+        lifecycleScope.launch {
+            val staged = withContext(Dispatchers.IO) { stagePickedXpi(uri) }
+            if (isFinishing || isDestroyed) {
+                ExtensionInstaller.deleteStaging(staged?.file)
+                return@launch
+            }
+            if (staged == null) return@launch
+            if (!staged.nameOk) {
+                ExtensionInstaller.deleteStaging(staged.file)
+                Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_INVALID_URL)
+                toastShort(getString(R.string.extensions_pick_xpi))
+                return@launch
+            }
+            beginExtensionInstall(ExtensionInstaller.fileInstallUri(staged.file), staged.file)
+        }
+    }
+
+    private data class StagedXpi(val file: java.io.File, val nameOk: Boolean)
+
+    /** Bounded cache copy of the picked file. Call off Main. Never throws. */
+    private fun stagePickedXpi(uri: Uri): StagedXpi? {
+        // A new stage begins: sweep orphans from killed processes while
+        // preserving any in-flight copy the engine may still be reading.
+        ExtensionInstaller.sweepStaleStaging(cacheDir, pendingStaging)
+        val displayName = try {
+            contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index != -1 && cursor.moveToFirst()) cursor.getString(index) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+        val nameOk = displayName == null ||
+            displayName.trim().endsWith(".xpi", ignoreCase = true)
+        val dest = try {
+            ExtensionInstaller.stagingFile(cacheDir, displayName)
+        } catch (_: Exception) {
+            null
+        } ?: run {
+            Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_STAGING_FAILED)
+            toastShort(getString(R.string.extensions_unreadable))
+            return null
+        }
+        val stream = try {
+            contentResolver.openInputStream(uri)
+        } catch (_: Exception) {
+            null
+        } ?: run {
+            Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_STAGING_FAILED)
+            toastShort(getString(R.string.extensions_unreadable))
+            return null
+        }
+        val result = try {
+            stream.use { ExtensionInstaller.copyBounded(it, dest) }
+        } catch (_: Exception) {
+            ExtensionInstaller.deleteStaging(dest)
+            ExtensionInstaller.CopyResult.IoError
+        }
+        return when (result) {
+            is ExtensionInstaller.CopyResult.Success -> StagedXpi(dest, nameOk)
+            ExtensionInstaller.CopyResult.TooLarge -> {
+                Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_OVERSIZED)
+                toastShort(getString(R.string.extensions_too_large))
+                null
+            }
+            ExtensionInstaller.CopyResult.IoError -> {
+                Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_STAGING_FAILED)
+                toastShort(getString(R.string.extensions_unreadable))
+                null
+            }
+        }
+    }
+
+    /**
+     * Start the engine install from the verified URI on the shared runtime.
+     * Never a second runtime; file IO already happened off Main.
+     */
+    private fun beginExtensionInstall(uriString: String, staging: java.io.File?) {
+        if (extensionInstallActive) {
+            toastShort(getString(R.string.extensions_busy))
+            ExtensionInstaller.deleteStaging(staging)
+            return
+        }
+        extensionInstallActive = true
+        extensionCancelToasted = false
+        pendingStaging = staging
+        // Consent must be wired before the engine can prompt; without it an
+        // install could proceed with no dialog, so abort instead.
+        if (!ensureExtensionPromptDelegate()) {
+            pendingStaging = null
+            extensionInstallActive = false
+            ExtensionInstaller.deleteStaging(staging)
+            Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_INSTALL_FAILED)
+            toastShort(getString(R.string.extensions_failed))
+            return
+        }
+        Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_INSTALL_STARTED)
+        try {
+            coordinator.runtime.webExtensionController.install(uriString).accept(
+                { ext -> onExtensionInstallSuccess(ext) },
+                { err -> onExtensionInstallFailure(err) },
+            )
+        } catch (_: Exception) {
+            onExtensionInstallFailure(null)
+        }
+    }
+
+    /**
+     * Main-thread `PromptDelegate` wiring: one consent dialog per prompt.
+     * Returns false when wiring throws so the install aborts with no
+     * consent dialog rather than proceeding without one.
+     */
+    private fun ensureExtensionPromptDelegate(): Boolean {
+        return try {
+            coordinator.runtime.webExtensionController.setPromptDelegate(
+                object : WebExtensionController.PromptDelegate {
+                    override fun onInstallPromptRequest(
+                        extension: WebExtension,
+                        permissions: Array<String>,
+                        origins: Array<String>,
+                        dataCollectionPermissions: Array<String>,
+                    ): GeckoResult<WebExtension.PermissionPromptResponse>? =
+                        onEngineInstallPrompt(extension, permissions, origins, dataCollectionPermissions)
+                },
+            )
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun onEngineInstallPrompt(
+        extension: WebExtension,
+        permissions: Array<String>?,
+        origins: Array<String>?,
+        dataCollection: Array<String>?,
+    ): GeckoResult<WebExtension.PermissionPromptResponse> {
+        val pending = GeckoResult<WebExtension.PermissionPromptResponse>()
+        if (extensionConsentShown) {
+            // Single-prompt guard: a second prompt never stacks; deny it.
+            try {
+                pending.complete(ExtensionConsent.responseFor(false))
+            } catch (_: Exception) {
+                try {
+                    pending.completeExceptionally(IllegalStateException("prompt_busy"))
+                } catch (_: Exception) {
+                }
+            }
+            return pending
+        }
+        extensionConsentShown = true
+        extensionPromptGuard.reset()
+        pendingPromptResult = pending
+        val scopes = try {
+            ExtensionInstaller.sanitizeScopes(permissions, origins, dataCollection)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val title = try {
+            val raw = extension.metaData.name?.trim().takeUnless { it.isNullOrEmpty() }
+                ?: getString(R.string.extensions_unknown_name)
+            if (raw.length > 80) raw.take(80) else raw
+        } catch (_: Exception) {
+            getString(R.string.extensions_unknown_name)
+        }
+        val message = buildString {
+            append(getString(R.string.extensions_consent_requests, title))
+            if (scopes.isEmpty()) {
+                append("\n").append(getString(R.string.extensions_consent_none))
+            } else {
+                for (scope in scopes) append("\n• ").append(scope)
+            }
+            append("\n\n").append(getString(R.string.extensions_consent_private_off))
+        }
+        runOnUiThread {
+            if (isFinishing || isDestroyed) {
+                resolveExtensionPrompt(allow = false)
+                return@runOnUiThread
+            }
+            try {
+                extensionConsentDialog?.dismiss()
+            } catch (_: Exception) {
+            }
+            extensionConsentChoiceMade = false
+            extensionConsentDialog = MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.extensions_consent_title))
+                .setMessage(message)
+                .setPositiveButton(getString(R.string.extensions_allow_install)) { dialog, _ ->
+                    // Choice first: the synchronous dismiss listener below
+                    // must not win the exactly-once guard over Allow.
+                    extensionConsentChoiceMade = true
+                    dialog.dismiss()
+                    resolveExtensionPrompt(allow = true)
+                }
+                .setNegativeButton(android.R.string.cancel) { dialog, _ ->
+                    extensionConsentChoiceMade = true
+                    dialog.dismiss()
+                    resolveExtensionPrompt(allow = false)
+                }
+                .setOnCancelListener {
+                    if (!extensionConsentChoiceMade) resolveExtensionPrompt(allow = false)
+                }
+                .setOnDismissListener {
+                    // Only an undecided dismissal denies; explicit choices
+                    // already resolved exactly once through the guard.
+                    if (!extensionConsentChoiceMade) resolveExtensionPrompt(allow = false)
+                    extensionConsentDialog = null
+                }
+                .show()
+        }
+        return pending
+    }
+
+    /** Resolve the pending engine prompt exactly once; deny closes the loop. */
+    private fun resolveExtensionPrompt(allow: Boolean) {
+        val pending = pendingPromptResult
+        if (!extensionPromptGuard.tryResolve()) return
+        pendingPromptResult = null
+        if (allow) {
+            try {
+                // Private access denied by default; data collection denied.
+                pending?.complete(ExtensionConsent.responseFor(true))
+            } catch (_: Exception) {
+                try {
+                    pending?.completeExceptionally(IllegalStateException("consent_failed"))
+                } catch (_: Exception) {
+                }
+            }
+        } else {
+            extensionCancelToasted = true
+            toastShort(getString(R.string.extensions_cancelled))
+            dismissExtensionConsent()
+            try {
+                pending?.complete(ExtensionConsent.responseFor(false))
+            } catch (_: Exception) {
+                try {
+                    pending?.completeExceptionally(IllegalStateException("consent_denied"))
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun dismissExtensionConsent() {
+        extensionConsentShown = false
+        try {
+            extensionConsentDialog?.dismiss()
+        } catch (_: Exception) {
+        }
+        extensionConsentDialog = null
+    }
+
+    private fun onExtensionInstallSuccess(extension: WebExtension?) {
+        dismissExtensionConsent()
+        finishExtensionAttempt()
+        if (extension != null) {
+            // Private access denied by default unless explicitly authorized.
+            try {
+                coordinator.runtime.webExtensionController
+                    .setAllowedInPrivateBrowsing(extension, false)
+            } catch (_: Exception) {
+            }
+        }
+        Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_INSTALL_SUCCESS)
+        toastShort(getString(R.string.extensions_installed_ok))
+    }
+
+    private fun onExtensionInstallFailure(error: Throwable?) {
+        dismissExtensionConsent()
+        finishExtensionAttempt()
+        val outcome = try {
+            val code = (error as? WebExtension.InstallException)?.code
+            if (code != null) ExtensionInstaller.outcomeForInstallCode(code)
+            else ExtensionInstaller.OUTCOME_INSTALL_FAILED
+        } catch (_: Exception) {
+            ExtensionInstaller.OUTCOME_INSTALL_FAILED
+        }
+        Log.w(extTag, "extension_install:$outcome")
+        if (outcome == ExtensionInstaller.OUTCOME_CANCELLED && extensionCancelToasted) return
+        toastShort(
+            when (outcome) {
+                ExtensionInstaller.OUTCOME_DOWNLOAD_FAILED ->
+                    getString(R.string.extensions_download_failed)
+                ExtensionInstaller.OUTCOME_INVALID_XPI ->
+                    getString(R.string.extensions_invalid_xpi)
+                ExtensionInstaller.OUTCOME_UNSUPPORTED ->
+                    getString(R.string.extensions_unsupported)
+                ExtensionInstaller.OUTCOME_CANCELLED,
+                ExtensionInstaller.OUTCOME_DENIED,
+                -> getString(R.string.extensions_cancelled)
+                else -> getString(R.string.extensions_failed)
+            },
+        )
+    }
+
+    /** Idempotent teardown: staging deleted, install flag cleared. */
+    private fun finishExtensionAttempt() {
+        extensionInstallActive = false
+        val staged = pendingStaging
+        pendingStaging = null
+        ExtensionInstaller.deleteStaging(staged)
+    }
+
+    private fun toastShort(text: String) {
+        runOnUiThread {
+            try {
+                Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+            }
         }
     }
 
