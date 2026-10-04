@@ -2205,6 +2205,25 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             }
             container.addView(installedView)
             container.addView(input)
+            val ublockDesc = android.widget.TextView(this@MainActivity).apply {
+                text = getString(R.string.extensions_ublock_desc)
+            }
+            val ublockButton = android.widget.Button(this@MainActivity).apply {
+                text = getString(R.string.extensions_install_ublock)
+            }
+            ublockButton.setOnClickListener {
+                if (extensionInstallActive) {
+                    toastShort(getString(R.string.extensions_busy))
+                    return@setOnClickListener
+                }
+                try {
+                    extensionDialog?.dismiss()
+                } catch (_: Exception) {
+                }
+                onBundledUblockClicked()
+            }
+            container.addView(ublockDesc)
+            container.addView(ublockButton)
             try {
                 extensionDialog?.dismiss()
             } catch (_: Exception) {
@@ -2364,6 +2383,121 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             ExtensionInstaller.CopyResult.IoError -> {
                 Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_STAGING_FAILED)
                 toastShort(getString(R.string.extensions_unreadable))
+                null
+            }
+        }
+    }
+
+    /**
+     * Spec 5.2 bundled uBlock Origin entry: duplicate skip via engine-owned
+     * list, asset staging off Main, then the shared `beginExtensionInstall`
+     * + consent/busy/teardown path. No network fetch, no second runtime.
+     */
+    private fun onBundledUblockClicked() {
+        if (extensionInstallActive) {
+            toastShort(getString(R.string.extensions_busy))
+            return
+        }
+        // Claim the whole stage-plus-install window synchronously: the
+        // bundled copy targets a fixed path, so a second run must be
+        // rejected before any IO starts. Reserve the dest so a concurrent
+        // sweep (e.g. reopening the dialog) preserves the in-flight copy.
+        extensionInstallActive = true
+        extensionCancelToasted = false
+        pendingStaging = try {
+            ExtensionInstaller.bundledStagingFile(cacheDir)
+        } catch (_: Exception) {
+            null
+        }
+        lifecycleScope.launch {
+            var staged: java.io.File? = null
+            var handedOff = false
+            try {
+                val installed = try {
+                    suspendInstalledExtensions()
+                } catch (_: Exception) {
+                    null
+                }
+                val ids = installed?.mapNotNull { ext ->
+                    try {
+                        ext.id
+                    } catch (_: Exception) {
+                        null
+                    }
+                } ?: emptyList()
+                if (ExtensionInstaller.shouldSkipBundledInstall(ids)) {
+                    Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_ALREADY_INSTALLED)
+                    toastShort(getString(R.string.extensions_ublock_already))
+                    return@launch
+                }
+                staged = withContext(Dispatchers.IO) { stageBundledUblock() }
+                if (isFinishing || isDestroyed) return@launch
+                val target = staged ?: return@launch
+                // Atomic handoff on Main: release the claim so the shared
+                // install path accepts it (no suspension can interleave, so
+                // no second run slips in). It owns the flag, reservation,
+                // and teardown from here; the finally below stands down.
+                staged = null
+                extensionInstallActive = false
+                handedOff = true
+                beginExtensionInstall(ExtensionInstaller.fileInstallUri(target), target)
+            } finally {
+                // The install never started (skip, staging failure,
+                // activity gone, or scope cancelled): release the window
+                // and delete any staged copy so nothing is orphaned.
+                if (!handedOff) {
+                    extensionInstallActive = false
+                    pendingStaging = null
+                    ExtensionInstaller.deleteStaging(staged)
+                }
+            }
+        }
+    }
+
+    /**
+     * Bounded cache copy of the bundled asset. Call off Main. Never throws;
+     * missing/corrupt assets surface the bundled invalid notice with staging
+     * cleaned so the browser stays usable.
+     */
+    private fun stageBundledUblock(): java.io.File? {
+        // A new stage begins: sweep orphans from killed processes while
+        // preserving any in-flight copy the engine may still be reading.
+        ExtensionInstaller.sweepStaleStaging(cacheDir, pendingStaging)
+        val dest = try {
+            ExtensionInstaller.bundledStagingFile(cacheDir)
+        } catch (_: Exception) {
+            null
+        } ?: run {
+            Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_STAGING_FAILED)
+            toastShort(getString(R.string.extensions_ublock_missing))
+            return null
+        }
+        val stream = try {
+            assets.open(ExtensionInstaller.UBLOCK_ASSET_PATH)
+        } catch (_: Exception) {
+            ExtensionInstaller.deleteStaging(dest)
+            Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_MISSING_ASSET)
+            toastShort(getString(R.string.extensions_ublock_missing))
+            return null
+        }
+        val result = try {
+            stream.use { ExtensionInstaller.copyAssetBounded(it, dest) }
+        } catch (_: Exception) {
+            ExtensionInstaller.deleteStaging(dest)
+            ExtensionInstaller.CopyResult.IoError
+        }
+        return when (result) {
+            is ExtensionInstaller.CopyResult.Success -> dest
+            else -> {
+                val outcome = ExtensionInstaller.outcomeForBundledCopy(result)
+                Log.w(extTag, "extension_install:$outcome")
+                toastShort(
+                    if (outcome == ExtensionInstaller.OUTCOME_OVERSIZED) {
+                        getString(R.string.extensions_too_large)
+                    } else {
+                        getString(R.string.extensions_ublock_missing)
+                    },
+                )
                 null
             }
         }

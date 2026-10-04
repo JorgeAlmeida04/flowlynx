@@ -37,6 +37,15 @@ object ExtensionInstaller {
     /** Maximum extension display-name characters in the installed list. */
     const val MAX_INSTALLED_NAME_LENGTH = 80
 
+    /** Asset path of the pinned bundled uBlock Origin XPI inside the APK. */
+    const val UBLOCK_ASSET_PATH = "extensions/ublock.xpi"
+
+    /** Staged file name for the bundled uBlock Origin copy. */
+    const val UBLOCK_STAGED_NAME = "ublock.xpi"
+
+    /** Official Firefox extension id for uBlock Origin (verified in manifest). */
+    const val UBLOCK_EXTENSION_ID = "uBlock0@raymondhill.net"
+
     // Sanitized outcome codes. Only these leave the installer path.
     const val OUTCOME_INVALID_URL = "invalid_url"
     const val OUTCOME_OVERSIZED = "oversized"
@@ -49,6 +58,8 @@ object ExtensionInstaller {
     const val OUTCOME_UNSUPPORTED = "unsupported"
     const val OUTCOME_DENIED = "denied"
     const val OUTCOME_CANCELLED = "cancelled"
+    const val OUTCOME_ALREADY_INSTALLED = "already_installed"
+    const val OUTCOME_MISSING_ASSET = "missing_asset"
 
     // Gecko `WebExtension.InstallException.ErrorCodes` values, mirrored as
     // literals so this object stays free of GeckoView imports. Verified
@@ -124,6 +135,51 @@ object ExtensionInstaller {
     /** Resolve the bounded staging file for one picker copy. */
     fun stagingFile(cacheDir: File, displayName: String?): File =
         File(File(cacheDir, STAGING_DIR_NAME), sanitizeStagingName(displayName))
+
+    /** Resolve the bounded staging file for the bundled uBlock Origin asset. */
+    fun bundledStagingFile(cacheDir: File): File =
+        File(File(cacheDir, STAGING_DIR_NAME), UBLOCK_STAGED_NAME)
+
+    /**
+     * Copy the bundled asset [input] to [dest] under the shared 50 MiB cap.
+     * Call off the Main thread. Pure JVM: callers open the asset stream
+     * (e.g. `assets.open(UBLOCK_ASSET_PATH)`) and pass it here; oversized,
+     * empty, or failed copies leave no file behind via [copyBounded].
+     */
+    fun copyAssetBounded(input: InputStream, dest: File): CopyResult =
+        copyBounded(input, dest, MAX_STAGING_BYTES)
+
+    /** True when [id] is the bundled uBlock Origin extension id. */
+    fun isUblockId(id: String?): Boolean =
+        id?.trim() == UBLOCK_EXTENSION_ID
+
+    /**
+     * True when any engine-listed id matches the bundled uBlock id, so the
+     * install is skipped without overwrite. Pure JVM: callers pass ids from
+     * `WebExtensionController.list()` with no duplication or persistence.
+     */
+    fun containsUblockId(ids: Collection<String?>): Boolean =
+        ids.any { isUblockId(it) }
+
+    /**
+     * Bundled-entry skip-vs-proceed decision: skip staging when the
+     * engine-owned id list already contains uBlock, otherwise proceed.
+     * Pure JVM so the caller-level duplicate rule stays unit-tested.
+     */
+    fun shouldSkipBundledInstall(ids: Collection<String?>): Boolean =
+        containsUblockId(ids)
+
+    /**
+     * Sanitized outcome for a bundled asset-copy result. Success returns
+     * null (the caller proceeds to install); oversized or failed copies map
+     * to the logged outcome code while the caller deletes staging. Pure
+     * JVM so the caller-level mapping stays unit-tested.
+     */
+    fun outcomeForBundledCopy(result: CopyResult): String? = when (result) {
+        is CopyResult.Success -> null
+        CopyResult.TooLarge -> OUTCOME_OVERSIZED
+        CopyResult.IoError -> OUTCOME_INVALID_XPI
+    }
 
     /** Bounded picker copy outcome. Partial output is always deleted. */
     sealed interface CopyResult {

@@ -7,9 +7,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.InputStream
 import java.nio.file.Files
 
 class ExtensionInstallerTest {
+
+    /** Zero-yielding stream of [remaining] bytes without holding them in RAM. */
+    private class RepeatingZeroStream(private var remaining: Long) : InputStream() {
+        override fun read(): Int = if (remaining-- > 0) 0 else -1
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (remaining <= 0) return -1
+            val n = minOf(len.toLong(), remaining).toInt()
+            b.fill(0, off, off + n)
+            remaining -= n
+            return n
+        }
+    }
 
     @Test
     fun acceptsDirectHttpsXpi() {
@@ -232,5 +246,150 @@ class ExtensionInstallerTest {
             "id (active)",
             ExtensionInstaller.formatInstalledRow("\n", "id", true),
         )
+    }
+
+    @Test
+    fun ublockId_matchesOfficialIdOnly() {
+        assertTrue(ExtensionInstaller.isUblockId("uBlock0@raymondhill.net"))
+        assertTrue(ExtensionInstaller.isUblockId("  uBlock0@raymondhill.net  "))
+        assertFalse(ExtensionInstaller.isUblockId("ublock@example.com"))
+        assertFalse(ExtensionInstaller.isUblockId("ublock0@raymondhill.net"))
+        assertFalse(ExtensionInstaller.isUblockId(null))
+        assertFalse(ExtensionInstaller.isUblockId("   "))
+    }
+
+    @Test
+    fun containsUblockId_skipsDuplicates() {
+        assertTrue(
+            ExtensionInstaller.containsUblockId(
+                listOf("other@id", "uBlock0@raymondhill.net"),
+            ),
+        )
+        assertFalse(
+            ExtensionInstaller.containsUblockId(
+                listOf("other@id", "dark@example.com"),
+            ),
+        )
+        assertFalse(ExtensionInstaller.containsUblockId(emptyList()))
+        assertFalse(ExtensionInstaller.containsUblockId(listOf(null, "  ")))
+    }
+
+    @Test
+    fun bundledStagingFile_staysInsideStagingDir() {
+        val cache = Files.createTempDirectory("ext-ublock").toFile()
+        try {
+            val staged = ExtensionInstaller.bundledStagingFile(cache)
+            assertEquals(File(cache, ExtensionInstaller.STAGING_DIR_NAME), staged.parentFile)
+            assertEquals(ExtensionInstaller.UBLOCK_STAGED_NAME, staged.name)
+            assertEquals("ublock.xpi", staged.name)
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun copyAssetBounded_success() {
+        val cache = Files.createTempDirectory("ext-asset-ok").toFile()
+        try {
+            val dest = ExtensionInstaller.bundledStagingFile(cache)
+            val payload = ByteArray(2048) { it.toByte() }
+            val result = ExtensionInstaller.copyAssetBounded(ByteArrayInputStream(payload), dest)
+            assertTrue(result is ExtensionInstaller.CopyResult.Success)
+            assertEquals(2048L, (result as ExtensionInstaller.CopyResult.Success).bytesCopied)
+            assertTrue(dest.isFile)
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun copyAssetBounded_emptyLeavesNothing() {
+        val cache = Files.createTempDirectory("ext-asset-empty").toFile()
+        try {
+            val dest = ExtensionInstaller.bundledStagingFile(cache)
+            val result = ExtensionInstaller.copyAssetBounded(ByteArrayInputStream(ByteArray(0)), dest)
+            assertTrue(result is ExtensionInstaller.CopyResult.IoError)
+            assertFalse(dest.exists())
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun copyAssetBounded_oversizedLeavesNothing() {
+        val cache = Files.createTempDirectory("ext-asset-big").toFile()
+        try {
+            val dest = ExtensionInstaller.bundledStagingFile(cache)
+            // Exercise the wrapper itself: one byte over its delegated cap
+            // must report TooLarge through copyAssetBounded, not copyBounded.
+            val result = ExtensionInstaller.copyAssetBounded(
+                RepeatingZeroStream(ExtensionInstaller.MAX_STAGING_BYTES + 1),
+                dest,
+            )
+            assertTrue(result is ExtensionInstaller.CopyResult.TooLarge)
+            assertFalse(dest.exists())
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bundledOutcomeCodes_areSanitized() {
+        assertEquals("already_installed", ExtensionInstaller.OUTCOME_ALREADY_INSTALLED)
+        assertEquals("missing_asset", ExtensionInstaller.OUTCOME_MISSING_ASSET)
+        assertEquals("extensions/ublock.xpi", ExtensionInstaller.UBLOCK_ASSET_PATH)
+        assertEquals("uBlock0@raymondhill.net", ExtensionInstaller.UBLOCK_EXTENSION_ID)
+    }
+
+    @Test
+    fun shouldSkipBundledInstall_skipsOnlyWhenUblockListed() {
+        assertTrue(
+            ExtensionInstaller.shouldSkipBundledInstall(
+                listOf("other@id", "uBlock0@raymondhill.net"),
+            ),
+        )
+        assertTrue(
+            ExtensionInstaller.shouldSkipBundledInstall(
+                listOf("  uBlock0@raymondhill.net  "),
+            ),
+        )
+        assertFalse(
+            ExtensionInstaller.shouldSkipBundledInstall(
+                listOf("other@id", "dark@example.com"),
+            ),
+        )
+        assertFalse(ExtensionInstaller.shouldSkipBundledInstall(emptyList()))
+        assertFalse(ExtensionInstaller.shouldSkipBundledInstall(listOf(null, "  ")))
+    }
+
+    @Test
+    fun outcomeForBundledCopy_mapsCallerOutcomes() {
+        assertNull(
+            ExtensionInstaller.outcomeForBundledCopy(
+                ExtensionInstaller.CopyResult.Success(8L),
+            ),
+        )
+        assertEquals(
+            ExtensionInstaller.OUTCOME_OVERSIZED,
+            ExtensionInstaller.outcomeForBundledCopy(
+                ExtensionInstaller.CopyResult.TooLarge,
+            ),
+        )
+        assertEquals(
+            ExtensionInstaller.OUTCOME_INVALID_XPI,
+            ExtensionInstaller.outcomeForBundledCopy(
+                ExtensionInstaller.CopyResult.IoError,
+            ),
+        )
+    }
+
+    @Test
+    fun bundledAsset_isVendoredPerSpec() {
+        // Pinned binary from the spec Implementation Notes (uBO 1.75.0):
+        // present in the APK source tree and within the staging cap.
+        val asset = File("src/main/assets/extensions/ublock.xpi")
+        assertTrue(asset.isFile)
+        assertEquals(4_650_100L, asset.length())
+        assertTrue(asset.length() <= ExtensionInstaller.MAX_STAGING_BYTES)
     }
 }

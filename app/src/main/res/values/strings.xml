@@ -113,4 +113,8 @@
     <string name="extensions_invalid_xpi">That file isn’t a valid extension.</string>
     <string name="extensions_unsupported">This extension isn’t supported on this device.</string>
     <string name="extensions_failed">Install failed. Try again.</string>
+    <string name="extensions_install_ublock">Install uBlock Origin</string>
+    <string name="extensions_ublock_desc">Bundled ad blocker. Installs offline, no download needed.</string>
+    <string name="extensions_ublock_already">uBlock Origin is already installed.</string>
+    <string name="extensions_ublock_missing">Bundled blocker is missing or invalid.</string>
 </resources>
