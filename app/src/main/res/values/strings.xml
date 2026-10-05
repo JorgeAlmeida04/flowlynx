@@ -50,6 +50,24 @@
     <string name="origin_dialog_no_site">No site loaded</string>
     <string name="origin_dialog_message">%1$s\n%2$s</string>
     <string name="origin_dialog_close">Close</string>
+    <!-- Spec 6.3 workspace-scoped origin permissions. -->
+    <string name="permission_prompt_title">Allow %1$s to use %2$s?</string>
+    <string name="permission_prompt_body">%1$s is asking to use your %2$s while you use the app. Applies to this workspace only.</string>
+    <string name="permission_allow_while_using">Allow while using app</string>
+    <string name="permission_deny">Deny</string>
+    <string name="permission_os_denied">System permission denied, so access was blocked.</string>
+    <string name="site_settings_title">Site settings</string>
+    <string name="site_settings_cap_camera">Camera</string>
+    <string name="site_settings_cap_microphone">Microphone</string>
+    <string name="site_settings_cap_geolocation">Location</string>
+    <string name="site_settings_cap_notification">Notifications</string>
+    <string name="site_settings_allowed">Allowed</string>
+    <string name="site_settings_blocked">Blocked</string>
+    <string name="site_settings_ask">Ask</string>
+    <string name="site_settings_allow">Allow</string>
+    <string name="site_settings_block">Block</string>
+    <string name="site_settings_reset">Reset</string>
+    <string name="site_settings_done">Done</string>
     <string name="url_router_error">Couldn’t open that address</string>
     <string name="desc_lock_secure">Secure connection. Show site information</string>
     <string name="desc_lock_insecure">Not secure connection. Show site information</string>

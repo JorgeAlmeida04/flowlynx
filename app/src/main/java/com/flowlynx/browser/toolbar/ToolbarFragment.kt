@@ -58,6 +58,28 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
     /** Last committed page URL (domain source + cancel-restore value). RAM only. */
     private var lastUrl: String = ""
 
+    /**
+     * Spec 6.3 engine-truthful lock signal: the foreground tab's last
+     * `onSecurityChange.isSecure`, or null when no signal arrived yet
+     * (scheme-derived fallback renders instead). RAM only.
+     */
+    private var lastEngineSecure: Boolean? = null
+
+    /**
+     * Spec 6.3 engine-truthful lock refresh: records the foreground tab's
+     * security signal and re-renders the collapsed pill (no-op before view
+     * init; the pending signal applies at the next render).
+     */
+    fun updateSecurityState(engineSecure: Boolean?) {
+        lastEngineSecure = engineSecure
+        if (::urlBar.isInitialized) {
+            try {
+                renderCollapsed()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     /** Collapsed (pill) vs expanded (editor) state. */
     private var expanded: Boolean = false
 
@@ -736,7 +758,7 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         } catch (_: Exception) {
         }
         try {
-            val lock = UrlPill.lockStateFor(lastUrl)
+            val lock = UrlPill.lockStateFor(lastUrl, lastEngineSecure)
             btnSecurity.text = when (lock) {
                 UrlPill.LockState.SECURE -> "🔒"
                 UrlPill.LockState.NOT_SECURE -> "⚠"

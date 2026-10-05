@@ -71,6 +71,15 @@ data class Tab(
      * session (live settings are never mutated) and reloads the page.
      */
     var desktopSite: Boolean = false,
+    /**
+     * Spec 6.3 engine-truthful security state (RAM-only, never persisted or
+     * logged): the last `onSecurityChange.isSecure` signal for the tab's
+     * current document, or null when no signal arrived yet (fresh/suspended
+     * tab). Reset to null on committed cross-document navigation so the
+     * lock icon falls back to the scheme-derived state instead of showing a
+     * stale value.
+     */
+    var isSecure: Boolean? = null,
     /** RAM-only: true while a retry is queued/in flight (single-flight gate). */
     var retryInFlight: Boolean = false,
     /**

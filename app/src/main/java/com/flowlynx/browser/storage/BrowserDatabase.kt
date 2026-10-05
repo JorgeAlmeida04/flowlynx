@@ -8,7 +8,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [WorkspaceEntity::class, TabEntity::class, TabDeletionMarker::class, TabPendingDismiss::class, WorkspaceDeletionMarker::class],
+    entities = [WorkspaceEntity::class, TabEntity::class, TabDeletionMarker::class, TabPendingDismiss::class, WorkspaceDeletionMarker::class, OriginPermissionEntity::class],
     version = BrowserDatabase.SCHEMA_VERSION,
     exportSchema = false,
 )
@@ -20,7 +20,7 @@ abstract class BrowserDatabase : RoomDatabase() {
         const val DB_NAME = "browser_metadata.db"
 
         /** Current schema version; the @Database version reads this const, pinned by BrowserMigrationTest. */
-        const val SCHEMA_VERSION = 6
+        const val SCHEMA_VERSION = 7
 
         /** 4->5: shared-pin structural flag; existing rows default unpinned. */
         val MIGRATION_4_5: Migration = object : Migration(4, 5) {
@@ -40,8 +40,23 @@ abstract class BrowserDatabase : RoomDatabase() {
             }
         }
 
+        /** 6->7: spec 6.3 workspace-scoped origin permission overrides. */
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS origin_permissions (" +
+                        "workspace_id TEXT NOT NULL, " +
+                        "origin TEXT NOT NULL, " +
+                        "capability TEXT NOT NULL, " +
+                        "decision TEXT NOT NULL, " +
+                        "updated_at INTEGER NOT NULL, " +
+                        "PRIMARY KEY (workspace_id, origin, capability))",
+                )
+            }
+        }
+
         /** Ordered migrations applied by [create]; pinned by BrowserMigrationTest. */
-        val MIGRATIONS: List<Migration> = listOf(MIGRATION_4_5, MIGRATION_5_6)
+        val MIGRATIONS: List<Migration> = listOf(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
 
         fun create(context: Context): BrowserDatabase =
             Room.databaseBuilder(context.applicationContext, BrowserDatabase::class.java, DB_NAME)

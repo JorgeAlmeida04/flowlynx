@@ -69,6 +69,9 @@ interface BrowserDao {
 
     @Transaction
     suspend fun deleteWorkspaceCoordinated(workspaceId: String) {
+        // Spec 6.3: origin permission overrides die with the workspace so a
+        // recreated workspace never inherits stale grants.
+        deletePermissionsForWorkspace(workspaceId)
         deleteTabsForWorkspace(workspaceId)
         deleteMarkersForWorkspace(workspaceId)
         // Orphan from 1.8 B9/E3: pending-dismiss holds for the deleted
@@ -147,4 +150,24 @@ interface BrowserDao {
 
     @Query("UPDATE workspace_deletion_markers SET attempts = attempts + 1 WHERE id = :workspaceId")
     suspend fun bumpWorkspaceMarkerAttempts(workspaceId: String)
+
+    // --- Spec 6.3 workspace-scoped origin permission overrides. ---
+    // Standard decisions only (safe origin + capability + decision, no
+    // URLs/titles/browsing data). Private overrides stay RAM-only in
+    // PermissionStore and never reach these queries.
+
+    @Upsert
+    suspend fun upsertOriginPermission(permission: OriginPermissionEntity)
+
+    @Query("SELECT * FROM origin_permissions WHERE workspace_id = :workspaceId AND origin = :origin AND capability = :capability")
+    suspend fun getOriginPermission(workspaceId: String, origin: String, capability: String): OriginPermissionEntity?
+
+    @Query("SELECT * FROM origin_permissions WHERE workspace_id = :workspaceId AND origin = :origin")
+    suspend fun listOriginPermissions(workspaceId: String, origin: String): List<OriginPermissionEntity>
+
+    @Query("DELETE FROM origin_permissions WHERE workspace_id = :workspaceId AND origin = :origin AND capability = :capability")
+    suspend fun deleteOriginPermission(workspaceId: String, origin: String, capability: String)
+
+    @Query("DELETE FROM origin_permissions WHERE workspace_id = :workspaceId")
+    suspend fun deletePermissionsForWorkspace(workspaceId: String)
 }

@@ -23,7 +23,10 @@ import com.flowlynx.browser.extensions.ExtensionPopupSheet
 import com.flowlynx.browser.settings.PoolSettingsRow
 import com.flowlynx.browser.settings.DesktopSettingsRow
 import com.flowlynx.browser.settings.SearchSettingsRow
+import com.flowlynx.browser.permissions.SitePermissions
+import com.flowlynx.browser.permissions.SiteSettingsRow
 import com.flowlynx.browser.storage.AppPreferences
+import com.flowlynx.browser.storage.SafeNavigationUrl
 import com.flowlynx.browser.toolbar.DockCallbacks
 import com.flowlynx.browser.toolbar.DockGestures
 import com.flowlynx.browser.toolbar.DockState
@@ -152,6 +155,31 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             onXpiPicked(uri)
         }
 
+    /** Spec 6.3: one native permission prompt at a time; second request cancels safely. */
+    private var permissionDialogShown: Boolean = false
+    private var permissionDialog: androidx.appcompat.app.AlertDialog? = null
+    private var siteSettingsDialogShown: Boolean = false
+    private var pendingOsPermissionRequest: Pair<FlowlynxApp.PermissionPromptRequest, (FlowlynxApp.PromptChoice) -> Unit>? = null
+    private val osPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+            val pending = pendingOsPermissionRequest
+            pendingOsPermissionRequest = null
+            if (pending == null) return@registerForActivityResult
+            val (request, respond) = pending
+            val needed = SitePermissions.osPermissionsFor(request.capabilities)
+                .filterNot { it == "android.permission.POST_NOTIFICATIONS" && android.os.Build.VERSION.SDK_INT < 33 }
+            val allGranted = needed.all { grants[it] == true || isPermissionGranted(it) }
+            if (allGranted) {
+                respond(FlowlynxApp.PromptChoice.ALLOW)
+            } else {
+                try {
+                    Toast.makeText(this, getString(R.string.permission_os_denied), Toast.LENGTH_SHORT).show()
+                } catch (_: Exception) {
+                }
+                respond(FlowlynxApp.PromptChoice.DENY)
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DynamicColors.applyToActivityIfAvailable(this)
@@ -160,6 +188,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         coordinator = application as FlowlynxApp
         coordinator.ensureDefaultWorkspace()
         coordinator.uiCallbacks = this
+        coordinator.permissionPrompter = { request, respond ->
+            showSitePermissionPrompt(request, respond)
+        }
         // Spec 4.3: install the bounded RAM-only preview budget before any
         // capture can run; capture stays disabled until this is configured.
         try {
@@ -473,6 +504,26 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         if (::coordinator.isInitialized && coordinator.uiCallbacks === this) {
             coordinator.uiCallbacks = null
         }
+        if (::coordinator.isInitialized) {
+            try {
+                if (coordinator.permissionPrompter != null) coordinator.permissionPrompter = null
+            } catch (_: Exception) {
+            }
+        }
+        // Stranded engine requests must not outlive the Activity: an
+        // in-flight OS flow or prompt resolves as Cancel (deny, no write).
+        try {
+            pendingOsPermissionRequest?.second?.invoke(FlowlynxApp.PromptChoice.CANCEL)
+        } catch (_: Exception) {
+        }
+        pendingOsPermissionRequest = null
+        permissionDialogShown = false
+        siteSettingsDialogShown = false
+        try {
+            permissionDialog?.dismiss()
+        } catch (_: Exception) {
+        }
+        permissionDialog = null
         try {
             certDialog?.dismiss()
         } catch (_: Exception) {
@@ -914,6 +965,13 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private fun refreshToolbar() {
         val workspace = coordinator.activeWorkspace()
         toolbarFragment.updateUrlText(coordinator.activeTabOrNull()?.currentUrl ?: "")
+        // Spec 6.3: tab switches carry no new engine signal, so push the
+        // newly active tab's last signal (or null fallback) instead of
+        // showing the previous tab's lock state.
+        try {
+            toolbarFragment.updateSecurityState(coordinator.activeTabOrNull()?.isSecure)
+        } catch (_: Exception) {
+        }
         toolbarFragment.updateToolbarButtons(
             workspace.emoji,
             coordinator.visibleTabCount(),
@@ -1568,30 +1626,218 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * the full URL/query.
      */
     override fun onSecurityInfoClicked() {
-        try {
-            val current = try {
-                coordinator.activeTabOrNull()?.currentUrl ?: ""
+        showSiteSettings()
+    }
+
+    override fun onSecurityStateChanged(isSecure: Boolean?) {
+        runOnUiThread {
+            try {
+                toolbarFragment.updateSecurityState(isSecure)
             } catch (_: Exception) {
-                ""
             }
-            val safe = com.flowlynx.browser.storage.SafeNavigationUrl.produce(current)
-                ?: com.flowlynx.browser.storage.SafeNavigationUrl.revalidate(current)
-            val domain = com.flowlynx.browser.storage.SafeNavigationUrl.domainLabel(safe)
-            val lock = com.flowlynx.browser.toolbar.UrlPill.lockStateFor(current)
-            val message = com.flowlynx.browser.toolbar.UrlPill.originMessage(
-                domain,
-                lock,
-                getString(R.string.origin_dialog_secure),
-                getString(R.string.origin_dialog_not_secure),
-                getString(R.string.origin_dialog_no_site),
-                getString(R.string.origin_dialog_message),
-            )
-            MaterialAlertDialogBuilder(this)
-                .setTitle(getString(R.string.origin_dialog_title))
-                .setMessage(message)
-                .setPositiveButton(getString(R.string.origin_dialog_close), null)
-                .show()
+        }
+    }
+
+    private fun isPermissionGranted(permission: String): Boolean {
+        if (permission == "android.permission.POST_NOTIFICATIONS" &&
+            android.os.Build.VERSION.SDK_INT < 33
+        ) {
+            return true
+        }
+        return try {
+            checkSelfPermission(permission) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
         } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Spec 6.3 native prompt: one surface names origin + capability with Deny
+     * and Allow-while-using-app. Stored ALLOW skips the dialog (OS check
+     * only); otherwise the dialog gates the OS flow. Cancel preserves prior
+     * state (no write). Exactly one response per request.
+     */
+    private fun showSitePermissionPrompt(
+        request: FlowlynxApp.PermissionPromptRequest,
+        respond: (FlowlynxApp.PromptChoice) -> Unit,
+    ) {
+        if (isFinishing || isDestroyed) {
+            respond(FlowlynxApp.PromptChoice.CANCEL)
+            return
+        }
+        runOnUiThread {
+            val needed = SitePermissions.osPermissionsFor(request.capabilities)
+                .filterNot { it == "android.permission.POST_NOTIFICATIONS" && android.os.Build.VERSION.SDK_INT < 33 }
+            if (request.storedAllow) {
+                val missing = needed.filterNot { isPermissionGranted(it) }
+                if (missing.isEmpty()) {
+                    respond(FlowlynxApp.PromptChoice.ALLOW)
+                } else {
+                    pendingOsPermissionRequest = request to respond
+                    try {
+                        osPermissionLauncher.launch(missing.toTypedArray())
+                    } catch (_: Exception) {
+                        pendingOsPermissionRequest = null
+                        respond(FlowlynxApp.PromptChoice.DENY)
+                    }
+                }
+                return@runOnUiThread
+            }
+            if (permissionDialogShown) {
+                respond(FlowlynxApp.PromptChoice.CANCEL)
+                return@runOnUiThread
+            }
+            permissionDialogShown = true
+            val label = SitePermissions.capabilityLabel(request.capabilities)
+            val title = try {
+                getString(R.string.permission_prompt_title, request.origin, label)
+            } catch (_: Exception) {
+                "Allow ${request.origin} to use $label?"
+            }
+            val body = try {
+                getString(R.string.permission_prompt_body, request.origin, label)
+            } catch (_: Exception) {
+                "${request.origin} is asking to use your $label while you use the app."
+            }
+            var answered = false
+            fun answerOnce(choice: FlowlynxApp.PromptChoice) {
+                if (answered) return
+                answered = true
+                respond(choice)
+            }
+            MaterialAlertDialogBuilder(this)
+                .setTitle(title)
+                .setMessage(body)
+                .setNegativeButton(getString(R.string.permission_deny)) { _, _ ->
+                    answerOnce(FlowlynxApp.PromptChoice.DENY)
+                }
+                .setPositiveButton(getString(R.string.permission_allow_while_using)) { _, _ ->
+                    val missing = needed.filterNot { isPermissionGranted(it) }
+                    if (missing.isEmpty()) {
+                        answerOnce(FlowlynxApp.PromptChoice.ALLOW)
+                    } else {
+                        pendingOsPermissionRequest = request to { choice -> answerOnce(choice) }
+                        try {
+                            osPermissionLauncher.launch(missing.toTypedArray())
+                        } catch (_: Exception) {
+                            pendingOsPermissionRequest = null
+                            answerOnce(FlowlynxApp.PromptChoice.DENY)
+                        }
+                    }
+                }
+                .setOnCancelListener {
+                    answerOnce(FlowlynxApp.PromptChoice.CANCEL)
+                }
+                .setOnDismissListener {
+                    permissionDialogShown = false
+                    permissionDialog = null
+                    // Back-press/outside-tap without a button still resolves.
+                    answerOnce(FlowlynxApp.PromptChoice.CANCEL)
+                }
+                .create()
+                .also { permissionDialog = it }
+                .show()
+        }
+    }
+
+    /**
+     * Spec 6.3 Site Settings from the lock icon: truthful security state plus
+     * Allow/Block/Reset per capability for the current origin. Reset returns
+     * to Ask; Block/Reset revocation stops active access via
+     * [FlowlynxApp.setSitePermission]. Cancel changes nothing.
+     */
+    private fun showSiteSettings() {
+        if (siteSettingsDialogShown) return
+        val tab = try {
+            coordinator.activeTabOrNull()
+        } catch (_: Exception) {
+            null
+        }
+        val current = try {
+            tab?.currentUrl ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        val origin = SafeNavigationUrl.originOf(current)
+        val workspace = try {
+            coordinator.activeWorkspace()
+        } catch (_: Exception) {
+            null
+        } ?: return
+        siteSettingsDialogShown = true
+        lifecycleScope.launch {
+            val workspaceId = workspace.id.toString()
+            val isPrivate = workspace.isPrivate || tab?.isPrivate == true
+            val initial: Map<SitePermissions.Capability, SitePermissions.Decision> = try {
+                coordinator.siteDecisionsFor(workspaceId, origin, isPrivate)
+            } catch (_: Exception) {
+                emptyMap()
+            }
+            if (isFinishing || isDestroyed) {
+                siteSettingsDialogShown = false
+                return@launch
+            }
+            val secure = try {
+                tab?.isSecure
+            } catch (_: Exception) {
+                null
+            }
+            val engineSecure = secure
+                ?: com.flowlynx.browser.toolbar.UrlPill.lockStateFor(current, tab?.isSecure).let {
+                    when (it) {
+                        com.flowlynx.browser.toolbar.UrlPill.LockState.SECURE -> true
+                        com.flowlynx.browser.toolbar.UrlPill.LockState.NOT_SECURE -> false
+                        else -> null
+                    }
+                }
+            val securityLabel = when {
+                origin == null -> getString(R.string.origin_dialog_no_site)
+                engineSecure == true -> getString(R.string.origin_dialog_secure)
+                engineSecure == false -> getString(R.string.origin_dialog_not_secure)
+                else -> getString(R.string.origin_dialog_no_site)
+            }
+            val titleOrigin = origin ?: getString(R.string.origin_dialog_no_site)
+            val pending = initial.toMutableMap()
+            var settingsDialog: androidx.appcompat.app.AlertDialog? = null
+            val composeView = ComposeView(this@MainActivity).apply {
+                setContent {
+                    var states by androidx.compose.runtime.remember {
+                        androidx.compose.runtime.mutableStateOf<Map<SitePermissions.Capability, SitePermissions.Decision?>>(pending.toMap())
+                    }
+                    SiteSettingsRow(
+                        securityLabel = "$titleOrigin — $securityLabel",
+                        states = states,
+                        onDecision = { capability, decision ->
+                            if (origin == null) return@SiteSettingsRow
+                            if (decision == null) pending.remove(capability) else pending[capability] = decision
+                            states = pending.toMap()
+                            lifecycleScope.launch {
+                                runCatching {
+                                    coordinator.setSitePermission(
+                                        workspaceId, origin, capability, decision, tab?.id, isPrivate,
+                                    )
+                                }
+                            }
+                        },
+                        actionsEnabled = origin != null,
+                    )
+                }
+            }
+            settingsDialog = MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle(getString(R.string.site_settings_title))
+                .setView(composeView)
+                .setPositiveButton(getString(R.string.site_settings_done), null)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setOnDismissListener {
+                    siteSettingsDialogShown = false
+                    try {
+                        composeView.disposeComposition()
+                    } catch (_: Exception) {
+                    }
+                }
+                .create()
+            settingsDialog?.show()
         }
     }
 

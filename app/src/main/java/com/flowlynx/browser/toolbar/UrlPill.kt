@@ -39,7 +39,18 @@ object UrlPill {
     }
 
     /** Scheme-derived lock state: HTTPS secure / HTTP not-secure / else none. */
-    fun lockStateFor(currentUrl: String?): LockState {
+    fun lockStateFor(currentUrl: String?): LockState =
+        lockStateFor(currentUrl, null)
+
+    /**
+     * Spec 6.3 engine-truthful lock state: a non-null [engineSecure] signal
+     * (the tab's last `onSecurityChange.isSecure`) wins over the scheme;
+     * null falls back to the scheme-derived state so fresh tabs without a
+     * signal still render.
+     */
+    fun lockStateFor(currentUrl: String?, engineSecure: Boolean?): LockState {
+        if (engineSecure == true) return LockState.SECURE
+        if (engineSecure == false) return LockState.NOT_SECURE
         val raw = currentUrl?.trim()?.lowercase() ?: return LockState.NONE
         if (raw.isEmpty()) return LockState.NONE
         return when {

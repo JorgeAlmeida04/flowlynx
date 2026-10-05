@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
@@ -17,10 +18,12 @@ import com.flowlynx.browser.recovery.StartupRecovery
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.storage.BrowserDatabase
 import com.flowlynx.browser.storage.MetadataRepository
+import com.flowlynx.browser.storage.PermissionStore
 import com.flowlynx.browser.storage.SafeNavigationUrl
 import com.flowlynx.browser.storage.TabSnapshot
 import com.flowlynx.browser.storage.WorkspaceEntity
 import com.flowlynx.browser.tabs.Tab
+import com.flowlynx.browser.permissions.SitePermissions
 import com.flowlynx.browser.tabs.TabPreviewCache
 import com.flowlynx.browser.tabs.TabSessionCoordinator
 import com.flowlynx.browser.toolbar.NavigationDockConfig
@@ -49,6 +52,7 @@ import org.mozilla.geckoview.MediaSession
 import java.io.File
 import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 class FlowlynxApp : Application() {
 
@@ -70,6 +74,8 @@ class FlowlynxApp : Application() {
         fun onErrorSurfaceChanged() {}
         /** Spec 3.5 confirmation for an external link routed to a workspace. */
         fun onExternalLinkRouted(workspaceName: String) {}
+        /** Spec 6.3 engine-truthful lock refresh: null means no signal yet. */
+        fun onSecurityStateChanged(isSecure: Boolean?) {}
     }
 
     var uiCallbacks: UiCallbacks? = null
@@ -88,6 +94,8 @@ class FlowlynxApp : Application() {
 
     var metadataRepository: MetadataRepository? = null
         private set
+    var permissionStore: PermissionStore? = null
+        private set
     var appPreferences: AppPreferences? = null
         private set
     var storedWorkspaces: StateFlow<List<WorkspaceEntity>>? = null
@@ -95,6 +103,72 @@ class FlowlynxApp : Application() {
 
     val tabCoordinator = TabSessionCoordinator()
     private var poolOverride: Int = 0
+
+    // --- Spec 6.3 workspace-scoped origin permissions. ---
+    //
+    // One native prompt per request (origin + capability, Deny /
+    // Allow-while-using-app) driven by `permissionPrompter` (owned by
+    // MainActivity, Main-confined). Stored overrides live in
+    // [permissionStore] (standard, durable) with a Main-confined
+    // [permissionDecisionCache] coherence layer so an Allow/Deny resolves
+    // synchronously for re-requests racing the DAO write. Private overrides
+    // stay RAM-only. Active engine grants are tracked per tab in
+    // [activePermissionGrants] so Block/Reset revocation can stop live
+    // media/location via verified engine calls (stop + reload, which
+    // re-enters the gate and now denies); the reload's own re-request is
+    // consumed by the one-shot [revokeSuppressPrompts] instead of
+    // re-prompting.
+
+    /** Native prompt request: one surface names [origin] + [capabilities]. */
+    data class PermissionPromptRequest(
+        val tabId: UUID,
+        val workspaceId: String,
+        val generation: Long,
+        val origin: String,
+        val capabilities: Set<SitePermissions.Capability>,
+        val isPrivate: Boolean,
+        /** True when a stored ALLOW skipped the native prompt: OS check only. */
+        val storedAllow: Boolean,
+    )
+
+    /** Prompt outcome: ALLOW persists + grants, DENY persists BLOCK + denies, CANCEL denies with no write. */
+    enum class PromptChoice { ALLOW, DENY, CANCEL }
+
+    /** Main-confined native prompt + OS-flow owner (MainActivity). Null denies safely. */
+    var permissionPrompter: ((PermissionPromptRequest, (PromptChoice) -> Unit) -> Unit)? = null
+
+    /** Main-confined coherence cache for process-written decisions (both scopes). */
+    private data class PermissionScopeKey(
+        val workspaceId: String,
+        val origin: String,
+        val capability: String,
+        val isPrivate: Boolean,
+    )
+
+    private val permissionDecisionCache = mutableMapOf<PermissionScopeKey, SitePermissions.Decision>()
+
+    /** Main-confined live engine grants per tab (for revocation-stop). */
+    private val activePermissionGrants: MutableMap<UUID, MutableSet<SitePermissions.Capability>> =
+        mutableMapOf()
+
+    /** Main-confined one-shot prompt suppressions for revoke-triggered reloads. */
+    private val revokeSuppressPrompts = mutableSetOf<Pair<UUID, SitePermissions.Capability>>()
+
+    private fun scopeKey(
+        workspaceId: String,
+        origin: String,
+        capability: SitePermissions.Capability,
+        isPrivate: Boolean,
+    ) = PermissionScopeKey(workspaceId, origin, capability.storageKey, isPrivate)
+
+    /** Forget live grants for a retired tab id (close/evict/crash/navigation). */
+    private fun clearActivePermissionGrants(tabId: UUID) {
+        activePermissionGrants.remove(tabId)
+        // A retired tab's pending revoke suppressions die with it so a later
+        // tab reusing nothing (or a recreated tab) never inherits a stale
+        // one-shot deny.
+        revokeSuppressPrompts.removeAll { it.first == tabId }
+    }
     /**
      * Spec 6.1 selected search template, cached from DataStore off Main and
      * read volatile on Main for omnibox routing. Never persisted per-query:
@@ -343,6 +417,9 @@ class FlowlynxApp : Application() {
      */
     private fun pauseAndReleasePinForClosing(tabId: UUID) {
         pauseAudioForTabId(tabId)
+        // Spec 6.3: retiring the session ends its live permission grants too
+        // (media/location streams die with the session; re-grants re-add).
+        clearActivePermissionGrants(tabId)
         if (audioPinTabId == tabId) {
             audioPinTabId = null
             audioPinGeneration = -1L
@@ -541,6 +618,14 @@ class FlowlynxApp : Application() {
             null
         } ?: return
         metadataRepository = repository
+        // Spec 6.3: workspace-scoped origin overrides share the database;
+        // private overrides stay RAM-only inside the store.
+        permissionStore = try {
+            PermissionStore(repository.browserDao())
+        } catch (_: Exception) {
+            Log.w(TAG, "permission store unavailable; requests deny safely")
+            null
+        }
         appPreferences = try {
             AppPreferences(this)
         } catch (_: Exception) {
@@ -1264,7 +1349,15 @@ class FlowlynxApp : Application() {
                     // Bundled offline page never becomes navigation state: it
                     // carries no safe URL and must never reach persistence.
                     if (com.flowlynx.browser.recovery.ErrorRecovery.OFFLINE_PAGE_URL == url) return
+                    val previousUrl = tab.currentUrl
                     tab.currentUrl = url ?: ""
+                    if (previousUrl != tab.currentUrl) {
+                        // New document: engine security is unknown again (the
+                        // lock falls back to the scheme-derived state) and
+                        // prior live grants died with the old document.
+                        tab.isSecure = null
+                        clearActivePermissionGrants(tab.id)
+                    }
                     // Committed location resolves transient error flags.
                     tab.isOffline = false
                     tab.isCrashed = false
@@ -1278,6 +1371,9 @@ class FlowlynxApp : Application() {
                     // Committed location: any recovery loading state is resolved.
                     uiCallbacks?.onRecoveryLoading(null)
                     uiCallbacks?.onErrorSurfaceChanged()
+                    // Spec 6.3: the lock re-renders from the scheme fallback
+                    // until the new document's engine signal arrives.
+                    uiCallbacks?.onSecurityStateChanged(activeTabOrNull()?.isSecure)
                 }
             }
 
@@ -1361,9 +1457,11 @@ class FlowlynxApp : Application() {
                 sess: GeckoSession,
                 securityInfo: GeckoSession.ProgressDelegate.SecurityInformation,
             ) {
-                // A verified-secure signal clears a stale cert block; failure
-                // states arrive via onLoadError (default-block there).
-                if (!securityInfo.isSecure) return
+                // Spec 6.3 engine-truthful lock state: every verified signal
+                // is recorded on the tab (RAM-only) under the same
+                // owner/generation fence. A verified-secure signal still
+                // clears a stale cert block; failure states arrive via
+                // onLoadError (default-block there).
                 val (workspace, tabIndex) = findTab(sess)
                 if (workspace != null && tabIndex != -1) {
                     if (tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return
@@ -1371,12 +1469,19 @@ class FlowlynxApp : Application() {
                     if (tab.pendingDelete || tab.pendingDismiss) return
                     if (ownerId != null && tab.id != ownerId) return
                     if (tab.generation != creationGeneration) return
-                    if (tab.certBlocked) {
+                    val changed = tab.isSecure != securityInfo.isSecure
+                    tab.isSecure = securityInfo.isSecure
+                    val isForeground =
+                        runCatching { sess == activeTabOrNull()?.session }.getOrDefault(false)
+                    if (securityInfo.isSecure && tab.certBlocked) {
                         tab.certBlocked = false
-                        if (runCatching { sess == activeTabOrNull()?.session }.getOrDefault(false)) {
+                        if (isForeground) {
                             uiCallbacks?.onErrorSurfaceChanged()
                         }
                         notifyToolbarState()
+                    }
+                    if (changed && isForeground) {
+                        uiCallbacks?.onSecurityStateChanged(securityInfo.isSecure)
                     }
                 }
             }
@@ -1421,8 +1526,521 @@ class FlowlynxApp : Application() {
                 handleAudioPlaybackEnded(id, creationGeneration)
             }
         }
+        // Spec 6.3 workspace-scoped origin permissions: camera, microphone,
+        // geolocation, and push requests gate on one native prompt (origin +
+        // capability) with workspace/privacy-scoped overrides. Owner and
+        // generation fencing mirrors the navigation/content delegates: stale
+        // callbacks deny safely with no prompt and no write. Exactly-once
+        // engine resolution holds for every path (stored, prompt, stale).
+        newSession.permissionDelegate = object : GeckoSession.PermissionDelegate {
+            override fun onContentPermissionRequest(
+                session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission,
+            ): GeckoResult<Int>? {
+                val caps = when (perm.permission) {
+                    GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION ->
+                        setOf(SitePermissions.Capability.GEOLOCATION)
+                    GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION ->
+                        setOf(SitePermissions.Capability.NOTIFICATION)
+                    else -> return null
+                }
+                val result = GeckoResult<Int>()
+                val settled = AtomicBoolean(false)
+                fun settle(value: Int) {
+                    if (settled.compareAndSet(false, true)) {
+                        try {
+                            result.complete(value)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                handleSitePermissionRequest(
+                    session = session,
+                    requestUri = perm.uri,
+                    requested = caps,
+                    ownerId = ownerId,
+                    creationGeneration = creationGeneration,
+                    grant = {
+                        settle(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+                    },
+                    deny = {
+                        settle(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                    },
+                )
+                return result
+            }
+
+            override fun onMediaPermissionRequest(
+                session: GeckoSession,
+                uri: String,
+                video: Array<GeckoSession.PermissionDelegate.MediaSource>?,
+                audio: Array<GeckoSession.PermissionDelegate.MediaSource>?,
+                callback: GeckoSession.PermissionDelegate.MediaCallback,
+            ) {
+                val videos = video?.toList().orEmpty()
+                val audios = audio?.toList().orEmpty()
+                val caps = buildSet {
+                    if (videos.isNotEmpty()) add(SitePermissions.Capability.CAMERA)
+                    if (audios.isNotEmpty()) add(SitePermissions.Capability.MICROPHONE)
+                }
+                val settled = AtomicBoolean(false)
+                fun safeGrant() {
+                    if (!settled.compareAndSet(false, true)) return
+                    try {
+                        callback.grant(videos.firstOrNull(), audios.firstOrNull())
+                    } catch (_: Exception) {
+                    }
+                }
+                fun safeDeny() {
+                    if (!settled.compareAndSet(false, true)) return
+                    try {
+                        callback.reject()
+                    } catch (_: Exception) {
+                    }
+                }
+                // Empty media sets carry no capturable device: deny safely.
+                if (caps.isEmpty()) {
+                    safeDeny()
+                    return
+                }
+                handleSitePermissionRequest(
+                    session = session,
+                    requestUri = uri,
+                    requested = caps,
+                    ownerId = ownerId,
+                    creationGeneration = creationGeneration,
+                    grant = ::safeGrant,
+                    deny = ::safeDeny,
+                )
+            }
+
+            override fun onAndroidPermissionsRequest(
+                session: GeckoSession,
+                permissions: Array<String>?,
+                callback: GeckoSession.PermissionDelegate.Callback,
+            ) {
+                // Engine-level Android request: grant only what the OS already
+                // holds. The required runtime permissions go through the
+                // platform flow in the prompt path before an Allow resolves,
+                // so this path never prompts; missing OS grants reject so the
+                // engine fails closed without stalling navigation.
+                val missing = permissions?.toList().orEmpty().filterNot { isOsPermissionGranted(it) }
+                try {
+                    if (missing.isEmpty()) callback.grant() else callback.reject()
+                } catch (_: Exception) {
+                }
+            }
+        }
         newSession.open(runtime)
         return newSession
+    }
+
+    // --- Spec 6.3 workspace-scoped origin permission engine. ---
+    //
+    // All entry points run on Main (delegates are @UiThread); durable reads
+    // and writes go through [metadataScope] off Main. Every resolution path
+    // (stored Block, stored Allow + OS flow, prompt Allow/Deny/Cancel,
+    // stale fence, missing prompter) calls exactly one of [grant]/[deny]
+    // exactly once. No credential-bearing origins, userinfo, query/fragment,
+    // full URLs, or titles ever reach storage or logs: only safe origins.
+
+    /** OS-level grant check for one Android runtime permission name. */
+    private fun isOsPermissionGranted(permission: String): Boolean {
+        // POST_NOTIFICATIONS needs no runtime grant below API 33.
+        if (permission == "android.permission.POST_NOTIFICATIONS" &&
+            android.os.Build.VERSION.SDK_INT < 33
+        ) {
+            return true
+        }
+        return try {
+            checkSelfPermission(permission) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun postToMain(block: () -> Unit) {
+        try {
+            Handler(Looper.getMainLooper()).post {
+                try {
+                    block()
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Sync-fenced entry for one engine permission request. Stale callbacks
+     * (unknown/retired owner, fenced workspace, generation drift, unsafe
+     * origin) deny immediately with no prompt and no write; live requests
+     * consult the coherence cache plus the store, then route to auto-deny,
+     * the OS-only fast path (stored ALLOW), or the native prompt.
+     */
+    private fun handleSitePermissionRequest(
+        session: GeckoSession,
+        requestUri: String?,
+        requested: Set<SitePermissions.Capability>,
+        ownerId: UUID?,
+        creationGeneration: Long,
+        grant: () -> Unit,
+        deny: () -> Unit,
+    ) {
+        if (requested.isEmpty()) {
+            deny()
+            return
+        }
+        val located = workspaces.flatMap { it.tabs }.firstOrNull { it.session === session }
+            ?: ownerId?.let { findTabById(it)?.second }?.takeIf { it.session === session }
+            ?: run { deny(); return }
+        if (ownerId != null && located.id != ownerId) {
+            deny()
+            return
+        }
+        val workspace = workspaces.firstOrNull { ws -> ws.tabs.any { it.id == located.id } }
+            ?: run { deny(); return }
+        if (located.pendingDelete || located.pendingDismiss) {
+            deny()
+            return
+        }
+        val workspaceId = workspace.id.toString()
+        if (tabCoordinator.isWorkspaceFenced(workspaceId)) {
+            deny()
+            return
+        }
+        if (located.generation != creationGeneration) {
+            deny()
+            return
+        }
+        val origin = SafeNavigationUrl.originOf(requestUri)
+            ?: SafeNavigationUrl.originOf(located.currentUrl)
+            ?: run { deny(); return }
+        val tabId = located.id
+        val isPrivate = located.isPrivate || workspace.isPrivate
+        // Revoke-reload suppress: our own stop()+reload re-requests; consume
+        // the one-shot suppressions instead of re-prompting or re-granting.
+        val remaining = requested.filterNot { revokeSuppressPrompts.remove(tabId to it) }.toSet()
+        if (remaining.isEmpty()) {
+            deny()
+            return
+        }
+        val cached = remaining.associateWith { cap ->
+            permissionDecisionCache[scopeKey(workspaceId, origin, cap, isPrivate)]
+        }
+        val uncached = remaining.filter { cached[it] == null }.toSet()
+        if (uncached.isEmpty()) {
+            deliverSitePermissionDecision(
+                tabId, workspaceId, origin, remaining, isPrivate,
+                creationGeneration, cached, grant, deny,
+            )
+            return
+        }
+        metadataScope.launch {
+            val store = permissionStore
+            val fetched = uncached.associateWith { cap ->
+                try {
+                    store?.decision(workspaceId, origin, cap, isPrivate)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            postToMain {
+                // The coherence cache wins over fetched rows: process writes
+                // (prompt choices, Site Settings) apply synchronously and
+                // must not lose to a racing read.
+                val merged = remaining.associateWith { cap ->
+                    permissionDecisionCache[scopeKey(workspaceId, origin, cap, isPrivate)]
+                        ?: fetched[cap]
+                }
+                deliverSitePermissionDecision(
+                    tabId, workspaceId, origin, remaining, isPrivate,
+                    creationGeneration, merged, grant, deny,
+                )
+            }
+        }.invokeOnCompletion { cause ->
+            // Scope cancellation (process death) must not strand the engine:
+            // the AtomicBoolean settle keeps a late deliver harmless.
+            if (cause is kotlinx.coroutines.CancellationException) {
+                postToMain {
+                    try {
+                        deny()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Main-thread delivery: re-fence (tab/workspace switch, close, origin
+     * change, or generation drift during the lookup denies safely with no
+     * write), then auto-deny, OS-only fast path, or native prompt.
+     */
+    private fun deliverSitePermissionDecision(
+        tabId: UUID,
+        workspaceId: String,
+        origin: String,
+        requested: Set<SitePermissions.Capability>,
+        isPrivate: Boolean,
+        creationGeneration: Long,
+        stored: Map<SitePermissions.Capability, SitePermissions.Decision?>,
+        grant: () -> Unit,
+        deny: () -> Unit,
+    ) {
+        val found = findTabById(tabId) ?: run { deny(); return }
+        val workspace = found.first
+        val tab = found.second
+        if (workspace.id.toString() != workspaceId) {
+            deny()
+            return
+        }
+        if (tab.session == null) {
+            deny()
+            return
+        }
+        // Same-session cross-origin navigation while pending: the request
+        // belongs to the old origin, so deny rather than granting the new
+        // page (fail closed; the new origin re-requests and prompts). An
+        // empty/unparseable tab URL cannot prove a move, so it does not deny.
+        if (SafeNavigationUrl.originOf(tab.currentUrl) != origin &&
+            SafeNavigationUrl.originOf(tab.currentUrl) != null
+        ) {
+            deny()
+            return
+        }
+        if (SitePermissions.shouldDenyStale(
+                tabGeneration = tab.generation,
+                callbackGeneration = creationGeneration,
+                pendingDelete = tab.pendingDelete,
+                pendingDismiss = tab.pendingDismiss,
+                workspaceFenced = tabCoordinator.isWorkspaceFenced(workspaceId),
+                ownerMismatch = false,
+            )
+        ) {
+            deny()
+            return
+        }
+        when (SitePermissions.routeFor(stored, requested)) {
+            SitePermissions.Route.AUTO_DENY -> deny()
+            SitePermissions.Route.AUTO_ALLOW -> invokePermissionPrompter(
+                PermissionPromptRequest(
+                    tabId = tabId,
+                    workspaceId = workspaceId,
+                    generation = tab.generation,
+                    origin = origin,
+                    capabilities = requested,
+                    isPrivate = isPrivate,
+                    storedAllow = true,
+                ),
+                grant, deny,
+            )
+            SitePermissions.Route.PROMPT -> invokePermissionPrompter(
+                PermissionPromptRequest(
+                    tabId = tabId,
+                    workspaceId = workspaceId,
+                    generation = tab.generation,
+                    origin = origin,
+                    capabilities = requested,
+                    isPrivate = isPrivate,
+                    storedAllow = false,
+                ),
+                grant, deny,
+            )
+        }
+    }
+
+    /** Invoke the Main-confined prompter; a missing/throwing prompter denies safely. */
+    private fun invokePermissionPrompter(
+        request: PermissionPromptRequest,
+        grant: () -> Unit,
+        deny: () -> Unit,
+    ) {
+        val prompter = permissionPrompter ?: run { deny(); return }
+        try {
+            prompter(request) { choice -> onPermissionPromptChoice(request, choice, grant, deny) }
+        } catch (_: Exception) {
+            deny()
+        }
+    }
+
+    /**
+     * Prompt-result delivery on Main: re-fence (stale results deny safely
+     * with no write), then ALLOW persists + grants (recording the live
+     * grant), DENY persists BLOCK + denies, CANCEL denies with no write
+     * (prior state preserved).
+     */
+    private fun onPermissionPromptChoice(
+        request: PermissionPromptRequest,
+        choice: PromptChoice,
+        grant: () -> Unit,
+        deny: () -> Unit,
+    ) {
+        val found = findTabById(request.tabId) ?: run { deny(); return }
+        val workspace = found.first
+        val tab = found.second
+        if (workspace.id.toString() != request.workspaceId) {
+            deny()
+            return
+        }
+        if (tab.session == null) {
+            deny()
+            return
+        }
+        // Same-session cross-origin navigation while pending: the request
+        // belongs to the old origin, so deny rather than granting the new
+        // page (fail closed; the new origin re-requests and prompts). An
+        // empty/unparseable tab URL cannot prove a move, so it does not deny.
+        if (SafeNavigationUrl.originOf(tab.currentUrl) != request.origin &&
+            SafeNavigationUrl.originOf(tab.currentUrl) != null
+        ) {
+            deny()
+            return
+        }
+        if (SitePermissions.shouldDenyStale(
+                tabGeneration = tab.generation,
+                callbackGeneration = request.generation,
+                pendingDelete = tab.pendingDelete,
+                pendingDismiss = tab.pendingDismiss,
+                workspaceFenced = tabCoordinator.isWorkspaceFenced(request.workspaceId),
+                ownerMismatch = false,
+            )
+        ) {
+            deny()
+            return
+        }
+        when (choice) {
+            PromptChoice.ALLOW -> {
+                for (cap in request.capabilities) {
+                    permissionDecisionCache[scopeKey(request.workspaceId, request.origin, cap, request.isPrivate)] =
+                        SitePermissions.Decision.ALLOW
+                }
+                metadataScope.launch {
+                    runCatching {
+                        tabCoordinator.serialized {
+                            val store = permissionStore ?: return@serialized
+                            for (cap in request.capabilities) {
+                                store.save(
+                                    request.workspaceId, request.origin, cap,
+                                    SitePermissions.Decision.ALLOW, isPrivate = request.isPrivate,
+                                )
+                            }
+                        }
+                    }
+                }
+                activePermissionGrants.getOrPut(request.tabId) { mutableSetOf() }
+                    .addAll(request.capabilities)
+                grant()
+            }
+            PromptChoice.DENY -> {
+                for (cap in request.capabilities) {
+                    permissionDecisionCache[scopeKey(request.workspaceId, request.origin, cap, request.isPrivate)] =
+                        SitePermissions.Decision.BLOCK
+                }
+                metadataScope.launch {
+                    runCatching {
+                        tabCoordinator.serialized {
+                            val store = permissionStore ?: return@serialized
+                            for (cap in request.capabilities) {
+                                store.save(
+                                    request.workspaceId, request.origin, cap,
+                                    SitePermissions.Decision.BLOCK, isPrivate = request.isPrivate,
+                                )
+                            }
+                        }
+                    }
+                }
+                deny()
+            }
+            PromptChoice.CANCEL -> deny()
+        }
+    }
+
+    /**
+     * Spec 6.3 Site Settings read: stored overrides for one origin/scope
+     * (Ask = absent). Main-safe (Room suspend calls are main-safe); null or
+     * unsafe origins yield an empty map. Never throws.
+     */
+    suspend fun siteDecisionsFor(
+        workspaceId: String,
+        origin: String?,
+        isPrivate: Boolean,
+    ): Map<SitePermissions.Capability, SitePermissions.Decision> {
+        if (origin == null) return emptyMap()
+        return try {
+            permissionStore?.decisionsForOrigin(workspaceId, origin, isPrivate) ?: emptyMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    /**
+     * Spec 6.3 Site Settings write. Must run on Main (session ops are
+     * Main-confined). A null [decision] resets to Ask; otherwise the
+     * override persists (standard) or stays RAM-only (private). Block/Reset
+     * revocation stops active media/location via verified engine calls
+     * (`stop` + `reload`, which re-enters the gate and now denies); the
+     * reload's own re-request is one-shot suppressed, so Reset returns to
+     * Ask without an instant re-prompt. The reload only fires when the tab
+     * still shows the revoked origin. Never throws.
+     */
+    fun setSitePermission(
+        workspaceId: String,
+        origin: String?,
+        capability: SitePermissions.Capability,
+        decision: SitePermissions.Decision?,
+        tabId: UUID?,
+        isPrivate: Boolean,
+    ) {
+        val safeOrigin = origin?.let { SafeNavigationUrl.originOf(it) } ?: return
+        val key = scopeKey(workspaceId, safeOrigin, capability, isPrivate)
+        if (decision == null) {
+            permissionDecisionCache.remove(key)
+        } else {
+            permissionDecisionCache[key] = decision
+        }
+        metadataScope.launch {
+            runCatching {
+                tabCoordinator.serialized {
+                    val store = permissionStore ?: return@serialized
+                    if (decision == null) {
+                        store.reset(workspaceId, safeOrigin, capability, isPrivate)
+                    } else {
+                        store.save(workspaceId, safeOrigin, capability, decision, isPrivate = isPrivate)
+                    }
+                }
+            }
+        }
+        // Allow (re)grants need no engine action; the next request auto-allows.
+        // A fresh Allow also consumes any pending revoke suppression for this
+        // tab/capability so the reload-triggered re-request is not wrongly
+        // denied after the user re-granted.
+        if (decision == SitePermissions.Decision.ALLOW) {
+            if (tabId != null) revokeSuppressPrompts.remove(tabId to capability)
+            return
+        }
+        if (!SitePermissions.stopsActiveAccess(capability)) return
+        val liveTabId = tabId ?: return
+        val live = findTabById(liveTabId)?.second ?: return
+        if (live.session == null || live.pendingDelete || live.pendingDismiss) return
+        if (activePermissionGrants[liveTabId]?.contains(capability) != true) return
+        // Only the tab still showing the revoked origin reloads; a tab that
+        // moved on keeps its document (its grants died with navigation).
+        if (SafeNavigationUrl.originOf(live.currentUrl) != safeOrigin) {
+            activePermissionGrants[liveTabId]?.remove(capability)
+            return
+        }
+        activePermissionGrants[liveTabId]?.remove(capability)
+        revokeSuppressPrompts.add(liveTabId to capability)
+        try {
+            live.session?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            live.session?.reload()
+        } catch (_: Exception) {
+        }
     }
 
     // --- Spec 3.6 error recovery: offline / crash / certificate. ---
@@ -3881,7 +4499,14 @@ class FlowlynxApp : Application() {
         }
         // Spec 4.3: a private-workspace close drops every victim preview
         // reference immediately (RAM-only, like standard hard closes).
+        // Spec 6.3: the private close also drops its RAM-only permission
+        // overrides (store + coherence cache); sessions already retired
+        // above released their live grants.
         for (tab in victim.tabs.toList()) dropTabPreview(tab.id)
+        permissionDecisionCache.keys.removeAll { it.workspaceId == wsId }
+        metadataScope.launch {
+            runCatching { permissionStore?.clearWorkspace(wsId) }
+        }
         for (entry in pendingDismissals.filter { it.workspaceId == workspaceId }) {
             dropTabPreview(entry.tab.id)
         }
@@ -4319,6 +4944,9 @@ class FlowlynxApp : Application() {
         for (tabId in victimTabIds) dropTabPreview(tabId)
         // Workspace deletes carry no tab Undo window: drop holds outright.
         pendingDismissals.removeAll { it.workspaceId == workspaceId }
+        // Spec 6.3: the deleted workspace's overrides die with it (durable
+        // rows fall to the coordinated cascade below).
+        permissionDecisionCache.keys.removeAll { it.workspaceId == wsId }
         workspaces.removeAt(position)
         // Selection fixup: a deleted active workspace falls back to the
         // first remaining standard workspace by order; otherwise the

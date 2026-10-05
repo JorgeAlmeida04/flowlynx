@@ -450,7 +450,14 @@ class MoveSharedPinTest {
         }
 
         override suspend fun bumpWorkspaceMarkerAttempts(workspaceId: String) {}
+        override suspend fun upsertOriginPermission(permission: com.flowlynx.browser.storage.OriginPermissionEntity) = Unit
+        override suspend fun getOriginPermission(workspaceId: String, origin: String, capability: String): com.flowlynx.browser.storage.OriginPermissionEntity? = null
+        override suspend fun listOriginPermissions(workspaceId: String, origin: String): List<com.flowlynx.browser.storage.OriginPermissionEntity> = emptyList()
+        override suspend fun deleteOriginPermission(workspaceId: String, origin: String, capability: String) = Unit
+        override suspend fun deletePermissionsForWorkspace(workspaceId: String) = Unit
+
     }
+
 
     @Test
     fun pinFlag_survivesSnapshotResaveAndUnpinClears(): Unit = kotlinx.coroutines.runBlocking {

@@ -108,4 +108,22 @@ class SafeNavigationUrlTest {
             SafeNavigationUrl.produce("https://search.example.com/search?q=caf%C3%A9"),
         )
     }
+
+    // --- Spec 6.3 permission-identity pins: safe scheme/host/port only. ---
+
+    @Test
+    fun originOf_stripsPathQueryFragment() {
+        assertEquals("https://example.com", SafeNavigationUrl.originOf("https://example.com/a?q=1#frag"))
+        assertEquals("https://example.com:8443", SafeNavigationUrl.originOf("https://example.com:8443/a"))
+        assertEquals("https://example.com", SafeNavigationUrl.originOf("HTTPS://EXAMPLE.COM/a"))
+    }
+
+    @Test
+    fun originOf_rejectsCredentialBearingAndUnsafe() {
+        assertNull(SafeNavigationUrl.originOf("https://user:pass@example.com/"))
+        assertNull(SafeNavigationUrl.originOf("https://user@example.com/"))
+        assertNull(SafeNavigationUrl.originOf("chrome://geckoview/content/config.xhtml"))
+        assertNull(SafeNavigationUrl.originOf(null))
+        assertNull(SafeNavigationUrl.originOf(""))
+    }
 }

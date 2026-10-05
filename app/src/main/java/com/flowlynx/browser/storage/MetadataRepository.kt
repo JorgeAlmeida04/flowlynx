@@ -40,6 +40,9 @@ class MetadataRepository(
 
     private val writeGate = Mutex()
 
+    /** Spec 6.3: shared DAO for the workspace-scoped [PermissionStore] (same database). */
+    fun browserDao(): BrowserDao = dao
+
     fun observeWorkspaces(): Flow<List<WorkspaceEntity>> = dao.observeWorkspaces()
 
     /** Private IDs/labels/tabs never reach Room: true means reject before writeGate/DAO. */

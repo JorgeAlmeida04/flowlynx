@@ -139,6 +139,15 @@ class UrlPillTest {
     }
 
     @Test
+    fun lockState_engineSignalWinsOverScheme() {
+        assertEquals(UrlPill.LockState.NOT_SECURE, UrlPill.lockStateFor("https://example.com/a", false))
+        assertEquals(UrlPill.LockState.SECURE, UrlPill.lockStateFor("http://example.com/a", true))
+        assertEquals(UrlPill.LockState.SECURE, UrlPill.lockStateFor("https://example.com/a", true))
+        assertEquals(UrlPill.LockState.SECURE, UrlPill.lockStateFor(null, true))
+        assertEquals(UrlPill.LockState.NOT_SECURE, UrlPill.lockStateFor(null, false))
+    }
+
+    @Test
     fun dockPill_showsDomainNeverFullUrl() {
         assertEquals("example.com", NavigationDockConfig.pillLabelFor("https://example.com/a?q=secret"))
         assertEquals("", NavigationDockConfig.pillLabelFor(""))

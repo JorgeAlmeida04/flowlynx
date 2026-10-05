@@ -143,9 +143,16 @@ class TabMarkerReplayTest {
 
         override suspend fun bumpWorkspaceMarkerAttempts(workspaceId: String) {
             workspaceMarkers[workspaceId]?.let {
+
                 workspaceMarkers[workspaceId] = it.copy(attempts = it.attempts + 1)
             }
         }
+        override suspend fun upsertOriginPermission(permission: com.flowlynx.browser.storage.OriginPermissionEntity) = Unit
+        override suspend fun getOriginPermission(workspaceId: String, origin: String, capability: String): com.flowlynx.browser.storage.OriginPermissionEntity? = null
+        override suspend fun listOriginPermissions(workspaceId: String, origin: String): List<com.flowlynx.browser.storage.OriginPermissionEntity> = emptyList()
+        override suspend fun deleteOriginPermission(workspaceId: String, origin: String, capability: String) = Unit
+        override suspend fun deletePermissionsForWorkspace(workspaceId: String) = Unit
+
 
         private fun listTabsSync(workspaceId: String): List<TabEntity> =
             tabs.values.filter { it.workspaceId == workspaceId }.sortedBy { it.sortOrder }
