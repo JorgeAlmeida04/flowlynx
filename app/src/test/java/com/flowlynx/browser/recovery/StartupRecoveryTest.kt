@@ -155,13 +155,15 @@ class StartupRecoveryTest {
     }
 
     @Test
-    fun dispatcher_throwingHandlerDoesNotStopLaterKinds() = runBlocking {
+    fun dispatcher_throwingHandlerRunsLaterKindsAndReportsFailure() = runBlocking {
         val coordinator = TabSessionCoordinator()
         var secondRan = false
         coordinator.registerStartupHandler("broken") { throw IllegalStateException("boom") }
         coordinator.registerStartupHandler("next") { secondRan = true }
-        coordinator.replayStartupHandlers()
+        var failed = false
+        try { coordinator.replayStartupHandlers() } catch (_: IllegalStateException) { failed = true }
         assertTrue(secondRan)
+        assertTrue(failed)
     }
 
     // --- At most one foreground, background suspended ---

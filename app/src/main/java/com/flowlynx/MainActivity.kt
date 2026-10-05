@@ -10,6 +10,9 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.collectAsState
+import com.flowlynx.browser.recovery.ProcessStartup
+import com.flowlynx.browser.recovery.StartupStatus
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +65,19 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private lateinit var coordinator: FlowlynxApp
     private lateinit var geckoView: GeckoView
     private lateinit var toolbarFragment: ToolbarFragment
+    private var startupCompose: ComposeView? = null
+    private var externalDispatchJob: Job? = null
+    private var pendingExternalPrompt: com.google.android.material.bottomsheet.BottomSheetDialogFragment? = null
+    private fun browserActionsReady(): Boolean =
+        ::coordinator.isInitialized && coordinator.isStartupReady && coordinator.ownsUi(this)
+
+    override fun onUiReplaced() {
+        if (::geckoView.isInitialized) {
+            runCatching { geckoView.session?.setActive(false) }
+            runCatching { geckoView.releaseSession() }
+        }
+    }
+
     private var recoveryStatus: android.widget.TextView? = null
     private var emptyRecoveryCard: android.view.View? = null
     private var recoveryText: android.widget.TextView? = null
@@ -187,6 +203,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
         coordinator = application as FlowlynxApp
         coordinator.ensureDefaultWorkspace()
+        coordinator.uiCallbacks?.takeIf { it !== this }?.onUiReplaced()
         coordinator.uiCallbacks = this
         coordinator.permissionPrompter = { request, respond ->
             showSitePermissionPrompt(request, respond)
@@ -222,6 +239,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         toolbarFragment =
             supportFragmentManager.findFragmentById(R.id.toolbar_fragment) as ToolbarFragment
         toolbarFragment.listener = this
+        toolbarFragment.setStartupReady(coordinator.isStartupReady)
+        installStartupStatus()
         try {
             onBackPressedDispatcher.addCallback(this, orderedBackCallback)
         } catch (_: Exception) {
@@ -239,7 +258,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             coordinator.activeWorkspace().theme,
             coordinator.activeWorkspace().isPrivate,
         )
-        if (coordinator.activeTabOrNull()?.session == null) {
+        if (browserActionsReady() && coordinator.activeTabOrNull()?.session == null) {
             toolbarFragment.focusUrlInput()
         }
         // Rotation destroys the banner but the batch lives in the Application:
@@ -254,53 +273,65 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         // view binding releases before the new one attaches (attachSession).
         applyAdaptiveLayout()
         observeSideRailPreference()
-        // Cold-start orchestrator runs off the fast path: hydrate standard
-        // metadata, replay committed cleanup before exposing tabs, resolve
-        // pointers with fallback, and initiate at most one foreground
-        // session (background tabs stay SUSPENDED). Foreground attach with
-        // deactivate-before-activate happens when ready.
-        // Delivery-scoped consumption: claim the VIEW delivery synchronously
-        // before any async work. Recreation re-delivers the original launch
-        // intent, so only a fresh launch (null saved state) may claim the
-        // cold delivery; rotation/fold keeps the already-routed tab and a
-        // later re-share arrives as a new delivery.
-        val coldExternalIntent =
-            if (savedInstanceState == null) claimAndClearExternalDelivery(intent) else null
+        // Claimed deliveries outlive any individual Activity waiter.
+        if (savedInstanceState == null) {
+            claimAndClearExternalDelivery(intent)?.let(coordinator::retainExternalDelivery)
+        }
+        lifecycleScope.launch { coordinator.performColdStartRecovery() }
         lifecycleScope.launch {
-            runCatching { coordinator.performColdStartRecovery() }
-            if (isFinishing || isDestroyed) return@launch
-            attachActiveSession()
-            toolbarFragment.updateUrlText(coordinator.activeTabOrNull()?.currentUrl ?: "")
-            toolbarFragment.updateToolbarButtons(
-                coordinator.activeWorkspace().emoji,
-                coordinator.visibleTabCount(),
-                coordinator.activeWorkspace().theme,
-                coordinator.activeWorkspace().isPrivate,
-            )
-            toolbarFragment.updateNavigationEnabled(coordinator.canGoBack, coordinator.canGoForward)
-            applyAdaptiveLayout()
-            if (coordinator.activeTabOrNull()?.session == null) {
-                try {
-                    toolbarFragment.focusUrlInput()
-                } catch (_: Exception) {
+            coordinator.startupState.collect { state ->
+                if (!coordinator.ownsUi(this@MainActivity)) return@collect
+                val ready = state == ProcessStartup.State.Completed
+                toolbarFragment.setStartupReady(ready)
+                findViewById<View>(R.id.root_horizontal).importantForAccessibility =
+                    if (ready) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                startupCompose?.visibility = if (ready) View.GONE else View.VISIBLE
+                applyAdaptiveLayout()
+                if (ready) {
+                    attachActiveSession()
+                    refreshToolbar()
+                    if (coordinator.activeTabOrNull()?.session == null) toolbarFragment.focusUrlInput()
+                    dispatchPendingExternalDeliveries()
                 }
-            }
-            // Cold external link: route after recovery ordering so background
-            // tabs stay suspended and the link replaces (reuses) the empty
-            // foreground placeholder instead of duplicating recovery.
-            coldExternalIntent?.let { claimed ->
-                runCatching { handleExternalIntent(claimed) }
             }
         }
     }
 
+    private fun installStartupStatus() {
+        val content = findViewById<android.widget.FrameLayout>(android.R.id.content)
+        startupCompose = ComposeView(this).also { status ->
+            status.isSaveEnabled = false
+            status.isClickable = true
+            status.isFocusable = true
+            content.addView(status, android.widget.FrameLayout.LayoutParams(-1, -1))
+            status.setContent {
+                val state by coordinator.startupState.collectAsState()
+                StartupStatus(state) { lifecycleScope.launch { coordinator.processStartup.retry() } }
+            }
+            status.visibility = if (coordinator.isStartupReady) View.GONE else View.VISIBLE
+        }
+        findViewById<View>(R.id.root_horizontal).importantForAccessibility =
+            if (coordinator.isStartupReady) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // Warm link into singleTask: claim this delivery and clear it in the
-        // synchronous section so re-delivery of the same object never
-        // re-routes, while a later re-share arrives as a new delivery.
-        val claimed = claimAndClearExternalDelivery(intent)
-        claimed?.let { runCatching { handleExternalIntent(it) } }
+        claimAndClearExternalDelivery(intent)?.let(coordinator::retainExternalDelivery)
+        dispatchPendingExternalDeliveries()
+    }
+
+    private fun dispatchPendingExternalDeliveries() {
+        if (!browserActionsReady() || externalDispatchJob?.isActive == true) return
+        if (supportFragmentManager.isStateSaved ||
+            !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return
+        externalDispatchJob = lifecycleScope.launch {
+            while (browserActionsReady()) {
+                val delivery = coordinator.pendingExternalDelivery() ?: break
+                handleExternalIntent(delivery)
+                if (!browserActionsReady()) break
+                coordinator.consumeExternalDelivery(delivery)
+            }
+        }
     }
 
     /**
@@ -328,7 +359,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * Spec 3.5 single-dispatch router for a claimed cold or warm `ACTION_VIEW`
      * delivery. Malformed input is a local error with no tab and no launch.
      */
-    private fun handleExternalIntent(intent: Intent?) {
+    private suspend fun handleExternalIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_VIEW) return
         val dataString = try {
             intent.dataString ?: intent.data?.toString()
@@ -344,7 +375,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             }
             return
         }
-        lifecycleScope.launch {
+        kotlinx.coroutines.coroutineScope {
             val prefs = coordinator.appPreferences
             val modeRaw = try {
                 prefs?.externalIntentRouting?.first()
@@ -361,7 +392,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             } catch (_: Exception) {
                 com.flowlynx.browser.storage.ExternalIntentRouting.ExternalDestination.Prompt
             }
-            if (isFinishing || isDestroyed) return@launch
+            if (!browserActionsReady() || isFinishing || isDestroyed) return@coroutineScope
             when (dest) {
                 is com.flowlynx.browser.storage.ExternalIntentRouting.ExternalDestination.ToWorkspace -> {
                     val uuid = try {
@@ -371,7 +402,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     }
                     if (uuid == null) {
                         showExternalPrompt(validated)
-                        return@launch
+                        return@coroutineScope
                     }
                     val opened = try {
                         coordinator.openExternalTab(validated, uuid)
@@ -382,7 +413,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                         // Deleted/ineligible destination: fall back to choice
                         // without losing the link.
                         showExternalPrompt(validated)
-                        return@launch
+                        return@coroutineScope
                     }
                     attachActiveSession()
                     refreshToolbar()
@@ -410,7 +441,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * no tab. Standard workspaces only; no eligible destination is a local
      * error with no tab. Source label is domain-only, never the full URI.
      */
-    private fun showExternalPrompt(fullValidatedUrl: String) {
+    private suspend fun showExternalPrompt(fullValidatedUrl: String) {
         val rows = com.flowlynx.browser.workspaces.MoveDestinationSheet
             .externalRowsFor(coordinator.workspaces)
         if (rows.isEmpty()) {
@@ -423,59 +454,99 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         val safe = com.flowlynx.browser.storage.SafeNavigationUrl.produce(fullValidatedUrl)
         val domain = com.flowlynx.browser.storage.SafeNavigationUrl.domainLabel(safe)
         val sourceLabel = domain.ifEmpty { getString(R.string.side_rail_new_tab) }
-        val sheet = com.flowlynx.browser.workspaces.MoveDestinationSheet(
-            sourceLabel = sourceLabel,
-            destinations = rows,
-            onConfirm = { destId ->
-                val uuid = try {
-                    java.util.UUID.fromString(destId)
-                } catch (_: Exception) {
-                    null
-                } ?: return@MoveDestinationSheet
-                val opened = try {
-                    coordinator.openExternalTab(fullValidatedUrl, uuid)
-                } catch (_: Exception) {
-                    null
-                }
-                if (opened == null) {
+        suspendCancellableCoroutine<Unit> { continuation ->
+            var choiceMade = false
+            val sheet = com.flowlynx.browser.workspaces.MoveDestinationSheet(
+                sourceLabel = sourceLabel,
+                destinations = rows,
+                onConfirm = { destId ->
+                    if (!continuation.isActive || !browserActionsReady() || choiceMade) return@MoveDestinationSheet
+                    choiceMade = true
+                    val uuid = try {
+                        java.util.UUID.fromString(destId)
+                    } catch (_: Exception) {
+                        null
+                    } ?: return@MoveDestinationSheet
+                    val opened = try {
+                        coordinator.openExternalTab(fullValidatedUrl, uuid)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (opened == null) {
+                        try {
+                            Toast.makeText(
+                                this,
+                                getString(R.string.external_no_destination),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        } catch (_: Exception) {
+                        }
+                        return@MoveDestinationSheet
+                    }
+                    attachActiveSession()
+                    refreshToolbar()
+                },
+                onCancel = {
+                    if (!continuation.isActive || !browserActionsReady() || choiceMade) return@MoveDestinationSheet
+                    choiceMade = true
+                    // Cancel creates nothing; focus returns to the invoking
+                    // surface (toolbar/url entry stays as it was).
                     try {
-                        Toast.makeText(
-                            this,
-                            getString(R.string.external_no_destination),
-                            Toast.LENGTH_SHORT,
-                        ).show()
+                        refreshToolbar()
                     } catch (_: Exception) {
                     }
-                    return@MoveDestinationSheet
-                }
-                attachActiveSession()
-                refreshToolbar()
-            },
-            onCancel = {
-                // Cancel creates nothing; focus returns to the invoking
-                // surface (toolbar/url entry stays as it was).
-                try {
-                    refreshToolbar()
+                },
+                titlePrefix = try {
+                    getString(R.string.external_prompt_title)
                 } catch (_: Exception) {
+                    "Open link in"
+                },
+                confirmLabel = try {
+                    getString(R.string.external_prompt_open)
+                } catch (_: Exception) {
+                    "Open"
+                },
+                cancelLabel = try {
+                    getString(R.string.external_prompt_cancel)
+                } catch (_: Exception) {
+                    "Cancel"
+                },
+            )
+            pendingExternalPrompt = sheet
+            val callbacks = object : androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
+                override fun onFragmentDetached(
+                    manager: androidx.fragment.app.FragmentManager,
+                    fragment: androidx.fragment.app.Fragment,
+                ) {
+                    if (fragment !== sheet) return
+                    manager.unregisterFragmentLifecycleCallbacks(this)
+                    if (pendingExternalPrompt === sheet) pendingExternalPrompt = null
+                    // Destruction/configuration cancellation retains the head
+                    // delivery; the replacement activity owns its next prompt.
+                    if (continuation.isActive && browserActionsReady() &&
+                        !isChangingConfigurations && !isFinishing && !isDestroyed) {
+                        continuation.resume(Unit)
+                    }
                 }
-            },
-            titlePrefix = try {
-                getString(R.string.external_prompt_title)
-            } catch (_: Exception) {
-                "Open link in"
-            },
-            confirmLabel = try {
-                getString(R.string.external_prompt_open)
-            } catch (_: Exception) {
-                "Open"
-            },
-            cancelLabel = try {
-                getString(R.string.external_prompt_cancel)
-            } catch (_: Exception) {
-                "Cancel"
-            },
-        )
-        showSingleSheet(sheet, "MoveDestinationSheet")
+            }
+            supportFragmentManager.registerFragmentLifecycleCallbacks(callbacks, false)
+            continuation.invokeOnCancellation {
+                runOnUiThread {
+                    supportFragmentManager.unregisterFragmentLifecycleCallbacks(callbacks)
+                    if (pendingExternalPrompt === sheet) pendingExternalPrompt = null
+                    runCatching { sheet.dismissAllowingStateLoss() }
+                }
+            }
+            try {
+                visibleSheet()?.dismissAllowingStateLoss()
+                sheet.show(supportFragmentManager, "MoveDestinationSheet")
+            } catch (error: Exception) {
+                supportFragmentManager.unregisterFragmentLifecycleCallbacks(callbacks)
+                pendingExternalPrompt = null
+                // Keep the head delivery for the next resumed attachment.
+                continuation.cancel()
+            }
+        }
     }
 
     override fun onResume() {
@@ -491,25 +562,18 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         if (::toolbarFragment.isInitialized) {
             toolbarFragment.listener = this
         }
-        if (::coordinator.isInitialized) {
+        if (browserActionsReady()) {
             try {
                 coordinator.activateForeground()
             } catch (_: Exception) {
             }
         }
         applyAdaptiveLayout()
+        dispatchPendingExternalDeliveries()
     }
 
     override fun onDestroy() {
-        if (::coordinator.isInitialized && coordinator.uiCallbacks === this) {
-            coordinator.uiCallbacks = null
-        }
-        if (::coordinator.isInitialized) {
-            try {
-                if (coordinator.permissionPrompter != null) coordinator.permissionPrompter = null
-            } catch (_: Exception) {
-            }
-        }
+        val ownedUi = ::coordinator.isInitialized && coordinator.releaseUi(this)
         // Stranded engine requests must not outlive the Activity: an
         // in-flight OS flow or prompt resolves as Cancel (deny, no write).
         try {
@@ -566,7 +630,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
         if (::geckoView.isInitialized) {
             try {
-                geckoView.session?.setActive(false)
+                if (ownedUi) geckoView.session?.setActive(false)
             } catch (_: Exception) {
             }
             try {
@@ -574,6 +638,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             } catch (_: Exception) {
             }
         }
+        startupCompose?.disposeComposition()
         try {
             sidebarCompose?.disposeComposition()
         } catch (_: Exception) {
@@ -766,6 +831,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     private fun attachActiveSession() {
+        if (!browserActionsReady()) return
         // Spec 5.3: tab/workspace/selection changes end popup ownership.
         closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
         rememberWorkspaceSelectionRam()
@@ -840,6 +906,15 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      */
     private val orderedBackCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
+            if (!browserActionsReady()) {
+                isEnabled = false
+                try {
+                    onBackPressedDispatcher.onBackPressed()
+                } finally {
+                    isEnabled = true
+                }
+                return
+            }
             val editorExpanded = try {
                 toolbarFragment.isExpanded()
             } catch (_: Exception) {
@@ -953,9 +1028,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         try {
             val activePrivate = coordinator.workspaces
                 .getOrNull(coordinator.workspaceIndex)?.isPrivate == true
-            if (activePrivate) {
-                // Process death discards private without callback: drop any
-                // retained view-hierarchy state that could carry private URLs.
+            if (activePrivate || pendingExternalPrompt != null) {
+                // Private content and pending external prompts live only in
+                // application RAM; omit their view/fragment saved state.
                 outState.clear()
             }
         } catch (_: Exception) {
@@ -1104,6 +1179,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
         val resolved = NavigationDockConfig.resolveSideRailPosition(storedSideRail, isRtlLayout())
         val state = DockState(
+            interactionsEnabled = browserActionsReady(),
             url = try {
                 coordinator.activeTabOrNull()?.currentUrl ?: ""
             } catch (_: Exception) {
@@ -1591,6 +1667,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     override fun onGoCLicked(url: String) {
+        if (!browserActionsReady()) return
         // Empty/whitespace is a silent no-op: no navigation, no session.
         if (url.isBlank()) return
         val resolved = try {
@@ -1626,6 +1703,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * the full URL/query.
      */
     override fun onSecurityInfoClicked() {
+        if (!browserActionsReady()) return
         showSiteSettings()
     }
 
@@ -1842,6 +1920,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     override fun onBackClicked() {
+        if (!browserActionsReady()) return
         // Tap navigates once only when delegate-derived state allows; the
         // buttons stay disabled otherwise via updateNavigationEnabled.
         try {
@@ -1851,6 +1930,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     override fun onForwardClicked() {
+        if (!browserActionsReady()) return
         try {
             if (coordinator.canGoForward) coordinator.goForward()
         } catch (_: Exception) {
@@ -1863,10 +1943,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * goBack/goForward and focus returns to the invoker on dismissal.
      */
     override fun onBackLongPress() {
+        if (!browserActionsReady()) return
         showHistorySheet(R.id.btn_back)
     }
 
     override fun onForwardLongPress() {
+        if (!browserActionsReady()) return
         showHistorySheet(R.id.btn_forward)
     }
 
@@ -1913,6 +1995,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     override fun onMenuClick() {
+        if (!browserActionsReady()) return
         showOverflowMenu()
     }
 
@@ -1922,6 +2005,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * Tap (onWorkspaceClick) still opens the full manager.
      */
     override fun onWorkspaceLongPress() {
+        if (!browserActionsReady()) return
         val names = coordinator.workspaces.map { "${it.emoji} ${it.name}" }.toTypedArray()
         if (names.isEmpty()) {
             onWorkspaceClick()
@@ -1995,6 +2079,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * mutated during scrub; the preview is a separate volatile view).
      */
     override fun onPillScrubCommit(stepsFromStart: Int) {
+        if (!browserActionsReady()) return
         try {
             val workspace = coordinator.activeWorkspace()
             if (!DockGestures.shouldCommitScrub(
@@ -2020,6 +2105,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     override fun onPillScrubCancel() {
+        if (!browserActionsReady()) return
         // No-op by contract: nothing activated, nothing to restore.
     }
 
@@ -2030,6 +2116,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * targets show the same async recovery treatment as the manager switch.
      */
     override fun onWorkspaceSwipe(direction: Int) {
+        if (!browserActionsReady()) return
         try {
             val target = DockGestures.adjacentWorkspaceIndex(
                 coordinator.workspaceIndex,
@@ -2053,23 +2140,28 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * The axis lock guarantees no horizontal action commits with it.
      */
     override fun onDockSwipeUp() {
+        if (!browserActionsReady()) return
         onTabsClick()
     }
 
     /** TalkBack/keyboard single actions: same commands, same announcements. */
     override fun onPreviousTab() {
+        if (!browserActionsReady()) return
         onPillScrubCommit(-1)
     }
 
     override fun onNextTab() {
+        if (!browserActionsReady()) return
         onPillScrubCommit(1)
     }
 
     override fun onPreviousWorkspace() {
+        if (!browserActionsReady()) return
         onWorkspaceSwipe(-1)
     }
 
     override fun onNextWorkspace() {
+        if (!browserActionsReady()) return
         onWorkspaceSwipe(1)
     }
 
@@ -2111,6 +2203,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * Tap (onTabsClick) still opens the existing tab selection controls.
      */
     override fun onTabsLongPress() {
+        if (!browserActionsReady()) return
         val items = arrayOf(
             getString(R.string.badge_menu_new_tab),
             getString(R.string.badge_menu_new_private),
@@ -3677,6 +3770,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * restores focus without changing selection or spawning sessions.
      */
     override fun onTabsClick() {
+        if (!browserActionsReady()) return
         // Remember the invoker for focus-return on dismiss. The toolbar badge
         // is the canonical invoker; dock UP swipes fall back to it as well.
         try {
@@ -3912,6 +4006,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     override fun onWorkspaceClick() {
+        if (!browserActionsReady()) return
         // Mixed-sheet secure retention: any private row keeps FLAG_SECURE
         // while the sheet (with private previews/rows) is visible.
         val hasPrivateRow = coordinator.workspaces.any { it.isPrivate }
@@ -4075,6 +4170,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     override fun onFocusUrlInput() {
+        if (!browserActionsReady()) return
         runOnUiThread {
             try {
                 toolbarFragment.focusUrlInput()

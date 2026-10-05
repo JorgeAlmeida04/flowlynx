@@ -142,4 +142,7 @@
     <string name="extensions_popup_private_denied">Popups aren’t available in private browsing.</string>
     <string name="extensions_popup_unsupported">This extension has no popup on this device.</string>
     <string name="extensions_popup_failed">Couldn’t open that popup.</string>
+    <string name="startup_loading">Recovering your workspaces…</string>
+    <string name="startup_failed">Workspace recovery could not finish. Try again.</string>
+    <string name="startup_retry">Retry recovery</string>
 </resources>

@@ -62,21 +62,24 @@ class TabSessionCoordinator(
 
     /**
      * Replay every registered operation handler in registration order, each
-     * under the single [serialized] gate. A throwing handler does not stop
-     * later kinds; cleanup failures stay hidden retryable tombstones owned
-     * by the handler itself. Cancellation is never absorbed.
+     * under the single [serialized] gate. Later kinds still run after a
+     * failure; the first failure is reported to the process startup owner.
+     * Cancellation is never absorbed. Callers must not wrap this in [gate].
      */
     suspend fun replayStartupHandlers() {
         val snapshot: List<suspend () -> Unit> = synchronized(startupHandlers) {
             startupHandlers.values.toList()
         }
+        var failure: Exception? = null
         for (handler in snapshot) {
             try {
                 serialized { handler() }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                if (failure == null) failure = e
             }
         }
+        failure?.let { throw it }
     }
 
     private var suspendEpoch: Long = 0L

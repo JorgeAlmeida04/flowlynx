@@ -21,6 +21,22 @@ import com.google.android.material.textfield.TextInputLayout
 
 class ToolbarFragment : Fragment(R.layout.tool_bar) {
     var listener: ToolbarListener? = null
+    private var startupReady = true
+    private val actionListener: ToolbarListener? get() = listener.takeIf { startupReady }
+    fun setStartupReady(ready: Boolean) {
+        startupReady = ready
+        if (!ready) {
+            view?.clearFocus()
+            if (::urlBar.isInitialized) {
+                urlBar.clearFocus()
+                val ime = context?.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                ime?.hideSoftInputFromWindow(urlBar.windowToken, 0)
+            }
+        }
+        if (::urlBar.isInitialized) urlBar.isEnabled = ready
+        dockTargets.forEach { it.isEnabled = ready }
+        view?.importantForAccessibility = if (ready) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    }
 
     private lateinit var urlBar: TextInputEditText
     private lateinit var urlInputLayout: TextInputLayout
@@ -208,7 +224,7 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
             expand()
         }
         btnSecurity.setOnClickListener {
-            listener?.onSecurityInfoClicked()
+            actionListener?.onSecurityInfoClicked()
         }
 
         urlBar.setOnEditorActionListener { _, actionId, _ ->
@@ -221,26 +237,26 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         }
 
         btnTabs.setOnClickListener {
-            listener?.onTabsClick()
+            actionListener?.onTabsClick()
         }
         btnTabs.setOnLongClickListener {
-            listener?.onTabsLongPress()
+            actionListener?.onTabsLongPress()
             true
         }
 
         btnWorkspaces.setOnClickListener {
-            listener?.onWorkspaceClick()
+            actionListener?.onWorkspaceClick()
         }
         btnWorkspaces.setOnLongClickListener {
-            listener?.onWorkspaceLongPress()
+            actionListener?.onWorkspaceLongPress()
             true
         }
 
         btnBack.setOnClickListener {
-            listener?.onBackClicked()
+            actionListener?.onBackClicked()
         }
         btnBack.setOnLongClickListener {
-            listener?.onBackLongPress()
+            actionListener?.onBackLongPress()
             true
         }
         try {
@@ -249,10 +265,10 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         }
 
         btnForward.setOnClickListener {
-            listener?.onForwardClicked()
+            actionListener?.onForwardClicked()
         }
         btnForward.setOnLongClickListener {
-            listener?.onForwardLongPress()
+            actionListener?.onForwardLongPress()
             true
         }
         try {
@@ -261,7 +277,7 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         }
 
         btnMenu.setOnClickListener {
-            listener?.onMenuClick()
+            actionListener?.onMenuClick()
         }
     }
 
@@ -320,9 +336,9 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
                     val steps = scrubSteps
                     scrubSteps = 0
                     if (DockGestures.shouldCommitScrub(steps, cancelled = false, lastTabCount)) {
-                        listener?.onPillScrubCommit(steps)
+                        actionListener?.onPillScrubCommit(steps)
                     } else {
-                        listener?.onPillScrubCancel()
+                        actionListener?.onPillScrubCancel()
                     }
                     // Consumed: a scrub release never also expands the editor.
                     true
@@ -332,7 +348,7 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
                     scrubActive = false
                     hideScrubPreview()
                     scrubSteps = 0
-                    listener?.onPillScrubCancel()
+                    actionListener?.onPillScrubCancel()
                     true
                 }
                 else -> false
@@ -392,7 +408,7 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
                             if (direction != 0 &&
                                 kotlin.math.abs(dx) >= touchSlopPx.toFloat()
                             ) {
-                                listener?.onWorkspaceSwipe(direction)
+                                actionListener?.onWorkspaceSwipe(direction)
                             }
                         }
                         DockGestures.Axis.VERTICAL -> {
@@ -400,7 +416,7 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
                             if (DockGestures.isUpward(dy) &&
                                 kotlin.math.abs(dy) >= touchSlopPx.toFloat()
                             ) {
-                                listener?.onDockSwipeUp()
+                                actionListener?.onDockSwipeUp()
                             }
                         }
                         DockGestures.Axis.UNDECIDED -> {}
@@ -453,14 +469,14 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
                 urlPill,
                 getString(R.string.action_prev_tab),
             ) { _, _ ->
-                listener?.onPreviousTab()
+                actionListener?.onPreviousTab()
                 true
             }
             ViewCompat.addAccessibilityAction(
                 urlPill,
                 getString(R.string.action_next_tab),
             ) { _, _ ->
-                listener?.onNextTab()
+                actionListener?.onNextTab()
                 true
             }
             val historyLabel = try {
@@ -472,7 +488,7 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
                 val back = view?.findViewById<MaterialButton>(R.id.btn_back)
                 if (back != null) {
                     ViewCompat.addAccessibilityAction(back, historyLabel) { _, _ ->
-                        listener?.onBackLongPress()
+                        actionListener?.onBackLongPress()
                         true
                     }
                 }
@@ -482,7 +498,7 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
                 val forward = view?.findViewById<MaterialButton>(R.id.btn_forward)
                 if (forward != null) {
                     ViewCompat.addAccessibilityAction(forward, historyLabel) { _, _ ->
-                        listener?.onForwardLongPress()
+                        actionListener?.onForwardLongPress()
                         true
                     }
                 }
@@ -492,14 +508,14 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
                 btnWorkspaces,
                 getString(R.string.action_prev_workspace),
             ) { _, _ ->
-                listener?.onPreviousWorkspace()
+                actionListener?.onPreviousWorkspace()
                 true
             }
             ViewCompat.addAccessibilityAction(
                 btnWorkspaces,
                 getString(R.string.action_next_workspace),
             ) { _, _ ->
-                listener?.onNextWorkspace()
+                actionListener?.onNextWorkspace()
                 true
             }
         } catch (_: Exception) {
@@ -511,7 +527,7 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
         try {
             if (!::scrubPreview.isInitialized) return
             val label = try {
-                listener?.scrubPreviewLabel(steps)
+                actionListener?.scrubPreviewLabel(steps)
             } catch (_: Exception) {
                 null
             }
@@ -647,6 +663,7 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
      * already-attached view (no artificial delay).
      */
     private fun expand() {
+        if (!startupReady) return
         expandRequestUptime = SystemClock.uptimeMillis()
         if (!::urlBar.isInitialized) return
         expanded = true
@@ -713,7 +730,7 @@ class ToolbarFragment : Fragment(R.layout.tool_bar) {
                 collapseAfterSubmit()
             }
             is UrlPill.SubmitDecision.Navigate -> {
-                listener?.onGoCLicked(raw)
+                actionListener?.onGoCLicked(raw)
                 collapseAfterSubmit()
             }
             is UrlPill.SubmitDecision.RouterError -> {

@@ -14,7 +14,11 @@ import com.flowlynx.browser.recovery.AndroidKeystoreCrypto
 import com.flowlynx.browser.recovery.RecoveryQuality
 import com.flowlynx.browser.recovery.RecoveryStorage
 import com.flowlynx.browser.recovery.SessionCheckpointSanitizer
+import com.flowlynx.browser.recovery.ProcessStartup
 import com.flowlynx.browser.recovery.StartupRecovery
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.storage.BrowserDatabase
 import com.flowlynx.browser.storage.MetadataRepository
@@ -57,6 +61,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class FlowlynxApp : Application() {
 
     interface UiCallbacks {
+        fun onUiReplaced() {}
         fun onUrlChanged(url: String?)
         fun onToolbarStateChanged(
             emoji: String,
@@ -91,6 +96,30 @@ class FlowlynxApp : Application() {
     var workspaceIndex: Int = 0
 
     val metadataScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val processStartup = ProcessStartup(startupScope) { recoverProcessState() }
+    val startupState get() = processStartup.state
+    val isStartupReady get() = startupState.value == ProcessStartup.State.Completed
+    /** Controllable storage boundary for instrumentation; called before any startup IO. */
+    var startupStorageBoundary: (suspend () -> Unit)? = null
+    private var metadataInitializationFailure: Exception? = null
+    // Delivery payloads and ownership remain exclusively in application RAM.
+    private val pendingExternalDeliveries = java.util.ArrayDeque<android.content.Intent>()
+    fun retainExternalDelivery(delivery: android.content.Intent) {
+        pendingExternalDeliveries.addLast(delivery)
+    }
+    fun pendingExternalDelivery(): android.content.Intent? = pendingExternalDeliveries.peekFirst()
+    fun consumeExternalDelivery(delivery: android.content.Intent) {
+        if (pendingExternalDeliveries.peekFirst() === delivery) pendingExternalDeliveries.removeFirst()
+    }
+    fun ownsUi(callbacks: UiCallbacks): Boolean = uiCallbacks === callbacks
+    fun releaseUi(callbacks: UiCallbacks): Boolean {
+        if (!ownsUi(callbacks)) return false
+        uiCallbacks = null
+        permissionPrompter = null
+        return true
+    }
+
 
     var metadataRepository: MetadataRepository? = null
         private set
@@ -611,10 +640,11 @@ class FlowlynxApp : Application() {
     }
 
     private fun initMetadataStore() {
+        metadataInitializationFailure = null
         val repository = try {
             MetadataRepository(BrowserDatabase.create(this).browserDao())
-        } catch (_: Exception) {
-            Log.w(TAG, "metadata database unavailable; continuing with in-memory workspaces")
+        } catch (error: Exception) {
+            metadataInitializationFailure = error
             null
         } ?: return
         metadataRepository = repository
@@ -634,27 +664,22 @@ class FlowlynxApp : Application() {
         }
         storedWorkspaces = repository.observeWorkspaces()
             .stateIn(metadataScope, SharingStarted.Eagerly, emptyList())
-        val seedId = workspaces.firstOrNull()?.id?.toString()
-        val seedName = workspaces.firstOrNull()?.name ?: "Default"
-        val seedEmoji = workspaces.firstOrNull()?.emoji ?: "\uD83D\uDCBC"
         metadataScope.launch {
-            runCatching { repository.seedDefaultWorkspace(seedId, seedName, seedEmoji) }
-            runCatching { appPreferences?.ensureActiveWorkspacePointer(seedId) }
-            ensureStartupHandlers()
-            // Committed cleanup replays through the dispatcher before tabs
-            // are exposed; failures stay hidden retryable tombstones.
-            runCatching { tabCoordinator.replayStartupHandlers() }
-            // Pool override (0 = Automatic) only lowers the tiered bound, never raises it.
             try {
-                appPreferences?.maxActiveSessions?.collect { poolOverride = it }
-            } catch (_: Exception) {
+                appPreferences?.maxActiveSessions?.collect { value ->
+                    withContext(Dispatchers.Main) { poolOverride = value }
+                }
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
             }
         }
         // Spec 6.1 selected search template, cached volatile for Main-thread
         // omnibox routing; raw queries never enter durable stores.
         metadataScope.launch {
             try {
-                appPreferences?.defaultSearchEngineUrl?.collect { searchTemplate = it }
+                appPreferences?.defaultSearchEngineUrl?.collect { value ->
+                    withContext(Dispatchers.Main) { searchTemplate = value }
+                }
             } catch (_: Exception) {
             }
         }
@@ -662,7 +687,9 @@ class FlowlynxApp : Application() {
         // Main-thread session construction; a Boolean only, never URLs.
         metadataScope.launch {
             try {
-                appPreferences?.desktopSiteDefault?.collect { desktopSiteDefault = it }
+                appPreferences?.desktopSiteDefault?.collect { value ->
+                    withContext(Dispatchers.Main) { desktopSiteDefault = value }
+                }
             } catch (_: Exception) {
             }
         }
@@ -835,24 +862,50 @@ class FlowlynxApp : Application() {
 
     /**
      * Cold-start entry point. Safe to call from Main (e.g. MainActivity
-     * after the fast interactive toolbar path): IO runs off Main, the single
-     * foreground session is initiated on Main. Never throws; failures keep
-     * the in-memory default with zero sessions and focused URL input.
+     * after chrome renders): callers share one process-owned attempt.
+     * IO runs off Main, session initiation runs on Main, and failure is an
+     * explicit retryable result with a zero-session safe fallback.
      */
-    suspend fun performColdStartRecovery() {
+    suspend fun performColdStartRecovery(): ProcessStartup.State = processStartup.awaitReady()
+
+    private suspend fun recoverProcessState() {
         ensureStartupHandlers()
         val start = SystemClock.elapsedRealtime()
         try {
-            hydrateWorkspacesFromMetadata()
-            // Committed standard cleanup resolves before affected entries
-            // are exposed; tombstoned rows never appear.
-            runCatching { tabCoordinator.replayStartupHandlers() }
-            resolveStartupPointersAndSelect()
-            deleteStrayCheckpointFiles()
-            withContext(Dispatchers.Main) {
-                runCatching { initiateSingleForegroundRestore() }
+            if (metadataRepository == null || appPreferences == null) initMetadataStore()
+            metadataInitializationFailure?.let { throw it }
+            checkNotNull(appPreferences)
+            withContext(Dispatchers.IO) {
+                startupStorageBoundary?.invoke()
+                val repository = checkNotNull(metadataRepository)
+                val seed = withContext(Dispatchers.Main) { workspaces.firstOrNull() }
+                repository.seedDefaultWorkspace(seed?.id?.toString(), seed?.name ?: "Default", seed?.emoji ?: "💼")
+                appPreferences?.ensureActiveWorkspacePointer(seed?.id?.toString())
             }
-        } catch (_: Exception) {
+            hydrateWorkspacesFromMetadata()
+            // Each replay handler owns its admission lock; do not nest it.
+            tabCoordinator.replayStartupHandlers()
+            resolveStartupPointersAndSelect()
+            val knownTabs = workspaces.filterNot { it.isPrivate }
+                .flatMap { it.tabs }.filterNot { it.isPrivate }.map { it.id.toString() }.toSet()
+            withContext(Dispatchers.IO) { deleteStrayCheckpointFiles(knownTabs) }
+            coroutineContext.ensureActive()
+            initiateSingleForegroundRestore()
+        } catch (error: Exception) {
+            // Settle partially created sessions before publishing failure or
+            // admitting retry. A canceled attempt cannot later mutate RAM.
+            withContext(NonCancellable + Dispatchers.Main) {
+                for (workspace in workspaces) for (tab in workspace.tabs) {
+                    tab.generation += 1
+                    runCatching { tab.session?.setActive(false) }
+                    runCatching { tab.session?.close() }
+                    tab.session = null
+                }
+                workspaces.clear()
+                workspaceIndex = 0
+                ensureDefaultWorkspace()
+            }
+            throw error
         } finally {
             val elapsed = SystemClock.elapsedRealtime() - start
             lastColdStartElapsedMillis = elapsed
@@ -868,13 +921,9 @@ class FlowlynxApp : Application() {
      * non-UUID ids are skipped defensively.
      */
     private suspend fun hydrateWorkspacesFromMetadata() {
-        val repository = metadataRepository ?: return
-        val entities = try {
-            repository.listWorkspacesOrdered()
-        } catch (_: Exception) {
-            return
-        }
-        if (entities.isEmpty()) return
+        val hydrated = withContext(Dispatchers.IO) {
+        val repository = checkNotNull(metadataRepository)
+        val entities = repository.listWorkspacesOrdered()
         val hydrated = ArrayList<Workspace>(entities.size)
         for (entity in entities) {
             val workspaceId = try {
@@ -882,11 +931,7 @@ class FlowlynxApp : Application() {
             } catch (_: Exception) {
                 continue
             }
-            val visible = try {
-                repository.listVisibleTabs(entity.id)
-            } catch (_: Exception) {
-                emptyList()
-            }
+            val visible = repository.listVisibleTabs(entity.id)
             val tabs = ArrayList<Tab>(visible.size)
             // Room persists standard workspaces only, so hydration targets a
             // standard workspace; the explicit guard below keeps a pin from
@@ -928,6 +973,9 @@ class FlowlynxApp : Application() {
                 ),
             )
         }
+        hydrated
+        }
+        coroutineContext.ensureActive()
         if (hydrated.isEmpty()) return
         workspaces.clear()
         workspaces.addAll(hydrated)
@@ -971,11 +1019,7 @@ class FlowlynxApp : Application() {
         }
         val preferences = appPreferences
         val orderedWorkspaces = workspaces.map { it.id.toString() }
-        val storedWorkspace: String? = try {
-            preferences?.activeWorkspaceId?.first()
-        } catch (_: Exception) {
-            null
-        }
+        val storedWorkspace = withContext(Dispatchers.IO) { preferences?.activeWorkspaceId?.first() }
         val tabsByWorkspace =
             workspaces.associate { it.id.toString() to it.tabs.map { tab -> tab.id.toString() } }
         // Suspend reads of the per-workspace tab pointers with the same
@@ -985,13 +1029,8 @@ class FlowlynxApp : Application() {
             storedWorkspace,
             tabsByWorkspace,
         ) { workspaceId ->
-            try {
-                preferences?.resolvedActiveTabId(
-                    workspaceId,
-                    tabsByWorkspace[workspaceId] ?: emptyList(),
-                )
-            } catch (_: Exception) {
-                tabsByWorkspace[workspaceId]?.firstOrNull()
+            withContext(Dispatchers.IO) {
+                preferences?.resolvedActiveTabId(workspaceId, tabsByWorkspace[workspaceId] ?: emptyList())
             }
         }
         workspaceIndex = layout.workspaceIndex.coerceIn(workspaces.indices)
@@ -1008,10 +1047,7 @@ class FlowlynxApp : Application() {
      * whose tab id is not a hydrated standard tab (includes stray private
      * files, which are never recovered). Never touches non-state files.
      */
-    private fun deleteStrayCheckpointFiles() {
-        // Standard tabs only: private files are always stray (never recovered).
-        val known = workspaces.filterNot { it.isPrivate }
-            .flatMap { it.tabs }.filterNot { it.isPrivate }.map { it.id.toString() }.toSet()
+    private fun deleteStrayCheckpointFiles(known: Set<String>) {
         val dir = try {
             sessionsDir()
         } catch (_: Exception) {
@@ -1088,26 +1124,13 @@ class FlowlynxApp : Application() {
         }
         val triggeredRestore = hasCheckpoint || !tab?.latestStateCopy.isNullOrEmpty()
         if (tab == null) return
-        val session = try {
-            ensureSessionForTab(workspace, tab)
-        } catch (_: Exception) {
-            null
-        }
-        if (session == null) {
-            uiCallbacks?.onRecoveryLoading(null)
-            uiCallbacks?.onEmptyRecoveryChanged(true)
-            uiCallbacks?.onFocusUrlInput()
-            return
-        }
+        val session = checkNotNull(ensureSessionForTab(workspace, tab)) { "Foreground initiation failed" }
         if (!triggeredRestore) {
             // No checkpoint path owned navigation; do the honest safe-URL reload.
             val safe = SafeNavigationUrl.revalidate(tab.currentUrl.ifEmpty { null })
                 ?: SafeNavigationUrl.revalidate(tab.recoveryFallbackUrl.ifEmpty { null })
             if (safe != null) {
-                try {
-                    session.loadUri(safe)
-                } catch (_: Exception) {
-                }
+                session.loadUri(safe)
                 uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.RELOAD_ONLY))
                 uiCallbacks?.onEmptyRecoveryChanged(false)
             }
@@ -1144,6 +1167,7 @@ class FlowlynxApp : Application() {
     )
 
     fun persistMetadataSnapshot() {
+        if (!isStartupReady) return
         val payload = buildMetadataSnapshotPayload() ?: return
         val (snapshot, activeId) = payload
         metadataScope.launch {
@@ -1631,7 +1655,12 @@ class FlowlynxApp : Application() {
                 }
             }
         }
-        newSession.open(runtime)
+        try {
+            newSession.open(runtime)
+        } catch (error: Exception) {
+            runCatching { newSession.close() }
+            throw error
+        }
         return newSession
     }
 

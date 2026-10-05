@@ -265,6 +265,7 @@ object DockGestures {
 
 /** Snapshot of toolbar state shared by the dock and the sidebar. */
 data class DockState(
+    val interactionsEnabled: Boolean = true,
     val url: String = "",
     val workspaceEmoji: String = "\uD83D\uDCBC",
     val workspaceName: String = "",
@@ -305,7 +306,9 @@ data class DockCallbacks(
     val onPreviousWorkspace: () -> Unit = {},
     val onNextWorkspace: () -> Unit = {},
 )
-
+ {
+    fun gated(ready: Boolean): DockCallbacks = if (ready) this else DockCallbacks()
+}
 /**
  * Compact (< 600 dp) 64 dp bottom dock: Back, Forward, URL pill, workspace
  * pill, tab badge, overflow. Every target is >= 48 dp; at 200% font scale
@@ -319,6 +322,7 @@ fun CompactDock(
     modifier: Modifier = Modifier,
     badgeDescription: String = NavigationDockConfig.badgeAnnouncement(state.tabCount, state.workspaceName),
 ) {
+    val guardedCallbacks = callbacks.gated(state.interactionsEnabled)
     val workspaceDescription = if (state.workspaceName.isBlank()) {
         stringResource(R.string.desc_workspace)
     } else {
@@ -354,8 +358,8 @@ fun CompactDock(
                         // Spec 3.4: long-press stays reachable even when the
                         // tap direction is disabled; taps keep gating, and
                         // the dimmed alpha keeps disabled visuals.
-                        onClick = { if (state.canGoBack) callbacks.onBack() },
-                        onLongClick = callbacks.onBackLongPress,
+                        onClick = { if (state.canGoBack) guardedCallbacks.onBack() },
+                        onLongClick = guardedCallbacks.onBackLongPress,
                     )
                     .alpha(if (state.canGoBack) 1f else NavigationDockConfig.NAV_DISABLED_ALPHA)
                     .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
@@ -369,8 +373,8 @@ fun CompactDock(
                 onClick = {},
                 modifier = Modifier
                     .combinedClickable(
-                        onClick = { if (state.canGoForward) callbacks.onForward() },
-                        onLongClick = callbacks.onForwardLongPress,
+                        onClick = { if (state.canGoForward) guardedCallbacks.onForward() },
+                        onLongClick = guardedCallbacks.onForwardLongPress,
                     )
                     .alpha(if (state.canGoForward) 1f else NavigationDockConfig.NAV_DISABLED_ALPHA)
                     .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
@@ -381,7 +385,7 @@ fun CompactDock(
                 )
             }
             AssistChip(
-                onClick = callbacks.onUrlClick,
+                onClick = guardedCallbacks.onUrlClick,
                 label = {
                     Text(
                         text = pillText,
@@ -398,17 +402,17 @@ fun CompactDock(
                         // Spec 3.3 single actions: same tab commands as pill scrub.
                         customActions = listOf(
                             CustomAccessibilityAction(prevTabLabel) {
-                                callbacks.onPreviousTab(); true
+                                guardedCallbacks.onPreviousTab(); true
                             },
                             CustomAccessibilityAction(nextTabLabel) {
-                                callbacks.onNextTab(); true
+                                guardedCallbacks.onNextTab(); true
                             },
                         )
                     },
             )
             FilterChip(
                 selected = true,
-                onClick = callbacks.onWorkspaceClick,
+                onClick = guardedCallbacks.onWorkspaceClick,
                 label = { Text(state.workspaceEmoji, maxLines = 1) },
                 modifier = Modifier
                     .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -417,16 +421,16 @@ fun CompactDock(
                         // Spec 3.3 single actions: same commands as dock switch.
                         customActions = listOf(
                             CustomAccessibilityAction(prevWorkspaceLabel) {
-                                callbacks.onPreviousWorkspace(); true
+                                guardedCallbacks.onPreviousWorkspace(); true
                             },
                             CustomAccessibilityAction(nextWorkspaceLabel) {
-                                callbacks.onNextWorkspace(); true
+                                guardedCallbacks.onNextWorkspace(); true
                             },
                         )
                     },
             )
             AssistChip(
-                onClick = callbacks.onTabsClick,
+                onClick = guardedCallbacks.onTabsClick,
                 label = { Text(state.tabCount.toString(), maxLines = 1) },
                 modifier = Modifier
                     .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -436,7 +440,7 @@ fun CompactDock(
                     },
             )
             IconButton(
-                onClick = callbacks.onMenuClick,
+                onClick = guardedCallbacks.onMenuClick,
                 modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
             ) {
                 Icon(
@@ -461,6 +465,7 @@ fun SideRail(
     modifier: Modifier = Modifier,
     badgeDescription: String = NavigationDockConfig.badgeAnnouncement(state.tabCount, state.workspaceName),
 ) {
+    val guardedCallbacks = callbacks.gated(state.interactionsEnabled)
     val workspaceDescription = if (state.workspaceName.isBlank()) {
         stringResource(R.string.desc_workspace)
     } else {
@@ -501,7 +506,7 @@ fun SideRail(
             // adjacent workspace in order (host no-ops at the ends); the
             // combinedClickable tap/long-press still owns taps.
             Box(
-                modifier = Modifier.pointerInput(state.workspaceIndex, state.workspaceCount) {
+                modifier = Modifier.pointerInput(state.workspaceIndex, state.workspaceCount, state.interactionsEnabled) {
                     var accum = 0f
                     detectHorizontalDragGestures(
                         onDragStart = { accum = 0f },
@@ -511,8 +516,8 @@ fun SideRail(
                         },
                         onDragEnd = {
                             val direction = DockGestures.directionFromDx(accum)
-                            if (direction > 0) callbacks.onNextWorkspace()
-                            else if (direction < 0) callbacks.onPreviousWorkspace()
+                            if (direction > 0) guardedCallbacks.onNextWorkspace()
+                            else if (direction < 0) guardedCallbacks.onPreviousWorkspace()
                         },
                         onDragCancel = {},
                     )
@@ -528,18 +533,18 @@ fun SideRail(
                     },
                     modifier = Modifier
                         .combinedClickable(
-                            onClick = callbacks.onWorkspaceClick,
-                            onLongClick = callbacks.onWorkspaceLongPress,
+                            onClick = guardedCallbacks.onWorkspaceClick,
+                            onLongClick = guardedCallbacks.onWorkspaceLongPress,
                         )
                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .semantics {
                             contentDescription = workspaceDescription
                             customActions = listOf(
                                 CustomAccessibilityAction(prevWorkspaceLabel) {
-                                    callbacks.onPreviousWorkspace(); true
+                                    guardedCallbacks.onPreviousWorkspace(); true
                                 },
                                 CustomAccessibilityAction(nextWorkspaceLabel) {
-                                    callbacks.onNextWorkspace(); true
+                                    guardedCallbacks.onNextWorkspace(); true
                                 },
                             )
                         },
@@ -557,14 +562,14 @@ fun SideRail(
                     .semantics {
                         customActions = listOf(
                             CustomAccessibilityAction(prevTabLabel) {
-                                callbacks.onPreviousTab(); true
+                                guardedCallbacks.onPreviousTab(); true
                             },
                             CustomAccessibilityAction(nextTabLabel) {
-                                callbacks.onNextTab(); true
+                                guardedCallbacks.onNextTab(); true
                             },
                         )
                     }
-                    .pointerInput(tabs, scrubStepPx) {
+                    .pointerInput(tabs, scrubStepPx, state.interactionsEnabled) {
                         var accum = 0f
                         detectHorizontalDragGestures(
                             onDragStart = {
@@ -598,7 +603,7 @@ fun SideRail(
                                         tabs.size,
                                     )
                                     if (target >= 0 && target != scrubStartPos) {
-                                        callbacks.onTabSelected(target)
+                                        guardedCallbacks.onTabSelected(target)
                                     }
                                 }
                             },
@@ -607,7 +612,7 @@ fun SideRail(
                     },
             ) {
                 AssistChip(
-                    onClick = callbacks.onUrlClick,
+                    onClick = guardedCallbacks.onUrlClick,
                     label = {
                         Text(
                             text = NavigationDockConfig.pillLabelFor(state.url)
@@ -661,7 +666,7 @@ fun SideRail(
                             .selectable(
                                 selected = tab.isSelected,
                                 role = Role.Tab,
-                                onClick = { callbacks.onTabSelected(index) },
+                                onClick = { guardedCallbacks.onTabSelected(index) },
                             )
                             .semantics {
                                 selected = tab.isSelected
@@ -674,7 +679,7 @@ fun SideRail(
             // Spec 3.3: upward drag on the badge opens the existing tab
             // surface with no horizontal commit (tap already does the same).
             Box(
-                modifier = Modifier.pointerInput(Unit) {
+                modifier = Modifier.pointerInput(state.interactionsEnabled) {
                     var accum = 0f
                     detectVerticalDragGestures(
                         onDragStart = { accum = 0f },
@@ -684,7 +689,7 @@ fun SideRail(
                         },
                         onDragEnd = {
                             if (DockGestures.isUpward(accum) && accum != 0f) {
-                                callbacks.onTabsClick()
+                                guardedCallbacks.onTabsClick()
                             }
                         },
                         onDragCancel = {},
@@ -697,8 +702,8 @@ fun SideRail(
                     label = { Text(state.tabCount.toString(), maxLines = 1) },
                     modifier = Modifier
                         .combinedClickable(
-                            onClick = callbacks.onTabsClick,
-                            onLongClick = callbacks.onTabsLongPress,
+                            onClick = guardedCallbacks.onTabsClick,
+                            onLongClick = guardedCallbacks.onTabsLongPress,
                         )
                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .semantics {
@@ -715,8 +720,8 @@ fun SideRail(
                     onClick = {},
                     modifier = Modifier
                         .combinedClickable(
-                            onClick = { if (state.canGoBack) callbacks.onBack() },
-                            onLongClick = callbacks.onBackLongPress,
+                            onClick = { if (state.canGoBack) guardedCallbacks.onBack() },
+                            onLongClick = guardedCallbacks.onBackLongPress,
                         )
                         .alpha(if (state.canGoBack) 1f else NavigationDockConfig.NAV_DISABLED_ALPHA)
                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
@@ -730,8 +735,8 @@ fun SideRail(
                     onClick = {},
                     modifier = Modifier
                         .combinedClickable(
-                            onClick = { if (state.canGoForward) callbacks.onForward() },
-                            onLongClick = callbacks.onForwardLongPress,
+                            onClick = { if (state.canGoForward) guardedCallbacks.onForward() },
+                            onLongClick = guardedCallbacks.onForwardLongPress,
                         )
                         .alpha(if (state.canGoForward) 1f else NavigationDockConfig.NAV_DISABLED_ALPHA)
                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
@@ -743,7 +748,7 @@ fun SideRail(
                 }
             }
             IconButton(
-                onClick = callbacks.onMenuClick,
+                onClick = guardedCallbacks.onMenuClick,
                 modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
             ) {
                 Icon(
