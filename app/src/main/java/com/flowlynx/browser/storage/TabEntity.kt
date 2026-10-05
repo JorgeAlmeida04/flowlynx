@@ -54,4 +54,10 @@ data class TabEntity(
      */
     @ColumnInfo(name = "shared_pinned")
     val sharedPinned: Boolean = false,
+    /**
+     * Spec 6.2 per-tab Desktop Site override: standard tabs only, never a
+     * URL/UA string (a Boolean mode flag). Private tabs never write here.
+     */
+    @ColumnInfo(name = "desktop_site")
+    val desktopSite: Boolean = false,
 )

@@ -21,6 +21,7 @@ import com.flowlynx.browser.extensions.ExtensionInstaller
 import com.flowlynx.browser.extensions.ExtensionPopupGuard
 import com.flowlynx.browser.extensions.ExtensionPopupSheet
 import com.flowlynx.browser.settings.PoolSettingsRow
+import com.flowlynx.browser.settings.DesktopSettingsRow
 import com.flowlynx.browser.settings.SearchSettingsRow
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.toolbar.DockCallbacks
@@ -68,6 +69,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private var certDialog: androidx.appcompat.app.AlertDialog? = null
     private var poolDialogShown: Boolean = false
     private var searchDialogShown: Boolean = false
+    /** Spec 6.2 Desktop Site dialog: one at a time, never stacked. */
+    private var desktopDialogShown: Boolean = false
     private var sidebarContainer: android.widget.FrameLayout? = null
     private var sidebarCompose: ComposeView? = null
     /** Latest stored LEFT/RIGHT override; null means leading-edge default. */
@@ -1910,13 +1913,23 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * resident-pool override, external-link routing mode, Inbox
      * designation, plus the Extensions entry. One dialog, no stacked
      * modals; destination pickers open only after this dialog dismisses.
+     *
+     * Spec 6.2: the Desktop site entry carries a check mark matching the
+     * active tab's actual mode and opens the Desktop settings surface.
      */
     private fun showOverflowMenu() {
+        val desktopChecked = try {
+            coordinator.activeTabOrNull()?.desktopSite == true
+        } catch (_: Exception) {
+            false
+        }
+        val desktopLabel = if (desktopChecked) "✓ Desktop site" else "Desktop site"
         val items = arrayOf(
             getString(R.string.overflow_move_tab),
             getString(R.string.overflow_sidebar_position),
             "Resident sessions",
             "Search provider",
+            desktopLabel,
             getString(R.string.external_routing_title),
             getString(R.string.external_inbox_title),
             getString(R.string.extensions_title),
@@ -1930,8 +1943,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     1 -> showSideRailPositionPicker()
                     2 -> showPoolSettings()
                     3 -> showSearchSettings()
-                    4 -> showRoutingModePicker()
-                    5 -> showInboxPicker()
+                    4 -> showDesktopSettings()
+                    5 -> showRoutingModePicker()
+                    6 -> showInboxPicker()
                     else -> showExtensionsDialog()
                 }
             }
@@ -2293,6 +2307,110 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 }
             }
             searchDialog?.show()
+        }
+    }
+
+    /**
+     * Spec 6.2 Desktop Site dialog: per-tab toggle (checked reflects the
+     * active tab's actual mode) plus the global default for new tabs.
+     * Both values stay pending until Save; Cancel preserves prior state.
+     * Save writes the default via [AppPreferences.setDesktopSiteDefault] and
+     * applies a changed per-tab mode (session rebuild + reload), then
+     * rebinds the view to the rebuilt session.
+     */
+    private fun showDesktopSettings() {
+        if (desktopDialogShown) return
+        val prefs = coordinator.appPreferences
+        if (prefs == null) {
+            Toast.makeText(this, "Settings unavailable right now.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        desktopDialogShown = true
+        lifecycleScope.launch {
+            val stored = try {
+                prefs.desktopSiteDefault.first()
+            } catch (_: Exception) {
+                AppPreferences.DEFAULT_DESKTOP_SITE
+            }
+            val openedTab = try {
+                coordinator.activeTabOrNull()
+            } catch (_: Exception) {
+                null
+            }
+            if (isFinishing || isDestroyed) {
+                desktopDialogShown = false
+                return@launch
+            }
+            val openedTabId = openedTab?.id
+            var pendingDefault = stored
+            var pendingTabMode = openedTab?.desktopSite == true
+            var desktopDialog: androidx.appcompat.app.AlertDialog? = null
+            val composeView = ComposeView(this@MainActivity).apply {
+                setContent {
+                    // Stateful so the switches recompose immediately while
+                    // the pending values below gate the Save-time writes.
+                    var tabMode by remember { mutableStateOf(pendingTabMode) }
+                    var defaultMode by remember { mutableStateOf(pendingDefault) }
+                    DesktopSettingsRow(
+                        tabDesktopSite = tabMode,
+                        onTabDesktopSiteChange = { next ->
+                            tabMode = next
+                            pendingTabMode = next
+                        },
+                        desktopDefault = defaultMode,
+                        onDesktopDefaultChange = { next ->
+                            defaultMode = next
+                            pendingDefault = next
+                        },
+                        tabAvailable = openedTab != null,
+                    )
+                }
+            }
+            desktopDialog = MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle("Desktop site")
+                .setView(composeView)
+                .setPositiveButton("Save") { _, _ ->
+                    val toSaveDefault = pendingDefault
+                    val toApplyTab = pendingTabMode
+                    lifecycleScope.launch {
+                        // Spec 6.2: refresh the volatile default cache on a
+                        // confirmed write so sessions built right after Save
+                        // see it without waiting for the collector round-trip.
+                        if (runCatching { prefs.setDesktopSiteDefault(toSaveDefault) }.isSuccess) {
+                            coordinator.updateDesktopSiteDefaultCache(toSaveDefault)
+                        }
+                    }
+                    // Apply a changed per-tab mode to the dialog-opened tab
+                    // by id: a mid-dialog tab switch never inherits it, and
+                    // the opened tab never silently drops it. The view
+                    // rebinds only when that tab is still foreground.
+                    val targetId = openedTabId
+                    if (targetId != null) {
+                        val applied = runCatching {
+                            coordinator.setTabDesktopSiteById(targetId, toApplyTab)
+                        }.getOrDefault(false)
+                        if (applied) {
+                            val foreground = try {
+                                coordinator.activeTabOrNull()
+                            } catch (_: Exception) {
+                                null
+                            }
+                            if (foreground?.id == targetId) attachActiveSession()
+                            refreshToolbar()
+                        }
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .setOnDismissListener {
+                    desktopDialogShown = false
+                    desktopDialog = null
+                    try {
+                        composeView.disposeComposition()
+                    } catch (_: Exception) {
+                    }
+                }
+                .create()
+            desktopDialog?.show()
         }
     }
 

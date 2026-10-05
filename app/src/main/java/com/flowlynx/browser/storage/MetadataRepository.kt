@@ -17,6 +17,8 @@ data class TabSnapshot(
     val stableId: String? = null,
     /** Shared-pin structural flag (story 2.5); never a URL or browsing state. */
     val sharedPinned: Boolean = false,
+    /** Spec 6.2 per-tab Desktop Site mode (standard tabs only, never a URL/UA string). */
+    val desktopSite: Boolean = false,
 )
 
 /**
@@ -83,6 +85,27 @@ class MetadataRepository(
         }
     }
 
+    /**
+     * Spec 6.2 per-tab Desktop Site write: read-modify-write of the mode
+     * flag only; private ids are rejected before the gate and never written.
+     */
+    suspend fun setTabDesktopSite(
+        tabId: String,
+        enabled: Boolean,
+        isPrivate: Boolean = false,
+    ) = withContext(ioDispatcher) {
+        if (shouldRejectPrivateWrite(isPrivate)) return@withContext
+        writeGate.withLock {
+            val prior = try {
+                dao.getTab(tabId)
+            } catch (_: Exception) {
+                null
+            } ?: return@withLock
+            if (prior.desktopSite == enabled) return@withLock
+            dao.upsertTab(prior.copy(desktopSite = enabled))
+        }
+    }
+
     suspend fun saveWorkspaceSnapshot(
         workspaceId: String,
         name: String,
@@ -140,6 +163,14 @@ class MetadataRepository(
                 } else {
                     prior?.sharedPinned ?: false
                 }
+                // Spec 6.2 per-tab Desktop Site mode: same authority rule as
+                // the pin (stable-id snapshots authoritative, legacy rows
+                // preserve the prior flag so a toggle is never clobbered).
+                val nextDesktop = if (snapshot.stableId != null) {
+                    snapshot.desktopSite
+                } else {
+                    prior?.desktopSite ?: false
+                }
                 TabEntity(
                     id = rowId,
                     workspaceId = workspaceId,
@@ -150,6 +181,7 @@ class MetadataRepository(
                     updatedAt = now,
                     lastAccessedAt = prior?.lastAccessedAt ?: now,
                     sharedPinned = nextPinned,
+                    desktopSite = nextDesktop,
                 )
             }
             // Retain pending-dismiss rows (hidden, still undoable) alongside

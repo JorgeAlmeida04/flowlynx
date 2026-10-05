@@ -61,6 +61,16 @@ data class Tab(
     var loadFailed: Boolean = false,
     /** RAM-only: true while destination navigation/retry is actively loading. */
     var isReloading: Boolean = false,
+    /**
+     * Spec 6.2 per-tab Desktop Site mode. RAM source of truth; the durable
+     * counterpart lives on [com.flowlynx.browser.storage.TabEntity.desktopSite]
+     * for standard tabs only (written via
+     * `MetadataRepository.setTabDesktopSite`, hydrated at cold start).
+     * Private tabs keep this RAM-only and never persist it. Sessions are
+     * built with this mode before `open(runtime)`; toggling rebuilds the
+     * session (live settings are never mutated) and reloads the page.
+     */
+    var desktopSite: Boolean = false,
     /** RAM-only: true while a retry is queued/in flight (single-flight gate). */
     var retryInFlight: Boolean = false,
     /**

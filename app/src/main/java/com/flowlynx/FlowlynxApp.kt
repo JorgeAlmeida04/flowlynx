@@ -102,6 +102,14 @@ class FlowlynxApp : Application() {
      */
     @Volatile var searchTemplate: String = AppPreferences.DEFAULT_SEARCH_ENGINE_URL_VALUE
         private set
+    /**
+     * Spec 6.2 global Desktop Site default, cached from DataStore off Main
+     * and read volatile on Main when a new session is built (before
+     * `open(runtime)`) and when fresh tabs are created. Default false
+     * (mobile layout). Never carries URLs or UA strings: a Boolean only.
+     */
+    @Volatile var desktopSiteDefault: Boolean = AppPreferences.DEFAULT_DESKTOP_SITE
+        private set
     private var activeSeq: Long = 0L
     /**
      * Back/Forward availability from the navigation delegate
@@ -565,6 +573,14 @@ class FlowlynxApp : Application() {
             } catch (_: Exception) {
             }
         }
+        // Spec 6.2 global Desktop Site default, cached volatile for
+        // Main-thread session construction; a Boolean only, never URLs.
+        metadataScope.launch {
+            try {
+                appPreferences?.desktopSiteDefault?.collect { desktopSiteDefault = it }
+            } catch (_: Exception) {
+            }
+        }
     }
 
     /**
@@ -808,6 +824,11 @@ class FlowlynxApp : Application() {
                         // Pins resolve only from surviving standard rows after
                         // marker replay; stale entries never recreate tabs.
                         isSharedPinned = row.sharedPinned && !hydratedIsPrivate,
+                        // Spec 6.2: standard per-tab desktop mode hydrates
+                        // from the durable flag (existing overrides untouched).
+                        // Hydration targets standard workspaces only, so the
+                        // private guard is structural (never hydrated).
+                        desktopSite = row.desktopSite && !hydratedIsPrivate,
                     ),
                 )
             }
@@ -1092,11 +1113,22 @@ class FlowlynxApp : Application() {
                 theme = persisted.theme,
                 sortOrder = persisted.sortOrder,
                 tabs = persisted.tabs.map { tab ->
-                    val pinned = workspaces
+                    val live = workspaces
                         .firstOrNull { it.id.toString() == persisted.id }
                         ?.tabs?.firstOrNull { it.id.toString() == tab.stableId }
-                        ?.isSharedPinned == true
-                    TabSnapshot(tab.safeUrl, tab.domainLabel, stableId = tab.stableId, sharedPinned = pinned)
+                    val pinned = live?.isSharedPinned == true
+                    // Spec 6.2: standard per-tab desktop mode persists from
+                    // the live flag; private tabs never reach this projection
+                    // (dropped in projectStandardSnapshot), and the explicit
+                    // guard below keeps a private flag from ever persisting.
+                    val desktop = live?.desktopSite == true && live.isPrivate != true
+                    TabSnapshot(
+                        tab.safeUrl,
+                        tab.domainLabel,
+                        stableId = tab.stableId,
+                        sharedPinned = pinned,
+                        desktopSite = desktop,
+                    )
                 },
                 activeTabId = persisted.activeTabStableId,
             )
@@ -1146,7 +1178,9 @@ class FlowlynxApp : Application() {
         workspaces.add(default)
         workspaceIndex = 0
         // Empty entry: no session allocated until navigation.
-        default.tabs.add(Tab(currentUrl = ""))
+        // Spec 6.2: fresh tabs adopt the global desktop default before
+        // their session first navigates; existing overrides never change here.
+        default.tabs.add(Tab(currentUrl = "", desktopSite = desktopSiteDefault))
         default.activeTabIndex = 0
     }
 
@@ -1185,9 +1219,24 @@ class FlowlynxApp : Application() {
         // configured before open(runtime). In-place conversion is forbidden:
         // privacy comes from the owner tab or the explicit flag, never mutated later.
         val privateMode = isPrivate || owner?.isPrivate == true
+        // Spec 6.2: UA + viewport mode share the one tested decision
+        // ([TabSessionCoordinator.resolveDesktopMode]): the owner tab's
+        // recorded mode wins in both directions, and the cached global
+        // default governs only when there is no owner. Set once here
+        // before open(runtime); live settings are never mutated (toggling
+        // rebuilds the session instead). contextId immutability unchanged.
+        val desktopMode = tabCoordinator.resolveDesktopMode(owner?.desktopSite, desktopSiteDefault)
         val settings = GeckoSessionSettings.Builder()
             .contextId(contextId.toString())
             .usePrivateMode(privateMode)
+            .userAgentMode(
+                if (desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                else GeckoSessionSettings.USER_AGENT_MODE_MOBILE,
+            )
+            .viewportMode(
+                if (desktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                else GeckoSessionSettings.VIEWPORT_MODE_MOBILE,
+            )
             // Explicit background-media config: verified playback may continue
             // while `setActive(false)` stays enforced; ownership still comes
             // only from the media-session delegate below, never from setActive.
@@ -2199,7 +2248,13 @@ class FlowlynxApp : Application() {
         var tab = workspace.activeTabOrNull()
         if (tab == null) {
             // Empty workspace: create the entry, then navigate it.
-            val fresh = Tab(currentUrl = "", isPrivate = workspace.isPrivate)
+            // Spec 6.2: the fresh entry adopts the global desktop default
+            // so its session is built in that mode before first navigation.
+            val fresh = Tab(
+                currentUrl = "",
+                isPrivate = workspace.isPrivate,
+                desktopSite = desktopSiteDefault,
+            )
             workspace.tabs.add(fresh)
             workspace.activeTabIndex = workspace.tabs.lastIndex
             tab = fresh
@@ -2227,6 +2282,153 @@ class FlowlynxApp : Application() {
         tab.restoreFailed = false
         tab.loadFailed = false
         tab.lastActiveSeq = ++activeSeq
+        uiCallbacks?.onErrorSurfaceChanged()
+    }
+
+    /**
+     * Spec 6.2 per-tab Desktop Site toggle. Records the mode on the tab
+     * (durable for standard tabs via `MetadataRepository.setTabDesktopSite`,
+     * RAM-only for private), rebuilds the live session with the new UA +
+     * viewport mode, and reloads the current page. Toggling back reverses
+     * both mode bits. Live `GeckoSessionSettings` are never mutated and the
+     * `contextId` is unchanged: the old session is closed and a new one is
+     * built with the recorded mode before `open(runtime)`.
+     *
+     * Empty/suspended tabs record the mode for next navigation with no
+     * reload; admission (`ensureSessionForTab` via `createNewSession`)
+     * applies it before first navigation. Must run on Main.
+     */
+    fun setTabDesktopSite(tab: Tab, enabled: Boolean) {
+        requireMainThread()
+        if (tab.pendingDelete || tab.pendingDismiss) return
+        val (workspace, live) = findTabById(tab.id) ?: return
+        if (live !== tab) return
+        if (tab.desktopSite == enabled) return
+        tab.desktopSite = enabled
+        if (tabCoordinator.shouldPersistDesktopSite(tab.isPrivate || workspace.isPrivate)) {
+            val id = tab.id.toString()
+            val private = tab.isPrivate || workspace.isPrivate
+            metadataScope.launch {
+                runCatching {
+                    tabCoordinator.serialized {
+                        metadataRepository?.setTabDesktopSite(id, enabled, isPrivate = private)
+                    }
+                }
+            }
+        }
+        if (tab.session == null) {
+            // Suspended/empty tab: mode is recorded above and applied on
+            // next admission; no reload without a session.
+            notifyToolbarState()
+            persistMetadataSnapshot()
+            return
+        }
+        val reloadSafe = SafeNavigationUrl.revalidate(tab.currentUrl.ifEmpty { null })
+            ?: SafeNavigationUrl.revalidate(tab.recoveryFallbackUrl.ifEmpty { null })
+        if (reloadSafe == null) {
+            // Live session but nothing safe to reload (blank tab): record
+            // the mode only and return without retiring the session,
+            // rebuilding, or bumping the generation.
+            notifyToolbarState()
+            persistMetadataSnapshot()
+            return
+        }
+        rebuildSessionForDesktopMode(workspace, tab)
+    }
+
+    /**
+     * Spec 6.2 per-tab toggle by stable id: applies [setTabDesktopSite] to
+     * the tab that owns [tabId] even when it is no longer the foreground
+     * tab (a mid-dialog switch never inherits or drops the pending mode).
+     * Returns true when a mode change was applied, false when the tab is
+     * unknown, hidden, or already in the requested mode. Must run on Main.
+     */
+    fun setTabDesktopSiteById(tabId: UUID, enabled: Boolean): Boolean {
+        requireMainThread()
+        val (_, tab) = findTabById(tabId) ?: return false
+        if (tab.pendingDelete || tab.pendingDismiss) return false
+        if (tab.desktopSite == enabled) return false
+        setTabDesktopSite(tab, enabled)
+        return true
+    }
+
+    /**
+     * Spec 6.2: refresh the cached global default immediately after a
+     * confirmed [AppPreferences.setDesktopSiteDefault] write instead of
+     * waiting for the DataStore collector round-trip, so sessions built
+     * right after Save already see the new default. Must run on Main.
+     */
+    fun updateDesktopSiteDefaultCache(enabled: Boolean) {
+        desktopSiteDefault = enabled
+    }
+
+    /**
+     * Rebuild one tab's session around its recorded desktop mode: retire
+     * the old session (deactivate, close), fence its stale async work with
+     * a generation bump (mirrors crash retire; UUID/index preserved), build
+     * a fresh session in the recorded mode, and reload the committed
+     * destination. No cross-workspace transfer: only this tab's own mode
+     * governs the rebuild. Must run on Main.
+     */
+    private fun rebuildSessionForDesktopMode(workspace: Workspace, tab: Tab) {
+        requireMainThread()
+        val retired = tab.session ?: return
+        // Closing ends playback on the retired session: release the audio
+        // pin first so a dead session never holds it.
+        pauseAndReleasePinForClosing(tab.id)
+        try {
+            retired.setActive(false)
+        } catch (_: Exception) {
+        }
+        try {
+            retired.close()
+        } catch (_: Exception) {
+        }
+        tab.session = null
+        tab.generation += 1
+        tab.latestStateCopy = null
+        clearNavigationAbility(tab.id)
+        val fresh = try {
+            createNewSession(workspace.id, tab, isPrivate = workspace.isPrivate || tab.isPrivate)
+        } catch (_: Exception) {
+            null
+        } ?: run {
+            // Honest failure: stay suspended with a safe reload fallback.
+            tab.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+            if (tab.recoveryFallbackUrl.isEmpty()) {
+                tab.recoveryFallbackUrl = SafeNavigationUrl.produce(tab.currentUrl) ?: ""
+            }
+            notifyToolbarState()
+            persistMetadataSnapshot()
+            return
+        }
+        tab.session = fresh
+        // Fresh navigation of the committed destination in the new mode
+        // (mirrors navigate(): transient error presentation resolves and a
+        // failed load re-marks). No safe URL means no reload.
+        val safe = SafeNavigationUrl.revalidate(tab.currentUrl.ifEmpty { null })
+            ?: SafeNavigationUrl.revalidate(tab.recoveryFallbackUrl.ifEmpty { null })
+        if (safe != null) {
+            tab.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+            tab.recoveryFallbackUrl = safe
+            try {
+                fresh.loadUri(safe)
+            } catch (_: Exception) {
+            }
+            tab.currentUrl = safe
+            tab.isOffline = false
+            tab.isCrashed = false
+            tab.certBlocked = false
+            tab.restoreFailed = false
+            tab.loadFailed = false
+        }
+        tab.lastActiveSeq = ++activeSeq
+        // Deactivate-before-activate: the rebuilt session goes live only
+        // when it is the foreground tab.
+        activateForeground()
+        notifyToolbarState()
+        persistMetadataSnapshot()
+        uiCallbacks?.onUrlChanged(tab.currentUrl)
         uiCallbacks?.onErrorSurfaceChanged()
     }
 
@@ -2331,7 +2533,13 @@ class FlowlynxApp : Application() {
                 }
             }
         }
-        val newTab = Tab(currentUrl = "", isPrivate = workspace.isPrivate)
+        val newTab = Tab(
+            currentUrl = "",
+            isPrivate = workspace.isPrivate,
+            // Spec 6.2: fresh tabs adopt the global desktop default before
+            // their session first navigates.
+            desktopSite = desktopSiteDefault,
+        )
         workspace.tabs.add(newTab)
         workspace.activeTabIndex = workspace.tabs.lastIndex
         newTab.lastActiveSeq = ++activeSeq
@@ -2372,7 +2580,14 @@ class FlowlynxApp : Application() {
         }
         // Same-workspace duplicate inherits privacy; private stays RAM-only.
         // Duplicate never inherits the shared-pin flag (independent unpinned tab).
-        val duplicate = Tab(currentUrl = safe, isPrivate = source.isPrivate || workspace.isPrivate)
+        // Spec 6.2: the duplicate keeps the source presentation mode so the
+        // same page does not flip layout; it is the new tab's own override
+        // from birth (persisted only when standard).
+        val duplicate = Tab(
+            currentUrl = safe,
+            isPrivate = source.isPrivate || workspace.isPrivate,
+            desktopSite = source.desktopSite,
+        )
         // Insert directly after the source, then activate it.
         val sourcePos = workspace.tabs.indexOfFirst { it.id == source.id }
         if (sourcePos != -1) {
@@ -2611,6 +2826,9 @@ class FlowlynxApp : Application() {
             recoveryQuality = RecoveryQuality.RELOAD_ONLY,
             recoveryFallbackUrl = safeUrl,
             isSharedPinned = preservePin,
+            // Spec 6.2: only safe metadata crosses the workspace boundary;
+            // the destination adopts the global default (no mode transfer).
+            desktopSite = desktopSiteDefault,
         )
         // Commit-before-retire ordering: expose the destination under its
         // committed owner first, then retire the source. A kill before the
@@ -2884,6 +3102,9 @@ class FlowlynxApp : Application() {
                 isPrivate = false,
                 recoveryQuality = RecoveryQuality.RELOAD_ONLY,
                 recoveryFallbackUrl = safe,
+                // Spec 6.2: fresh external tabs adopt the global default
+                // before first navigation.
+                desktopSite = desktopSiteDefault,
             )
             workspace.tabs.add(fresh)
             workspace.activeTabIndex = workspace.tabs.lastIndex
@@ -3499,7 +3720,9 @@ class FlowlynxApp : Application() {
         )
         workspaces.add(newWorkspace)
         workspaceIndex = workspaces.lastIndex
-        val newTab = Tab(currentUrl = "")
+        // Spec 6.2: fresh tabs adopt the global desktop default before
+        // their session first navigates.
+        val newTab = Tab(currentUrl = "", desktopSite = desktopSiteDefault)
         newWorkspace.tabs.add(newTab)
         newWorkspace.activeTabIndex = 0
         newTab.lastActiveSeq = ++activeSeq
@@ -3563,7 +3786,9 @@ class FlowlynxApp : Application() {
         )
         workspaces.add(privateWorkspace)
         workspaceIndex = workspaces.lastIndex
-        val newTab = Tab(currentUrl = "", isPrivate = true)
+        // Spec 6.2: fresh private tabs adopt the global default at birth and
+        // keep it RAM-only (never persisted).
+        val newTab = Tab(currentUrl = "", isPrivate = true, desktopSite = desktopSiteDefault)
         privateWorkspace.tabs.add(newTab)
         privateWorkspace.activeTabIndex = 0
         newTab.lastActiveSeq = ++activeSeq
@@ -3741,7 +3966,14 @@ class FlowlynxApp : Application() {
         val workspace = activeWorkspace()
         if (workspace.tabs.isEmpty()) {
             // Empty workspace: zero sessions opened, URL entry stays usable.
-            workspace.tabs.add(Tab(currentUrl = "", isPrivate = workspace.isPrivate))
+            // Spec 6.2: the fresh entry adopts the global desktop default.
+            workspace.tabs.add(
+                Tab(
+                    currentUrl = "",
+                    isPrivate = workspace.isPrivate,
+                    desktopSite = desktopSiteDefault,
+                ),
+            )
             workspace.activeTabIndex = 0
             notifyToolbarState()
             persistMetadataSnapshot()

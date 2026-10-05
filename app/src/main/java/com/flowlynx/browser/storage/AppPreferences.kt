@@ -169,6 +169,14 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         }
         const val DEFAULT_DESKTOP_SITE = false
 
+        /**
+         * Spec 6.2 resolved read for the global Desktop Site default:
+         * absent means mobile layout (false). Pure and unit-testable; the
+         * DataStore Flow below delegates here.
+         */
+        fun resolveDesktopSiteDefault(stored: Boolean?): Boolean =
+            stored ?: DEFAULT_DESKTOP_SITE
+
         /** 0 means no pool override (Automatic). */
         const val DEFAULT_MAX_ACTIVE_SESSIONS = 0
 
@@ -295,7 +303,7 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         dataStore.data.map { resolveSearchTemplate(it[DEFAULT_SEARCH_ENGINE_URL]) }
 
     val desktopSiteDefault: Flow<Boolean> =
-        dataStore.data.map { it[DESKTOP_SITE_DEFAULT] ?: DEFAULT_DESKTOP_SITE }
+        dataStore.data.map { resolveDesktopSiteDefault(it[DESKTOP_SITE_DEFAULT]) }
 
     val maxActiveSessions: Flow<Int> =
         dataStore.data.map { it[MAX_ACTIVE_SESSIONS] ?: DEFAULT_MAX_ACTIVE_SESSIONS }

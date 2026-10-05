@@ -23,6 +23,10 @@ class MetadataRepositoryTest {
         val pending = LinkedHashMap<String, TabPendingDismiss>()
         var workspaceUpserts = 0
         var bulkUpdates = 0
+        /** Single-row writes (setTabSharedPinned/setTabDesktopSite path). */
+        var tabUpserts = 0
+        /** getTab reads; proves private writes are rejected before DAO access. */
+        var getTabCalls = 0
 
         override fun observeWorkspaces(): Flow<List<WorkspaceEntity>> =
             flowOf(workspaces.values.sortedBy { it.sortOrder })
@@ -50,6 +54,7 @@ class MetadataRepositoryTest {
 
         override suspend fun upsertTab(tab: TabEntity) {
             tabs[tab.id] = tab
+            tabUpserts++
         }
 
         override suspend fun upsertTabs(tabs: List<TabEntity>) {
@@ -128,7 +133,10 @@ class MetadataRepositoryTest {
             pending[tabId]?.let { pending[tabId] = it.copy(attempts = it.attempts + 1) }
         }
 
-        override suspend fun getTab(tabId: String): TabEntity? = tabs[tabId]
+        override suspend fun getTab(tabId: String): TabEntity? {
+            getTabCalls++
+            return tabs[tabId]
+        }
 
         // Workspace tombstones (story 2.1).
         val workspaceMarkers = LinkedHashMap<String, WorkspaceDeletionMarker>()
@@ -160,6 +168,9 @@ class MetadataRepositoryTest {
     private fun repository(dao: FakeBrowserDao) = MetadataRepository(dao, Dispatchers.Unconfined)
 
     private fun snapshot(url: String) = TabSnapshot(url, SafeNavigationUrl.domainLabel(url))
+
+    private fun stableSnapshot(url: String, id: String, desktop: Boolean = false) =
+        TabSnapshot(url, SafeNavigationUrl.domainLabel(url), stableId = id, desktopSite = desktop)
 
     @Test
     fun resaveAppendOnly_reusesRowIdsAndPreservesCreatedAt(): Unit = runBlocking {
@@ -246,5 +257,77 @@ class MetadataRepositoryTest {
         assertTrue(dao.listTabs("ws").all { it.lastAccessedAt == 2000L })
         repo.touchTabs(emptyList(), accessedAt = 3000L)
         assertEquals(1, dao.bulkUpdates)
+    }
+
+    // --- Spec 6.2 per-tab Desktop Site durable writes. ---
+
+    @Test
+    fun setDesktopSite_persistsForStandardTabs(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        val ids = repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(stableSnapshot("https://a.example", "tab-a")),
+        )
+        assertEquals(listOf("tab-a"), ids)
+        assertEquals(false, dao.tabs["tab-a"]?.desktopSite)
+        repo.setTabDesktopSite("tab-a", true, isPrivate = false)
+        assertEquals(true, dao.tabs["tab-a"]?.desktopSite)
+        assertEquals(1, dao.tabUpserts)
+    }
+
+    @Test
+    fun setDesktopSite_noopsWhenEqual(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(stableSnapshot("https://a.example", "tab-a", desktop = true)),
+        )
+        val upsertsBefore = dao.tabUpserts
+        repo.setTabDesktopSite("tab-a", true, isPrivate = false)
+        assertEquals(true, dao.tabs["tab-a"]?.desktopSite)
+        assertEquals(upsertsBefore, dao.tabUpserts)
+    }
+
+    @Test
+    fun setDesktopSite_rejectsPrivateBeforeDaoAccess(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(stableSnapshot("https://a.example", "tab-a", desktop = true)),
+        )
+        val readsBefore = dao.getTabCalls
+        val upsertsBefore = dao.tabUpserts
+        repo.setTabDesktopSite("tab-a", false, isPrivate = true)
+        assertEquals(readsBefore, dao.getTabCalls)
+        assertEquals(upsertsBefore, dao.tabUpserts)
+        assertEquals(true, dao.tabs["tab-a"]?.desktopSite)
+    }
+
+    @Test
+    fun snapshot_stableIdDesktopIsAuthoritative_legacyPreservesPrior(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        // Stable-id snapshots are authoritative in both directions.
+        repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(stableSnapshot("https://a.example", "tab-a", desktop = true)),
+        )
+        assertEquals(true, dao.tabs["tab-a"]?.desktopSite)
+        repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(stableSnapshot("https://a.example", "tab-a", desktop = false)),
+        )
+        assertEquals(false, dao.tabs["tab-a"]?.desktopSite)
+        // Legacy positional rows (no stableId) preserve the prior flag so a
+        // toggle is never clobbered by an unlabeled rewrite.
+        dao.upsertTab(dao.tabs["tab-a"]!!.copy(desktopSite = true))
+        repo.saveWorkspaceSnapshot(
+            "ws", "W", "e", WorkspaceEntity.THEME_SYSTEM, 0,
+            listOf(snapshot("https://a.example")),
+        )
+        assertEquals(true, dao.tabs["tab-a"]?.desktopSite)
     }
 }

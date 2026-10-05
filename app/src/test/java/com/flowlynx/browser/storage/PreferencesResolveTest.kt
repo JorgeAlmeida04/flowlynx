@@ -193,6 +193,14 @@ class PreferencesResolveTest {
     }
 
     @Test
+    fun desktopSiteDefault_resolvesFalseWhenAbsent() {
+        assertEquals(false, AppPreferences.DEFAULT_DESKTOP_SITE)
+        assertEquals(false, AppPreferences.resolveDesktopSiteDefault(null))
+        assertEquals(true, AppPreferences.resolveDesktopSiteDefault(true))
+        assertEquals(false, AppPreferences.resolveDesktopSiteDefault(false))
+    }
+
+    @Test
     fun searxngEndpoint_validatesAndExpands() {
         assertEquals(
             "https://search.example.com/search?q=%s",

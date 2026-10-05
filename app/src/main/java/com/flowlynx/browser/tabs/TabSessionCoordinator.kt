@@ -466,6 +466,26 @@ class TabSessionCoordinator(
     /** Standard pending-dismiss metadata is durable; private stays RAM-only. */
     fun shouldPersistPendingDismiss(isPrivate: Boolean): Boolean = !isPrivate
 
+    // --- Spec 6.2 per-tab Desktop Site mode (pure-JVM). ---
+    //
+    // The mode is a Boolean flag only (never a URL/UA string). Standard
+    // per-tab overrides persist in Room; private mode stays RAM-only and is
+    // rejected before any durable write. New sessions apply the tab mode (or
+    // the global default when no override is recorded, e.g. legacy rows)
+    // before `open(runtime)`; toggling rebuilds the session and reloads.
+
+    /** Standard per-tab desktop overrides persist; private mode stays RAM-only. */
+    fun shouldPersistDesktopSite(isPrivate: Boolean): Boolean = !isPrivate
+
+    /**
+     * Effective desktop mode: an explicit per-tab override wins, otherwise
+     * the global default applies. Null means no recorded override (legacy or
+     * unrestored path) so the default governs; existing non-null overrides
+     * are never rewritten here.
+     */
+    fun resolveDesktopMode(tabDesktopSite: Boolean?, desktopDefault: Boolean): Boolean =
+        tabDesktopSite ?: desktopDefault
+
     /**
      * Sorted restore order: pending entries reappear at saved relative
      * order (ascending original index), regardless of dismissal order.
