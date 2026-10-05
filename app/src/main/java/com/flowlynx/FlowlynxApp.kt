@@ -5223,10 +5223,10 @@ class FlowlynxApp : Application() {
         const val MAX_STATE_COPY_CHARS: Int = 500_000
 
         @JvmStatic
-        fun toSearchUrl(query: String): String = NavigationRouter.toSearchUrl(query)
+        fun toSearchUrl(query: String): String? = NavigationRouter.toSearchUrl(query)
 
         @JvmStatic
-        fun toSearchUrl(query: String, template: String): String =
+        fun toSearchUrl(query: String, template: String): String? =
             NavigationRouter.toSearchUrl(query, template)
 
         @JvmStatic

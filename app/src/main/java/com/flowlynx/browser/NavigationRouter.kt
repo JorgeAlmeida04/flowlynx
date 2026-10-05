@@ -35,7 +35,7 @@ object NavigationRouter {
     )
 
     @JvmStatic
-    fun toSearchUrl(query: String): String = toSearchUrl(query, DEFAULT_SEARCH_TEMPLATE)
+    fun toSearchUrl(query: String): String? = toSearchUrl(query, DEFAULT_SEARCH_TEMPLATE)
 
     /**
      * Spec 6.1 template-driven search: the query is percent-encoded exactly
@@ -43,7 +43,8 @@ object NavigationRouter {
      * navigation never breaks on a stale stored value.
      */
     @JvmStatic
-    fun toSearchUrl(query: String, template: String): String {
+    fun toSearchUrl(query: String, template: String): String? {
+        if (isCredentialAddress(query.trim())) return null
         val trimmed = template.trim()
         val effective = if (isValidSearchTemplate(trimmed)) trimmed else DEFAULT_SEARCH_TEMPLATE
         val encoded = URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20")
@@ -100,6 +101,29 @@ object NavigationRouter {
         }
     }
 
+    /**
+     * Runs before parsing and before every search entry. Parsing cannot protect
+     * malformed pasted addresses: they must never become provider queries.
+     * Inspect only the apparent authority, leaving email searches and @ in
+     * credential-free paths alone. This probe is RAM-only and never returned.
+     */
+    private fun isCredentialAddress(input: String): Boolean {
+        val probe = input.filterNot { it.isWhitespace() }
+            .replace(Regex("%40", RegexOption.IGNORE_CASE), "@")
+            .replace(Regex("%3a", RegexOption.IGNORE_CASE), ":")
+        val scheme = Regex("""^(?:[A-Za-z][A-Za-z0-9+.-]*:+[/\\]+|https?[/\\]+|[/\\]{2,})""",
+            RegexOption.IGNORE_CASE).find(probe)
+        val httpPrefix = Regex("^https?:", RegexOption.IGNORE_CASE).find(probe)
+        val prefixEnd = scheme?.range?.last?.plus(1) ?: httpPrefix?.range?.last?.plus(1)
+        val authority = (if (prefixEnd == null) probe else probe.substring(prefixEnd))
+            .substringBefore('/').substringBefore('\\').substringBefore('?').substringBefore('#')
+        val at = authority.indexOf('@')
+        if (at < 0) return false
+        // Explicit authorities reject even username-only userinfo. A bare
+        // email remains a search; a username:password pair does not.
+        return prefixEnd != null || ':' in authority.substring(0, at)
+    }
+
     @JvmStatic
     fun resolveNavigationUrl(rawInput: String): String? =
         resolveNavigationUrl(rawInput, DEFAULT_SEARCH_TEMPLATE)
@@ -111,7 +135,7 @@ object NavigationRouter {
     @JvmStatic
     fun resolveNavigationUrl(rawInput: String, template: String): String? {
         val input = rawInput.trim()
-        if (input.isEmpty()) return null
+        if (input.isEmpty() || isCredentialAddress(input)) return null
         if (input.equals(ABOUT_CONFIG_INPUT, ignoreCase = true)) return ENGINE_CONFIG_URL
         if (input.any { it.isWhitespace() }) return toSearchUrl(input, template)
         val lower = input.lowercase()
@@ -122,7 +146,7 @@ object NavigationRouter {
                 if (scheme != "http" && scheme != "https") return toSearchUrl(input, template)
                 val host = uri.host ?: return toSearchUrl(input, template)
                 if (host.isEmpty()) return toSearchUrl(input, template)
-                if (uri.userInfo != null) return toSearchUrl(input, template)
+                if (uri.userInfo != null || uri.authority?.contains("@") == true) return null
                 return input
             } catch (_: Exception) {
                 return toSearchUrl(input, template)
@@ -141,7 +165,7 @@ object NavigationRouter {
             }
         }
         if (SCHEME_PATTERN.matches(input)) return toSearchUrl(input, template)
-        if ("@" in input.substringBefore("/")) return toSearchUrl(input, template)
+        if ("@" in hostPart) return toSearchUrl(input, template)
         try {
             val candidate = "https://$input"
             val uri = URI(candidate)

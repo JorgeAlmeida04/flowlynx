@@ -266,6 +266,100 @@ class MetadataRepositoryTest {
         assertEquals(1, dao.bulkUpdates)
     }
 
+    @Test
+    fun directAndSnapshotWrites_deriveSafePairsAndPreserveStructure(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        repo.seedDefaultWorkspace("ws", "W", "e", now = 1L)
+        val path = "/a%3Fb%23c%20d%2Fe/%C3%A9%25"
+        val live = "https://EXAMPLE.COM:8443$path?actual=value#route"
+        val row = TabEntity("direct", "ws", 4, live, "untrusted?value", 1L, 2L, 3L,
+            sharedPinned = true, desktopSite = true)
+        repo.saveTab(row)
+        val expected = row.copy(safeUrl = "https://example.com:8443$path", domainLabel = "example.com")
+        assertEquals(expected, dao.tabs["direct"])
+        repo.saveTab(dao.tabs.getValue("direct"))
+        assertEquals(expected, dao.tabs["direct"])
+        repo.saveWorkspaceSnapshot("ws", "W", "e", "system", 0, listOf(
+            TabSnapshot(live, "wrong#label", "direct", sharedPinned = true, desktopSite = true),
+            TabSnapshot("https://user:pass@example.com", "credential-label", "unsafe"),
+        ), now = 5L)
+        val stored = repo.listVisibleTabs("ws")
+        assertEquals(expected.safeUrl, stored[0].safeUrl)
+        assertEquals("example.com", stored[0].domainLabel)
+        assertTrue(stored[0].sharedPinned && stored[0].desktopSite)
+        assertEquals(1L, stored[0].createdAt)
+        assertEquals("", stored[1].safeUrl)
+        assertEquals("", stored[1].domainLabel)
+        repo.saveTab(row.copy(id = "rejected", safeUrl = "https://user:pass@example.com"))
+        assertEquals("", dao.tabs.getValue("rejected").safeUrl)
+        assertEquals("", dao.tabs.getValue("rejected").domainLabel)
+        val before = dao.tabs.toMap()
+        repo.saveTab(row.copy(id = "private"), isPrivate = true)
+        repo.saveWorkspaceSnapshot("private", "W", "e", "system", 0,
+            listOf(TabSnapshot(live, "wrong")), isPrivate = true)
+        assertEquals(before, dao.tabs)
+    }
+
+    private val unsafeExistingUrlCases = listOf(
+        "https://EXAMPLE.COM:8443/a%3Fb%23c%20d%2Fe/%C3%A9%25?actual=value#route" to
+            "https://example.com:8443/a%3Fb%23c%20d%2Fe/%C3%A9%25",
+        "https://fixture:synthetic@example.com/a%3Fb?actual=value#route" to "",
+    )
+
+    @Test
+    fun sharedPinWriter_sanitizesExistingRowsAndPreservesOtherFields(): Unit = runBlocking {
+        unsafeExistingUrlCases.forEach { (raw, expectedSafe) ->
+            val dao = FakeBrowserDao()
+            val prior = TabEntity("tab", "ws", 7, raw, "untrusted?label#route", 11L, 12L, 13L,
+                sharedPinned = false, desktopSite = true)
+            dao.upsertTab(prior)
+            val writesBefore = dao.tabUpserts
+            repository(dao).setTabSharedPinned("tab", true)
+            assertEquals(writesBefore + 1, dao.tabUpserts)
+            assertEquals(prior.copy(safeUrl = expectedSafe,
+                domainLabel = if (expectedSafe.isEmpty()) "" else "example.com",
+                sharedPinned = true), dao.tabs["tab"])
+        }
+    }
+
+    @Test
+    fun desktopWriter_sanitizesExistingRowsAndPreservesOtherFields(): Unit = runBlocking {
+        unsafeExistingUrlCases.forEach { (raw, expectedSafe) ->
+            val dao = FakeBrowserDao()
+            val prior = TabEntity("tab", "ws", 9, raw, "untrusted?label#route", 21L, 22L, 23L,
+                sharedPinned = true, desktopSite = false)
+            dao.upsertTab(prior)
+            val writesBefore = dao.tabUpserts
+            repository(dao).setTabDesktopSite("tab", true)
+            assertEquals(writesBefore + 1, dao.tabUpserts)
+            assertEquals(prior.copy(safeUrl = expectedSafe,
+                domainLabel = if (expectedSafe.isEmpty()) "" else "example.com",
+                desktopSite = true), dao.tabs["tab"])
+        }
+    }
+
+    @Test
+    fun retainedPendingRows_sanitizeWithoutChangingHoldsOrStructuralFields(): Unit = runBlocking {
+        unsafeExistingUrlCases.forEach { (raw, expectedSafe) ->
+            val dao = FakeBrowserDao()
+            val prior = TabEntity("pending", "ws", 8, raw, "untrusted?label#route", 31L, 32L, 33L,
+                sharedPinned = true, desktopSite = true)
+            val hold = TabPendingDismiss("pending", "ws", 34L, 8)
+            dao.upsertTab(prior)
+            dao.upsertPendingDismiss(hold)
+            val repo = repository(dao)
+            repo.saveWorkspaceSnapshot("ws", "W", "e", "system", 0, listOf(
+                TabSnapshot("https://visible.invalid", "wrong", "visible"),
+                TabSnapshot("https://overwrite.invalid", "wrong", "pending"),
+            ), now = 99L)
+            assertEquals(prior.copy(safeUrl = expectedSafe,
+                domainLabel = if (expectedSafe.isEmpty()) "" else "example.com"), dao.tabs["pending"])
+            assertEquals(hold, dao.pending["pending"])
+            assertEquals(listOf("visible"), repo.listVisibleTabs("ws").map { it.id })
+        }
+    }
+
     // --- Spec 6.2 per-tab Desktop Site durable writes. ---
 
     @Test

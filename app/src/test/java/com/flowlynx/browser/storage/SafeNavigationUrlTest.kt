@@ -87,6 +87,26 @@ class SafeNavigationUrlTest {
     }
 
     @Test
+    fun rawEncodedPaths_areStableThroughEveryProducer() {
+        val path = "/a%3Fb%23c%20d%2Fe/%C3%A9%25"
+        listOf("https://EXAMPLE.COM:8443", "http://[2001:db8::1]:8080").forEach { base ->
+            val expected = base.lowercase() + path
+            val safe = SafeNavigationUrl.produce(base + path + "?actual=value#route")
+            assertEquals(expected, safe)
+            repeat(5) {
+                assertEquals(expected, SafeNavigationUrl.produce(safe))
+                assertEquals(expected, SafeNavigationUrl.revalidate(safe))
+            }
+            assertEquals(base.lowercase(), SafeNavigationUrl.originOf(safe))
+        }
+        assertEquals("https://example.com", SafeNavigationUrl.produce("HTTPS://EXAMPLE.COM/"))
+        assertEquals("https://example.com/%2f", SafeNavigationUrl.produce("https://example.com/%2f"))
+        assertNull(SafeNavigationUrl.produce("https://example.com/%GG"))
+        assertNull(SafeNavigationUrl.originOf("https://example.com/%GG"))
+        assertEquals("", SafeNavigationUrl.domainLabel("https://user:pass@example.com"))
+    }
+
+    @Test
     fun policyIsVersioned() {
         assertTrue(SafeNavigationUrl.POLICY_VERSION >= 1)
     }

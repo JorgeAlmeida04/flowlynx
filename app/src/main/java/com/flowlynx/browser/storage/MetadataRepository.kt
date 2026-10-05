@@ -40,6 +40,12 @@ class MetadataRepository(
 
     private val writeGate = Mutex()
 
+    /** Durable writers never trust a caller-supplied URL/domain pair. */
+    private fun sanitized(tab: TabEntity): TabEntity {
+        val safe = SafeNavigationUrl.produce(tab.safeUrl).orEmpty()
+        return tab.copy(safeUrl = safe, domainLabel = SafeNavigationUrl.domainLabel(safe))
+    }
+
     /** Spec 6.3: shared DAO for the workspace-scoped [PermissionStore] (same database). */
     fun browserDao(): BrowserDao = dao
 
@@ -64,7 +70,7 @@ class MetadataRepository(
 
     suspend fun saveTab(tab: TabEntity, isPrivate: Boolean = false) = withContext(ioDispatcher) {
         if (shouldRejectPrivateWrite(isPrivate)) return@withContext
-        writeGate.withLock { dao.upsertTab(tab) }
+        writeGate.withLock { dao.upsertTab(sanitized(tab)) }
     }
 
     /**
@@ -84,7 +90,7 @@ class MetadataRepository(
                 null
             } ?: return@withLock
             if (prior.sharedPinned == pinned) return@withLock
-            dao.upsertTab(prior.copy(sharedPinned = pinned))
+            dao.upsertTab(sanitized(prior.copy(sharedPinned = pinned)))
         }
     }
 
@@ -105,7 +111,7 @@ class MetadataRepository(
                 null
             } ?: return@withLock
             if (prior.desktopSite == enabled) return@withLock
-            dao.upsertTab(prior.copy(desktopSite = enabled))
+            dao.upsertTab(sanitized(prior.copy(desktopSite = enabled)))
         }
     }
 
@@ -174,12 +180,13 @@ class MetadataRepository(
                 } else {
                     prior?.desktopSite ?: false
                 }
+                val safe = SafeNavigationUrl.produce(snapshot.safeUrl).orEmpty()
                 TabEntity(
                     id = rowId,
                     workspaceId = workspaceId,
                     sortOrder = index,
-                    safeUrl = snapshot.safeUrl,
-                    domainLabel = snapshot.domainLabel,
+                    safeUrl = safe,
+                    domainLabel = SafeNavigationUrl.domainLabel(safe),
                     createdAt = prior?.createdAt ?: now,
                     updatedAt = now,
                     lastAccessedAt = prior?.lastAccessedAt ?: now,
@@ -189,7 +196,7 @@ class MetadataRepository(
             }
             // Retain pending-dismiss rows (hidden, still undoable) alongside
             // visible rows; they are removed only on commit/startup replay.
-            val pendingExisting = existing.filterKeys { it in pending }.values.toList()
+            val pendingExisting = existing.filterKeys { it in pending }.values.map(::sanitized)
             val allRows = rows + pendingExisting
             if (allRows.isEmpty()) {
                 // No visible rows and no pending holds: safe to clear.

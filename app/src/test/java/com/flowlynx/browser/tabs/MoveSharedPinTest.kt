@@ -98,6 +98,18 @@ class MoveSharedPinTest {
         assertEquals("example.com", SafeNavigationUrl.domainLabel("https://example.com/a"))
     }
 
+    @Test
+    fun crossingEncodedPath_repeatedSafeProductionPreservesDestination() {
+        val live = "https://example.com/a%3Fb%23c%20d%2Fe/%C3%A9%25?actual=value#route"
+        val safe = SafeNavigationUrl.produce(live)
+        assertEquals("https://example.com/a%3Fb%23c%20d%2Fe/%C3%A9%25", safe)
+        val duplicate = coordinator().duplicateManagedTab(safe)
+        assertNotNull(duplicate)
+        assertEquals(safe, duplicate!!.url)
+        assertEquals(safe, SafeNavigationUrl.revalidate(duplicate.url))
+        assertEquals("example.com", SafeNavigationUrl.domainLabel(duplicate.url))
+    }
+
     // --- Commit gates ---
 
     @Test

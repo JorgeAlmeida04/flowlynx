@@ -78,6 +78,22 @@ class PermissionStoreTest {
     }
 
     @Test
+    fun encodedPathPermission_usesOnlyValidatedOrigin() = runBlocking {
+        val dao = FakeDao()
+        val store = PermissionStore(dao)
+        store.save("ws", "https://[2001:db8::1]:8443/a%3Fb%23c%20d%2Fe/%C3%A9%25?q=1#route",
+            SitePermissions.Capability.CAMERA, SitePermissions.Decision.ALLOW)
+        assertEquals("https://[2001:db8::1]:8443", dao.permissions.values.single().origin)
+        assertEquals(SitePermissions.Decision.ALLOW, store.decision("ws",
+            "https://[2001:db8::1]:8443/other", SitePermissions.Capability.CAMERA))
+        store.save("ws", "https://user:pass@example.com", SitePermissions.Capability.CAMERA,
+            SitePermissions.Decision.ALLOW)
+        store.save("ws", "https://example.com/%GG", SitePermissions.Capability.CAMERA,
+            SitePermissions.Decision.ALLOW)
+        assertEquals(1, dao.permissions.size)
+    }
+
+    @Test
     fun resetReturnsToAsk() = runBlocking {
         val dao = FakeDao()
         val store = PermissionStore(dao)

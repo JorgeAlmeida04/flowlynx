@@ -18,87 +18,44 @@ object SafeNavigationUrl {
 
     const val POLICY_VERSION = 1
 
-    fun produce(raw: String?): String? {
+    private fun validatedUri(raw: String?): URI? {
         val input = raw?.trim() ?: return null
-        if (input.isEmpty()) return null
-        if (input.any { it.isWhitespace() }) return null
-        val uri = try {
-            URI(input)
-        } catch (_: Exception) {
-            return null
-        }
-        val scheme = uri.scheme?.lowercase() ?: return null
-        if (scheme != "http" && scheme != "https") return null
-        if (uri.userInfo != null) return null
-        val authority = uri.authority ?: return null
-        if ("@" in authority) return null
-        val host = uri.host ?: return null
-        if (host.isEmpty()) return null
-        val normalizedHost = host.lowercase()
-        val hostPart =
-            if (':' in normalizedHost && !normalizedHost.startsWith("[")) {
-                "[$normalizedHost]"
-            } else {
-                normalizedHost
-            }
-        val result = StringBuilder()
-            .append(scheme)
-            .append("://")
-            .append(hostPart)
-        val port = uri.port
-        if (port != -1) result.append(':').append(port)
-        val path = uri.path ?: ""
-        if (path.isNotEmpty() && path != "/") result.append(path)
-        return result.toString()
+        if (input.isEmpty() || input.any { it.isWhitespace() }) return null
+        val uri = try { URI(input) } catch (_: Exception) { return null }
+        if (uri.scheme?.lowercase() !in setOf("http", "https")) return null
+        if (uri.rawUserInfo != null || uri.authority?.contains("@") != false) return null
+        if (uri.host.isNullOrEmpty()) return null
+        return uri
+    }
+
+    private fun origin(uri: URI): String {
+        val host = uri.host.lowercase()
+        val hostPart = if (':' in host && !host.startsWith("[")) "[$host]" else host
+        val portPart = if (uri.port == -1) "" else ":${uri.port}"
+        return "${uri.scheme.lowercase()}://$hostPart$portPart"
+    }
+
+    fun produce(raw: String?): String? {
+        val uri = validatedUri(raw) ?: return null
+        // URI.path decodes reserved delimiters and changes the destination.
+        // Keep every encoded byte (including its spelling) verbatim.
+        val path = uri.rawPath.orEmpty().takeUnless { it == "/" }.orEmpty()
+        val result = origin(uri) + path
+        val reduced = validatedUri(result) ?: return null
+        if (reduced.rawQuery != null || reduced.rawFragment != null ||
+            reduced.rawPath.orEmpty() != path) return null
+        return result
     }
 
     fun revalidate(stored: String?): String? = produce(stored)
 
-    /**
-     * Spec 6.3 workspace-scoped permission identity: the safe origin
-     * (`scheme://host[:port]`) for [raw], or null when unsafe. Reuses the
-     * [produce] allowlist (HTTP(S) only, no userinfo/credentials) and drops
-     * path/query/fragment so stored overrides never carry browsing data.
-     * Host is lowercased; explicit ports are preserved (default ports are
-     * kept verbatim so identity stays a pure string function, never a
-     * network normalization).
-     */
-    fun originOf(raw: String?): String? {
-        val input = raw?.trim() ?: return null
-        if (input.isEmpty()) return null
-        if (input.any { it.isWhitespace() }) return null
-        val uri = try {
-            URI(input)
-        } catch (_: Exception) {
-            return null
-        }
-        val scheme = uri.scheme?.lowercase() ?: return null
-        if (scheme != "http" && scheme != "https") return null
-        if (uri.userInfo != null) return null
-        val authority = uri.authority ?: return null
-        if ("@" in authority) return null
-        val host = uri.host ?: return null
-        if (host.isEmpty()) return null
-        val normalizedHost = host.lowercase()
-        val hostPart =
-            if (':' in normalizedHost && !normalizedHost.startsWith("[")) {
-                "[$normalizedHost]"
-            } else {
-                normalizedHost
-            }
-        val result = StringBuilder()
-            .append(scheme)
-            .append("://")
-            .append(hostPart)
-        val port = uri.port
-        if (port != -1) result.append(':').append(port)
-        return result.toString()
-    }
+    /** Safe scheme/host/explicit port identity, using the same URL validation. */
+    fun originOf(raw: String?): String? = validatedUri(raw)?.let(::origin)
 
     fun domainLabel(safeUrl: String?): String {
         if (safeUrl.isNullOrBlank()) return ""
         return try {
-            val host = URI(safeUrl.trim()).host ?: return ""
+            val host = validatedUri(safeUrl)?.host ?: return ""
             host.removeSuffix(".").lowercase()
         } catch (_: Exception) {
             ""

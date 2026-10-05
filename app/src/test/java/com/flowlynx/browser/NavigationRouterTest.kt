@@ -62,12 +62,39 @@ class NavigationRouterTest {
     }
 
     @Test
-    fun userinfoInHttpsUrl_fallsBackToSearch() {
-        val result = NavigationRouter.resolveNavigationUrl("https://user:pass@example.com")
-        assertEquals(
-            "https://duckduckgo.com/?q=https%3A%2F%2Fuser%3Apass%40example.com",
-            result
+    fun credentialAddresses_rejectAtEveryRouterAndSearchEntry() {
+        val fixtures = listOf(
+            "https://user:pass@example.com", "https://user@example.com",
+            "user:pass@example.com", "https://user:pass%40example.com",
+            "user%3Apass%40example.com", "https://user:%GG@example.com",
+            "https://user:pa ss@example.com", "https://user:pass@bad_host",
+            "https : // user:pass@example.com", "https:/user:pass@example.com",
+            "https//user:pass@example.com", "https:user:pass@example.com",
+            "https://user:pass@", "ftp://user:pass@example.com",
+            "//fixture:synthetic@navigation.invalid", "\\\\fixture:synthetic@navigation.invalid",
+            "https/user:pass@example.com", "https\\user:pass@example.com",
+            "https:://user:pass@example.com", "https::\\\\user:pass@example.com",
         )
+        val custom = "https://search.example/search?q=%s"
+        fixtures.forEachIndexed { index, input ->
+            assertNull("router fixture $index", NavigationRouter.resolveNavigationUrl(input))
+            assertNull("custom router fixture $index", NavigationRouter.resolveNavigationUrl(input, custom))
+            assertNull("search fixture $index", NavigationRouter.toSearchUrl(input))
+            assertNull("custom search fixture $index", NavigationRouter.toSearchUrl(input, custom))
+            assertNull("invalid template fixture $index", NavigationRouter.toSearchUrl(input, "invalid"))
+        }
+    }
+
+    @Test
+    fun liveEncodedPathAndActualQueryFragment_remainVerbatim() {
+        val live = "https://example.com/a%3Fb%23c%20d%2Fe/%C3%A9%25/@name?q=value#route"
+        assertEquals(live, NavigationRouter.resolveNavigationUrl(live))
+        assertEquals("https://example.com//path/@name?q=foo@bar.com#route",
+            NavigationRouter.resolveNavigationUrl("example.com//path/@name?q=foo@bar.com#route"))
+        assertEquals("https://example.com?q=foo@bar.com#route",
+            NavigationRouter.resolveNavigationUrl("example.com?q=foo@bar.com#route"))
+        assertEquals("https://search.example/search?q=foo%40bar.com",
+            NavigationRouter.resolveNavigationUrl("foo@bar.com", "https://search.example/search?q=%s"))
     }
 
     @Test
@@ -144,12 +171,6 @@ class NavigationRouterTest {
             "https://example.com/@foo",
             NavigationRouter.resolveNavigationUrl("example.com/@foo")
         )
-    }
-
-    @Test
-    fun bareUserinfo_fallsBackToSearch() {
-        val result = NavigationRouter.resolveNavigationUrl("user:pass@example.com")!!
-        assertEquals(true, result.startsWith("https://duckduckgo.com/?q="))
     }
 
     @Test

@@ -106,6 +106,19 @@ class UrlPillTest {
     }
 
     @Test
+    fun credentialSubmission_isLocalErrorWithNoTarget() {
+        listOf("https://user:pass@example.com", "user:pass@example.com",
+            "https : // user:pass%40bad_host", "https://user:%GG@example.com",
+            "//fixture:synthetic@navigation.invalid", "\\\\fixture:synthetic@navigation.invalid",
+            "https/user:pass@example.com", "https\\user:pass@example.com",
+            "https:://user:pass@example.com", "https::\\\\user:pass@example.com").forEach { input ->
+            assertEquals(UrlPill.SubmitDecision.RouterError, UrlPill.classifySubmit(input))
+            assertEquals(UrlPill.SubmitDecision.RouterError,
+                UrlPill.classifySubmit(input, "https://search.example/search?q=%s"))
+        }
+    }
+
+    @Test
     fun backWhileExpanded_consumesWithoutHistoryChange() {
         assertTrue(UrlPill.shouldConsumeBack(isExpanded = true))
         assertFalse(UrlPill.shouldConsumeBack(isExpanded = false))
