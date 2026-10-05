@@ -76,11 +76,15 @@ object UrlPill {
         }
     }
 
-    /** Classify raw editor input per the I/O matrix. */
-    fun classifySubmit(rawInput: String?): SubmitDecision {
+    /** Classify raw editor input per the I/O matrix (default template). */
+    fun classifySubmit(rawInput: String?): SubmitDecision =
+        classifySubmit(rawInput, NavigationRouter.DEFAULT_SEARCH_TEMPLATE)
+
+    /** Spec 6.1 template-threaded classification; reuses the router, no fork. */
+    fun classifySubmit(rawInput: String?, template: String): SubmitDecision {
         if (rawInput.isNullOrBlank()) return SubmitDecision.NoopCollapse
         val resolved = try {
-            NavigationRouter.resolveNavigationUrl(rawInput)
+            NavigationRouter.resolveNavigationUrl(rawInput, template)
         } catch (_: Exception) {
             null
         } ?: return SubmitDecision.RouterError

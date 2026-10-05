@@ -1,12 +1,15 @@
 package com.flowlynx.browser.storage
 
 import android.content.Context
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.flowlynx.browser.NavigationRouter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -21,7 +24,10 @@ private val Context.flowlynxStore by preferencesDataStore(name = AppPreferences.
  * are hints only: [resolvePointer] falls back to first-by-order when a
  * pointer is missing or stale, and an empty workspace means no session.
  */
-class AppPreferences(private val context: Context) {
+class AppPreferences(private val dataStore: DataStore<Preferences>) {
+
+    /** Android entry point; unit tests inject a file-backed DataStore. */
+    constructor(context: Context) : this(context.flowlynxStore)
 
     companion object {
         const val STORE_NAME = "flowlynx_prefs"
@@ -50,7 +56,117 @@ class AppPreferences(private val context: Context) {
         const val ROUTING_ACTIVE_WORKSPACE = "ACTIVE_WORKSPACE"
         const val ROUTING_DEFAULT_INBOX = "DEFAULT_INBOX"
         const val ROUTING_PROMPT = "PROMPT"
-        const val DEFAULT_SEARCH_ENGINE_URL_VALUE = "https://duckduckgo.com/?q={searchTerms}"
+        /** Spec 6.1 search provider presets. SearXNG is endpoint-derived (see [searxngTemplateFor]). */
+        const val SEARCH_DUCKDUCKGO = NavigationRouter.DEFAULT_SEARCH_TEMPLATE
+        const val SEARCH_STARTPAGE = "https://www.startpage.com/sp/search?query=%s"
+        const val SEARCH_GOOGLE = "https://www.google.com/search?q=%s"
+
+        const val DEFAULT_SEARCH_ENGINE_URL_VALUE = SEARCH_DUCKDUCKGO
+
+        /** Legacy stored default using `{searchTerms}`; migrated to `%s` on read. */
+        const val LEGACY_SEARCH_TERMS_TOKEN = "{searchTerms}"
+
+        /** Placeholder required exactly once in every stored search template. */
+        const val SEARCH_PLACEHOLDER = "%s"
+
+        /**
+         * Spec 6.1 template validator: single shared implementation in
+         * [NavigationRouter.isValidSearchTemplate] (HTTP(S), exactly one
+         * `%s` after the authority, no whitespace/fragment/userinfo, no
+         * credential-like query params). Pure and unit-testable.
+         */
+        fun validateSearchTemplate(raw: String?): Boolean {
+            if (raw == null) return false
+            return NavigationRouter.isValidSearchTemplate(raw)
+        }
+
+        /** Null unless [raw] is a valid search template (migrates legacy `{searchTerms}`). */
+        fun sanitizeSearchTemplate(raw: String?): String? {
+            var input = raw?.trim() ?: return null
+            if (LEGACY_SEARCH_TERMS_TOKEN in input) {
+                input = input.replace(LEGACY_SEARCH_TERMS_TOKEN, SEARCH_PLACEHOLDER)
+            }
+            if (!validateSearchTemplate(input)) return null
+            return input
+        }
+
+        /**
+         * Resolved read for navigation init: legacy `{searchTerms}` migrates
+         * to `%s`; absent/invalid falls back to DuckDuckGo.
+         */
+        fun resolveSearchTemplate(stored: String?): String =
+            sanitizeSearchTemplate(stored) ?: SEARCH_DUCKDUCKGO
+
+        /**
+         * Pure next-value for the search-template pointer: an invalid request
+         * retains the prior valid choice (null stays null so callers keep
+         * their fallback). The DataStore writer delegates here.
+         */
+        fun nextSearchTemplate(current: String?, requested: String?): String? {
+            val sanitized = sanitizeSearchTemplate(requested) ?: return current
+            return sanitized
+        }
+
+        /**
+         * Spec 6.1 query substitution: percent-encodes [query] exactly once
+         * (`URLEncoder` with `+` rewritten to `%20`) into a valid [template];
+         * an invalid template falls back to DuckDuckGo. Never logs or stores
+         * the raw query.
+         */
+        fun resolveSearchUrl(template: String?, query: String): String {
+            val effective = sanitizeSearchTemplate(template) ?: SEARCH_DUCKDUCKGO
+            val encoded = try {
+                java.net.URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20")
+            } catch (_: Exception) {
+                ""
+            }
+            return effective.replace(SEARCH_PLACEHOLDER, encoded)
+        }
+
+        /**
+         * Spec 6.1 SearXNG endpoint validator: an HTTP(S) base URL with no
+         * userinfo/credentials, query, or fragment. Pure and unit-testable.
+         */
+        fun validateSearxngEndpoint(raw: String?): Boolean {
+            val input = raw?.trim()?.trimEnd('/') ?: return false
+            if (input.isEmpty()) return false
+            if (input.any { it.isWhitespace() }) return false
+            if ("%s" in input || LEGACY_SEARCH_TERMS_TOKEN in input) return false
+            val uri = try {
+                java.net.URI(input)
+            } catch (_: Exception) {
+                return false
+            }
+            val scheme = uri.scheme?.lowercase() ?: return false
+            if (scheme != "http" && scheme != "https") return false
+            if (uri.userInfo != null) return false
+            val authority = uri.authority ?: return false
+            if ("@" in authority) return false
+            val host = uri.host ?: return false
+            if (host.isEmpty()) return false
+            if (uri.query != null || uri.fragment != null) return false
+            return true
+        }
+
+        /** Null unless [raw] is a valid SearXNG endpoint base URL. */
+        fun sanitizeSearxngEndpoint(raw: String?): String? {
+            val input = raw?.trim()?.trimEnd('/') ?: return null
+            if (!validateSearxngEndpoint(input)) return null
+            return input
+        }
+
+        /**
+         * Expands a validated SearXNG endpoint to its stored search template
+         * `<endpoint>/search?q=%s` (trailing slash trimmed; one trailing
+         * `/search` path stripped so an endpoint already rooted there does
+         * not expand to `/search/search`); null when invalid.
+         */
+        fun searxngTemplateFor(endpoint: String?): String? {
+            val sanitized = sanitizeSearxngEndpoint(endpoint)?.removeSuffix("/search") ?: return null
+            val template = "$sanitized/search?q=%s"
+            if (!validateSearchTemplate(template)) return null
+            return template
+        }
         const val DEFAULT_DESKTOP_SITE = false
 
         /** 0 means no pool override (Automatic). */
@@ -161,31 +277,31 @@ class AppPreferences(private val context: Context) {
     }
 
     val activeWorkspaceId: Flow<String?> =
-        context.flowlynxStore.data.map { it[ACTIVE_WORKSPACE_ID] }
+        dataStore.data.map { it[ACTIVE_WORKSPACE_ID] }
 
     fun activeTabId(workspaceId: String): Flow<String?> =
-        context.flowlynxStore.data.map { it[activeTabKey(workspaceId)] }
+        dataStore.data.map { it[activeTabKey(workspaceId)] }
 
     val defaultInboxWorkspaceId: Flow<String?> =
-        context.flowlynxStore.data.map { it[DEFAULT_INBOX_WORKSPACE_ID] }
+        dataStore.data.map { it[DEFAULT_INBOX_WORKSPACE_ID] }
 
     val tabSwitcherMode: Flow<String> =
-        context.flowlynxStore.data.map { sanitizeTabSwitcherMode(it[TAB_SWITCHER_MODE]) }
+        dataStore.data.map { sanitizeTabSwitcherMode(it[TAB_SWITCHER_MODE]) }
 
     val externalIntentRouting: Flow<String> =
-        context.flowlynxStore.data.map { it[EXTERNAL_INTENT_ROUTING] ?: DEFAULT_EXTERNAL_INTENT_ROUTING }
+        dataStore.data.map { it[EXTERNAL_INTENT_ROUTING] ?: DEFAULT_EXTERNAL_INTENT_ROUTING }
 
     val defaultSearchEngineUrl: Flow<String> =
-        context.flowlynxStore.data.map { it[DEFAULT_SEARCH_ENGINE_URL] ?: DEFAULT_SEARCH_ENGINE_URL_VALUE }
+        dataStore.data.map { resolveSearchTemplate(it[DEFAULT_SEARCH_ENGINE_URL]) }
 
     val desktopSiteDefault: Flow<Boolean> =
-        context.flowlynxStore.data.map { it[DESKTOP_SITE_DEFAULT] ?: DEFAULT_DESKTOP_SITE }
+        dataStore.data.map { it[DESKTOP_SITE_DEFAULT] ?: DEFAULT_DESKTOP_SITE }
 
     val maxActiveSessions: Flow<Int> =
-        context.flowlynxStore.data.map { it[MAX_ACTIVE_SESSIONS] ?: DEFAULT_MAX_ACTIVE_SESSIONS }
+        dataStore.data.map { it[MAX_ACTIVE_SESSIONS] ?: DEFAULT_MAX_ACTIVE_SESSIONS }
 
     val sideRailPosition: Flow<String?> =
-        context.flowlynxStore.data.map { it[SIDE_RAIL_POSITION] }
+        dataStore.data.map { it[SIDE_RAIL_POSITION] }
 
     /** Stored LEFT/RIGHT override, or null when absent/invalid. */
     suspend fun storedSideRailPosition(): String? =
@@ -223,7 +339,7 @@ class AppPreferences(private val context: Context) {
 
     /** Resolved read for sheet init; unknown/blank -> COMPACT_LIST. */
     suspend fun resolvedTabSwitcherMode(): String =
-        resolveTabSwitcherMode(context.flowlynxStore.data.map { it[TAB_SWITCHER_MODE] }.first())
+        resolveTabSwitcherMode(dataStore.data.map { it[TAB_SWITCHER_MODE] }.first())
 
     suspend fun setTabSwitcherMode(mode: String) =
         editPreferences { it[TAB_SWITCHER_MODE] = sanitizeTabSwitcherMode(mode) }
@@ -232,7 +348,20 @@ class AppPreferences(private val context: Context) {
         it[EXTERNAL_INTENT_ROUTING] = sanitizeExternalRouting(routing)
     }
 
-    suspend fun setDefaultSearchEngineUrl(url: String) = editPreferences { it[DEFAULT_SEARCH_ENGINE_URL] = url }
+    /**
+     * Guarded search-template writer: invalid templates (wrong scheme,
+     * `%s` count != 1, embedded credentials) are rejected before DataStore
+     * so the prior valid choice is retained. Legacy `{searchTerms}` migrates
+     * to `%s` on write.
+     */
+    suspend fun setDefaultSearchEngineUrl(url: String) = editPreferences {
+        val sanitized = sanitizeSearchTemplate(url) ?: return@editPreferences
+        it[DEFAULT_SEARCH_ENGINE_URL] = sanitized
+    }
+
+    /** Resolved read for settings init; absent/invalid -> DuckDuckGo. */
+    suspend fun resolvedSearchTemplate(): String =
+        resolveSearchTemplate(dataStore.data.map { it[DEFAULT_SEARCH_ENGINE_URL] }.first())
 
     suspend fun setDesktopSiteDefault(enabled: Boolean) = editPreferences { it[DESKTOP_SITE_DEFAULT] = enabled }
 
@@ -278,6 +407,6 @@ class AppPreferences(private val context: Context) {
 
     private suspend fun editPreferences(block: (MutablePreferences) -> Unit) =
         withContext(Dispatchers.IO) {
-            context.flowlynxStore.edit(block)
+            dataStore.edit(block)
         }
 }

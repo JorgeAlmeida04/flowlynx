@@ -36,6 +36,22 @@ class UrlPillTest {
     }
 
     @Test
+    fun submit_templateOverload_threadsProvider() {
+        assertEquals(
+            UrlPill.SubmitDecision.Navigate("https://www.google.com/search?q=best%20ramen"),
+            UrlPill.classifySubmit("best ramen", "https://www.google.com/search?q=%s"),
+        )
+        assertEquals(
+            UrlPill.SubmitDecision.Navigate("https://example.com"),
+            UrlPill.classifySubmit("example.com", "https://www.google.com/search?q=%s"),
+        )
+        assertEquals(
+            UrlPill.SubmitDecision.NoopCollapse,
+            UrlPill.classifySubmit("   ", "https://www.google.com/search?q=%s"),
+        )
+    }
+
+    @Test
     fun submit_aboutConfig_navigatesEnginePage() {
         assertEquals(
             UrlPill.SubmitDecision.Navigate(NavigationRouter.ENGINE_CONFIG_URL),

@@ -90,4 +90,22 @@ class SafeNavigationUrlTest {
     fun policyIsVersioned() {
         assertTrue(SafeNavigationUrl.POLICY_VERSION >= 1)
     }
+
+    // --- Spec 6.1 persistence-exclusion pins: search pages never persist query/fragment. ---
+
+    @Test
+    fun searchUrls_stripToSafeBase() {
+        assertEquals(
+            "https://duckduckgo.com",
+            SafeNavigationUrl.produce("https://duckduckgo.com/?q=hello%20world"),
+        )
+        assertEquals(
+            "https://www.google.com/search",
+            SafeNavigationUrl.produce("https://www.google.com/search?q=hello#frag"),
+        )
+        assertEquals(
+            "https://search.example.com/search",
+            SafeNavigationUrl.produce("https://search.example.com/search?q=caf%C3%A9"),
+        )
+    }
 }

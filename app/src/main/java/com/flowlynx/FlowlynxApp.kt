@@ -95,6 +95,13 @@ class FlowlynxApp : Application() {
 
     val tabCoordinator = TabSessionCoordinator()
     private var poolOverride: Int = 0
+    /**
+     * Spec 6.1 selected search template, cached from DataStore off Main and
+     * read volatile on Main for omnibox routing. Never persisted per-query:
+     * only the template lives here; raw input stays volatile.
+     */
+    @Volatile var searchTemplate: String = AppPreferences.DEFAULT_SEARCH_ENGINE_URL_VALUE
+        private set
     private var activeSeq: Long = 0L
     /**
      * Back/Forward availability from the navigation delegate
@@ -547,6 +554,14 @@ class FlowlynxApp : Application() {
             // Pool override (0 = Automatic) only lowers the tiered bound, never raises it.
             try {
                 appPreferences?.maxActiveSessions?.collect { poolOverride = it }
+            } catch (_: Exception) {
+            }
+        }
+        // Spec 6.1 selected search template, cached volatile for Main-thread
+        // omnibox routing; raw queries never enter durable stores.
+        metadataScope.launch {
+            try {
+                appPreferences?.defaultSearchEngineUrl?.collect { searchTemplate = it }
             } catch (_: Exception) {
             }
         }
@@ -2179,7 +2194,7 @@ class FlowlynxApp : Application() {
 
     fun navigate(input: String) {
         requireMainThread()
-        val target = resolveNavigationUrl(input) ?: return
+        val target = resolveNavigationUrlForInput(input) ?: return
         var workspace = activeWorkspace()
         var tab = workspace.activeTabOrNull()
         if (tab == null) {
@@ -4351,7 +4366,24 @@ class FlowlynxApp : Application() {
         fun toSearchUrl(query: String): String = NavigationRouter.toSearchUrl(query)
 
         @JvmStatic
+        fun toSearchUrl(query: String, template: String): String =
+            NavigationRouter.toSearchUrl(query, template)
+
+        @JvmStatic
         fun resolveNavigationUrl(rawInput: String): String? =
             NavigationRouter.resolveNavigationUrl(rawInput)
+
+        @JvmStatic
+        fun resolveNavigationUrl(rawInput: String, template: String): String? =
+            NavigationRouter.resolveNavigationUrl(rawInput, template)
     }
+
+    /**
+     * Spec 6.1 Main-thread routing with the stored search template. Volatile
+     * read only; the raw input and resulting query never reach durable stores
+     * (durable fallbacks still pass through [SafeNavigationUrl], which strips
+     * query/fragment).
+     */
+    fun resolveNavigationUrlForInput(rawInput: String): String? =
+        NavigationRouter.resolveNavigationUrl(rawInput, searchTemplate)
 }

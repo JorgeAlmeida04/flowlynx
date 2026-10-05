@@ -21,65 +21,146 @@ object NavigationRouter {
         }
     }
 
+    /** Default search template (DuckDuckGo); canonical constant for prefs. */
+    const val DEFAULT_SEARCH_TEMPLATE = "https://duckduckgo.com/?q=%s"
+
+    /**
+     * Query parameter names treated as credential-bearing: a template
+     * carrying any of these (exact, case-insensitive) is rejected so API
+     * keys and tokens can never be baked into the stored search URL.
+     */
+    private val CREDENTIAL_QUERY_PARAMS = setOf(
+        "api_key", "apikey", "access_token", "auth_token", "token",
+        "secret", "password", "passwd", "auth",
+    )
+
     @JvmStatic
-    fun toSearchUrl(query: String): String {
+    fun toSearchUrl(query: String): String = toSearchUrl(query, DEFAULT_SEARCH_TEMPLATE)
+
+    /**
+     * Spec 6.1 template-driven search: the query is percent-encoded exactly
+     * once into [template]. An invalid template falls back to the default so
+     * navigation never breaks on a stale stored value.
+     */
+    @JvmStatic
+    fun toSearchUrl(query: String, template: String): String {
+        val trimmed = template.trim()
+        val effective = if (isValidSearchTemplate(trimmed)) trimmed else DEFAULT_SEARCH_TEMPLATE
         val encoded = URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20")
-        return "https://duckduckgo.com/?q=$encoded"
+        return effective.replace("%s", encoded)
+    }
+
+    /**
+     * Single shared search-template validator (also used by AppPreferences):
+     * HTTP(S) only, exactly one `%s` placed strictly after the URI authority
+     * (never in the host), no whitespace, no fragment, no userinfo, and no
+     * credential-like query parameter names.
+     */
+    @JvmStatic
+    fun isValidSearchTemplate(template: String): Boolean {
+        val input = template.trim()
+        if (input.isEmpty() || input.any { it.isWhitespace() }) return false
+        if ('#' in input) return false
+        var count = 0
+        var index = input.indexOf("%s")
+        while (index != -1) {
+            count++
+            index = input.indexOf("%s", index + 1)
+        }
+        if (count != 1) return false
+        // The placeholder must sit strictly after the authority: anything at
+        // or before the end of `scheme://authority` is a host/scheme smuggle.
+        val schemeEnd = input.indexOf("://")
+        if (schemeEnd == -1) return false
+        var authorityEnd = input.length
+        for (i in schemeEnd + 3 until input.length) {
+            val c = input[i]
+            if (c == '/' || c == '?') {
+                authorityEnd = i
+                break
+            }
+        }
+        if (input.indexOf("%s") <= authorityEnd) return false
+        return try {
+            val probed = URI(input.replace("%s", "probe"))
+            val scheme = probed.scheme?.lowercase() ?: return false
+            if (scheme != "http" && scheme != "https") return false
+            if (probed.userInfo != null) return false
+            val authority = probed.authority ?: return false
+            if ("@" in authority) return false
+            val host = probed.host ?: return false
+            if (host.isEmpty()) return false
+            val query = probed.query ?: return true
+            for (param in query.split("&")) {
+                if (param.substringBefore("=").lowercase() in CREDENTIAL_QUERY_PARAMS) return false
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     @JvmStatic
-    fun resolveNavigationUrl(rawInput: String): String? {
+    fun resolveNavigationUrl(rawInput: String): String? =
+        resolveNavigationUrl(rawInput, DEFAULT_SEARCH_TEMPLATE)
+
+    /**
+     * Spec 6.1 template-threaded routing: explicit URLs (and `about:config`)
+     * navigate directly; everything else searches via [template].
+     */
+    @JvmStatic
+    fun resolveNavigationUrl(rawInput: String, template: String): String? {
         val input = rawInput.trim()
         if (input.isEmpty()) return null
         if (input.equals(ABOUT_CONFIG_INPUT, ignoreCase = true)) return ENGINE_CONFIG_URL
-        if (input.any { it.isWhitespace() }) return toSearchUrl(input)
+        if (input.any { it.isWhitespace() }) return toSearchUrl(input, template)
         val lower = input.lowercase()
         if (lower.startsWith("http://") || lower.startsWith("https://")) {
             try {
                 val uri = URI(input)
-                val scheme = uri.scheme?.lowercase() ?: return toSearchUrl(input)
-                if (scheme != "http" && scheme != "https") return toSearchUrl(input)
-                val host = uri.host ?: return toSearchUrl(input)
-                if (host.isEmpty()) return toSearchUrl(input)
-                if (uri.userInfo != null) return toSearchUrl(input)
+                val scheme = uri.scheme?.lowercase() ?: return toSearchUrl(input, template)
+                if (scheme != "http" && scheme != "https") return toSearchUrl(input, template)
+                val host = uri.host ?: return toSearchUrl(input, template)
+                if (host.isEmpty()) return toSearchUrl(input, template)
+                if (uri.userInfo != null) return toSearchUrl(input, template)
                 return input
             } catch (_: Exception) {
-                return toSearchUrl(input)
+                return toSearchUrl(input, template)
             }
         }
-        if (input.contains("://")) return toSearchUrl(input)
+        if (input.contains("://")) return toSearchUrl(input, template)
         val hostPart = input.substringBefore("/").substringBefore("?").substringBefore("#")
         if (hostPart.substringBefore(":").equals("localhost", ignoreCase = true)) {
             try {
                 val candidate = "https://$input"
                 val uri = URI(candidate)
                 if (uri.host?.equals("localhost", ignoreCase = true) == true) return candidate
-                return toSearchUrl(input)
+                return toSearchUrl(input, template)
             } catch (_: Exception) {
-                return toSearchUrl(input)
+                return toSearchUrl(input, template)
             }
         }
-        if (SCHEME_PATTERN.matches(input)) return toSearchUrl(input)
-        if ("@" in input.substringBefore("/")) return toSearchUrl(input)
+        if (SCHEME_PATTERN.matches(input)) return toSearchUrl(input, template)
+        if ("@" in input.substringBefore("/")) return toSearchUrl(input, template)
         try {
             val candidate = "https://$input"
             val uri = URI(candidate)
-            val host = uri.host ?: return toSearchUrl(input)
+            val host = uri.host ?: return toSearchUrl(input, template)
             val effective = host.removeSuffix(".")
-            if (effective.isEmpty()) return toSearchUrl(input)
+            if (effective.isEmpty()) return toSearchUrl(input, template)
             if (effective.equals("localhost", ignoreCase = true)) return candidate
             if (isValidIpv4(effective)) return candidate
-            if (IPV4_PATTERN.matches(effective)) return toSearchUrl(input)
-            if (!effective.contains(".")) return toSearchUrl(input)
-            if (!effective.matches(Regex("^[A-Za-z0-9.\\-]+$"))) return toSearchUrl(input)
+            if (IPV4_PATTERN.matches(effective)) return toSearchUrl(input, template)
+            if (!effective.contains(".")) return toSearchUrl(input, template)
+            if (!effective.matches(Regex("^[A-Za-z0-9.\\-]+$"))) return toSearchUrl(input, template)
             for (label in effective.split(".")) {
-                if (label.isEmpty()) return toSearchUrl(input)
-                if (label.startsWith("-") || label.endsWith("-")) return toSearchUrl(input)
-                if (label.length > 63) return toSearchUrl(input)
+                if (label.isEmpty()) return toSearchUrl(input, template)
+                if (label.startsWith("-") || label.endsWith("-")) return toSearchUrl(input, template)
+                if (label.length > 63) return toSearchUrl(input, template)
             }
             return candidate
         } catch (_: Exception) {
-            return toSearchUrl(input)
+            return toSearchUrl(input, template)
         }
     }
 }

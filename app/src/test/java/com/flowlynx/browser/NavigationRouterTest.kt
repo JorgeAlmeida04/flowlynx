@@ -1,5 +1,6 @@
 package com.flowlynx.browser
 
+import com.flowlynx.browser.storage.AppPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -193,5 +194,155 @@ class NavigationRouterTest {
         assertEquals(true, chrome.startsWith("https://duckduckgo.com/?q="))
         val resource = NavigationRouter.resolveNavigationUrl("resource://android/assets/offline.html")!!
         assertEquals(true, resource.startsWith("https://duckduckgo.com/?q="))
+    }
+
+    // --- Spec 6.1 template-driven routing. ---
+
+    @Test
+    fun templateOverride_routesSearchThroughTemplate() {
+        assertEquals(
+            "https://www.startpage.com/sp/search?query=hello%20world",
+            NavigationRouter.resolveNavigationUrl(
+                "hello world",
+                "https://www.startpage.com/sp/search?query=%s",
+            ),
+        )
+        assertEquals(
+            "https://www.google.com/search?q=hello",
+            NavigationRouter.resolveNavigationUrl(
+                "hello",
+                "https://www.google.com/search?q=%s",
+            ),
+        )
+    }
+
+    @Test
+    fun templateOverride_explicitUrlStillNavigatesDirectly() {
+        assertEquals(
+            "https://example.com/a",
+            NavigationRouter.resolveNavigationUrl(
+                "https://example.com/a",
+                "https://www.google.com/search?q=%s",
+            ),
+        )
+        assertEquals(
+            "https://example.com",
+            NavigationRouter.resolveNavigationUrl(
+                "example.com",
+                "https://www.google.com/search?q=%s",
+            ),
+        )
+    }
+
+    @Test
+    fun templateOverride_aboutConfigBypassKept() {
+        assertEquals(
+            "chrome://geckoview/content/config.xhtml",
+            NavigationRouter.resolveNavigationUrl(
+                "about:config",
+                "https://www.google.com/search?q=%s",
+            ),
+        )
+    }
+
+    @Test
+    fun invalidTemplate_fallsBackToDefault() {
+        assertEquals(
+            "https://duckduckgo.com/?q=hello",
+            NavigationRouter.toSearchUrl("hello", "not a url"),
+        )
+        assertEquals(
+            "https://duckduckgo.com/?q=hello",
+            NavigationRouter.toSearchUrl("hello", "https://example.com/?q=%s&x=%s"),
+        )
+        assertEquals(
+            "https://duckduckgo.com/?q=hello",
+            NavigationRouter.toSearchUrl("hello", "ftp://example.com/?q=%s"),
+        )
+    }
+
+    @Test
+    fun encodeOnce_percentUnicodeAndSpaces() {
+        // `%` encodes to %25 exactly once (never %2525).
+        assertEquals(
+            "https://duckduckgo.com/?q=100%25%20sure",
+            NavigationRouter.toSearchUrl("100% sure"),
+        )
+        assertEquals(
+            "https://duckduckgo.com/?q=caf%C3%A9%20au%20lait",
+            NavigationRouter.toSearchUrl("café au lait"),
+        )
+        // URL-like punctuation in plain input stays query text, encoded once.
+        val urlLike = NavigationRouter.resolveNavigationUrl("example.com?x=1&y=2 z")!!
+        assertEquals(true, urlLike.startsWith("https://duckduckgo.com/?q="))
+        assertEquals(false, "%2520" in urlLike)
+    }
+
+    @Test
+    fun isValidSearchTemplate_matrix() {
+        assertEquals(true, NavigationRouter.isValidSearchTemplate("https://duckduckgo.com/?q=%s"))
+        assertEquals(true, NavigationRouter.isValidSearchTemplate("http://example.com/s?q=%s"))
+        assertEquals(true, NavigationRouter.isValidSearchTemplate("https://example.com/search?query=%s&lang=en"))
+        assertEquals(false, NavigationRouter.isValidSearchTemplate("https://example.com/?q="))
+        assertEquals(false, NavigationRouter.isValidSearchTemplate("https://example.com/?q=%s&x=%s"))
+        assertEquals(false, NavigationRouter.isValidSearchTemplate("ftp://example.com/?q=%s"))
+        assertEquals(false, NavigationRouter.isValidSearchTemplate("https://user:pass@example.com/?q=%s"))
+        assertEquals(false, NavigationRouter.isValidSearchTemplate("https://user@example.com/?q=%s"))
+        assertEquals(false, NavigationRouter.isValidSearchTemplate(""))
+        // Hardened: credential-like query params, fragments, host smuggling.
+        assertEquals(false, NavigationRouter.isValidSearchTemplate("https://example.com/?q=%s&api_key=SECRET"))
+        assertEquals(false, NavigationRouter.isValidSearchTemplate("https://example.com/?q=%s&TOKEN=abc"))
+        assertEquals(false, NavigationRouter.isValidSearchTemplate("https://example.com/?q=%s&Auth=x"))
+        assertEquals(false, NavigationRouter.isValidSearchTemplate("https://example.com/?q=%s#frag"))
+        assertEquals(false, NavigationRouter.isValidSearchTemplate("https://%s.example.com/?q=x"))
+    }
+
+    @Test
+    fun searxngExpandedTemplate_routesSearch() {
+        assertEquals(
+            "https://search.example.com/search?q=hello%20world",
+            NavigationRouter.resolveNavigationUrl(
+                "hello world",
+                "https://search.example.com/search?q=%s",
+            ),
+        )
+    }
+
+    // --- Stored-template -> omnibox wiring (production read path). ---
+
+    @Test
+    fun storedTemplate_reachesOmniboxRouting() {
+        val google = AppPreferences.resolveSearchTemplate("https://www.google.com/search?q=%s")
+        assertEquals(
+            "https://www.google.com/search?q=hello%20world",
+            NavigationRouter.resolveNavigationUrl("hello world", google),
+        )
+        val startpage = AppPreferences.resolveSearchTemplate("https://www.startpage.com/sp/search?query=%s")
+        assertEquals(
+            "https://www.startpage.com/sp/search?query=caf%C3%A9",
+            NavigationRouter.resolveNavigationUrl("café", startpage),
+        )
+    }
+
+    @Test
+    fun storedTemplate_explicitUrlStillDirect() {
+        val template = AppPreferences.resolveSearchTemplate("https://www.google.com/search?q=%s")
+        assertEquals(
+            "https://example.com/a",
+            NavigationRouter.resolveNavigationUrl("https://example.com/a", template),
+        )
+        assertEquals(
+            "https://example.com",
+            NavigationRouter.resolveNavigationUrl("example.com", template),
+        )
+    }
+
+    @Test
+    fun storedLegacy_migratesBeforeRouting() {
+        val template = AppPreferences.resolveSearchTemplate("https://duckduckgo.com/?q={searchTerms}")
+        assertEquals(
+            "https://duckduckgo.com/?q=hello",
+            NavigationRouter.resolveNavigationUrl("hello", template),
+        )
     }
 }

@@ -21,6 +21,7 @@ import com.flowlynx.browser.extensions.ExtensionInstaller
 import com.flowlynx.browser.extensions.ExtensionPopupGuard
 import com.flowlynx.browser.extensions.ExtensionPopupSheet
 import com.flowlynx.browser.settings.PoolSettingsRow
+import com.flowlynx.browser.settings.SearchSettingsRow
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.toolbar.DockCallbacks
 import com.flowlynx.browser.toolbar.DockGestures
@@ -66,6 +67,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private var certDialogKey: String? = null
     private var certDialog: androidx.appcompat.app.AlertDialog? = null
     private var poolDialogShown: Boolean = false
+    private var searchDialogShown: Boolean = false
     private var sidebarContainer: android.widget.FrameLayout? = null
     private var sidebarCompose: ComposeView? = null
     /** Latest stored LEFT/RIGHT override; null means leading-edge default. */
@@ -1531,7 +1533,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         // Empty/whitespace is a silent no-op: no navigation, no session.
         if (url.isBlank()) return
         val resolved = try {
-            FlowlynxApp.resolveNavigationUrl(url)
+            // Spec 6.1: route through the stored search template. The raw
+            // input stays volatile; only the template is durable.
+            coordinator.resolveNavigationUrlForInput(url)
         } catch (_: Exception) {
             null
         }
@@ -1912,6 +1916,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             getString(R.string.overflow_move_tab),
             getString(R.string.overflow_sidebar_position),
             "Resident sessions",
+            "Search provider",
             getString(R.string.external_routing_title),
             getString(R.string.external_inbox_title),
             getString(R.string.extensions_title),
@@ -1924,8 +1929,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     0 -> showMoveForActiveTab()
                     1 -> showSideRailPositionPicker()
                     2 -> showPoolSettings()
-                    3 -> showRoutingModePicker()
-                    4 -> showInboxPicker()
+                    3 -> showSearchSettings()
+                    4 -> showRoutingModePicker()
+                    5 -> showInboxPicker()
                     else -> showExtensionsDialog()
                 }
             }
@@ -2208,6 +2214,85 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     }
                 }
                 .show()
+        }
+    }
+
+    /**
+     * Spec 6.1 search-provider dialog: DuckDuckGo (default), Startpage,
+     * Google, SearXNG endpoint, or one custom template. Writes happen only on
+     * Save through the guarded [AppPreferences.setDefaultSearchEngineUrl];
+     * invalid input shows an inline error and never persists, and Cancel
+     * preserves the prior valid choice. Raw queries never pass through here.
+     */
+    private fun showSearchSettings() {
+        if (searchDialogShown) return
+        val prefs = coordinator.appPreferences
+        if (prefs == null) {
+            Toast.makeText(this, "Settings unavailable right now.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        searchDialogShown = true
+        lifecycleScope.launch {
+            val stored = try {
+                prefs.defaultSearchEngineUrl.first()
+            } catch (_: Exception) {
+                AppPreferences.DEFAULT_SEARCH_ENGINE_URL_VALUE
+            }
+            if (isFinishing || isDestroyed) {
+                searchDialogShown = false
+                return@launch
+            }
+            var pending = AppPreferences.resolveSearchTemplate(stored)
+            var searchValid = true
+            var searchDialog: androidx.appcompat.app.AlertDialog? = null
+            val composeView = ComposeView(this@MainActivity).apply {
+                setContent {
+                    SearchSettingsRow(
+                        initialTemplate = stored,
+                        onPendingChange = { pending = it },
+                        onValidityChange = { valid ->
+                            searchValid = valid
+                            try {
+                                searchDialog?.getButton(
+                                    androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE,
+                                )?.isEnabled = valid
+                            } catch (_: Exception) {
+                            }
+                        },
+                    )
+                }
+            }
+            searchDialog = MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle("Search provider")
+                .setView(composeView)
+                .setPositiveButton("Save") { _, _ ->
+                    val toSave = pending
+                    lifecycleScope.launch {
+                        runCatching { prefs.setDefaultSearchEngineUrl(toSave) }
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .setOnDismissListener {
+                    searchDialogShown = false
+                    searchDialog = null
+                    try {
+                        composeView.disposeComposition()
+                    } catch (_: Exception) {
+                    }
+                }
+                .create()
+            // Save starts enabled (the opening selection is always a valid
+            // template) and tracks field validity above, so an invalid
+            // visible field can never be saved.
+            searchDialog?.setOnShowListener {
+                try {
+                    searchDialog?.getButton(
+                        androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE,
+                    )?.isEnabled = searchValid
+                } catch (_: Exception) {
+                }
+            }
+            searchDialog?.show()
         }
     }
 
