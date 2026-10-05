@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoResult
@@ -73,7 +74,12 @@ class FlowlynxApp : Application() {
 
     var uiCallbacks: UiCallbacks? = null
 
-    val runtime: GeckoRuntime by lazy { GeckoRuntime.create(this) }
+    val runtime: GeckoRuntime by lazy {
+        GeckoRuntime.create(
+            this,
+            GeckoRuntimeSettings.Builder().aboutConfigEnabled(true).build(),
+        )
+    }
 
     val workspaces = mutableListOf<Workspace>()
     var workspaceIndex: Int = 0

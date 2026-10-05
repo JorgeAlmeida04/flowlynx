@@ -27,6 +27,7 @@ class SafeNavigationUrlTest {
         assertNull(SafeNavigationUrl.produce("ftp://example.com/f"))
         assertNull(SafeNavigationUrl.produce("about:config"))
         assertNull(SafeNavigationUrl.produce("about:blank"))
+        assertNull(SafeNavigationUrl.produce("chrome://geckoview/content/config.xhtml"))
         assertNull(SafeNavigationUrl.produce("javascript:alert(1)"))
         assertNull(SafeNavigationUrl.produce("data:text/plain,hi"))
         assertNull(SafeNavigationUrl.produce("file:///etc/hosts"))
@@ -71,6 +72,7 @@ class SafeNavigationUrlTest {
         assertNull(SafeNavigationUrl.revalidate("https://user:pass@example.com/"))
         assertNull(SafeNavigationUrl.revalidate("ftp://example.com/f"))
         assertNull(SafeNavigationUrl.revalidate("about:config"))
+        assertNull(SafeNavigationUrl.revalidate("chrome://geckoview/content/config.xhtml"))
         assertNull(SafeNavigationUrl.revalidate(null))
         assertNull(SafeNavigationUrl.revalidate(""))
     }

@@ -7,6 +7,12 @@ object NavigationRouter {
     private val SCHEME_PATTERN = Regex("^[a-zA-Z][a-zA-Z0-9+\\-]*:.*")
     private val IPV4_PATTERN = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
 
+    /** Explicit omnibox entry that opens engine flag inspection (story 5.4). */
+    const val ABOUT_CONFIG_INPUT = "about:config"
+
+    /** Pinned-engine config page loaded in the current tab context. */
+    const val ENGINE_CONFIG_URL = "chrome://geckoview/content/config.xhtml"
+
     private fun isValidIpv4(host: String): Boolean {
         if (!IPV4_PATTERN.matches(host)) return false
         return host.split(".").all { octet ->
@@ -25,6 +31,7 @@ object NavigationRouter {
     fun resolveNavigationUrl(rawInput: String): String? {
         val input = rawInput.trim()
         if (input.isEmpty()) return null
+        if (input.equals(ABOUT_CONFIG_INPUT, ignoreCase = true)) return ENGINE_CONFIG_URL
         if (input.any { it.isWhitespace() }) return toSearchUrl(input)
         val lower = input.lowercase()
         if (lower.startsWith("http://") || lower.startsWith("https://")) {

@@ -164,4 +164,34 @@ class NavigationRouterTest {
         val result = NavigationRouter.resolveNavigationUrl("file:///etc/hosts")!!
         assertEquals(true, result.startsWith("https://duckduckgo.com/?q="))
     }
+
+    @Test
+    fun aboutConfig_routesToEngineConfigPage() {
+        assertEquals(
+            "chrome://geckoview/content/config.xhtml",
+            NavigationRouter.resolveNavigationUrl("about:config")
+        )
+    }
+
+    @Test
+    fun aboutConfig_caseAndWhitespace_routesToEngineConfigPage() {
+        assertEquals(
+            "chrome://geckoview/content/config.xhtml",
+            NavigationRouter.resolveNavigationUrl("  About:Config  ")
+        )
+        assertEquals(
+            "chrome://geckoview/content/config.xhtml",
+            NavigationRouter.resolveNavigationUrl("ABOUT:CONFIG")
+        )
+    }
+
+    @Test
+    fun otherInternalPages_keepSearchFallback() {
+        val memory = NavigationRouter.resolveNavigationUrl("about:memory")!!
+        assertEquals(true, memory.startsWith("https://duckduckgo.com/?q="))
+        val chrome = NavigationRouter.resolveNavigationUrl("chrome://geckoview/content/config.xhtml")!!
+        assertEquals(true, chrome.startsWith("https://duckduckgo.com/?q="))
+        val resource = NavigationRouter.resolveNavigationUrl("resource://android/assets/offline.html")!!
+        assertEquals(true, resource.startsWith("https://duckduckgo.com/?q="))
+    }
 }

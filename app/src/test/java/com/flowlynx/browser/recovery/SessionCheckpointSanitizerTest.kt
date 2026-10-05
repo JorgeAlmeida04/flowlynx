@@ -170,6 +170,7 @@ class SessionCheckpointSanitizerTest {
                 "history" to listOf(
                     linkedMapOf("url" to "https://user:pass@example.com/"),
                     linkedMapOf("url" to "about:config"),
+                    linkedMapOf("url" to "chrome://geckoview/content/config.xhtml"),
                 ),
                 "currentIndex" to 0,
             ),

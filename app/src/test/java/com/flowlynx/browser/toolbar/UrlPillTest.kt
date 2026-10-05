@@ -1,5 +1,6 @@
 package com.flowlynx.browser.toolbar
 
+import com.flowlynx.browser.NavigationRouter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -31,6 +32,14 @@ class UrlPillTest {
         assertEquals(
             UrlPill.SubmitDecision.Navigate("https://example.com"),
             UrlPill.classifySubmit("example.com"),
+        )
+    }
+
+    @Test
+    fun submit_aboutConfig_navigatesEnginePage() {
+        assertEquals(
+            UrlPill.SubmitDecision.Navigate(NavigationRouter.ENGINE_CONFIG_URL),
+            UrlPill.classifySubmit("about:config"),
         )
     }
 
