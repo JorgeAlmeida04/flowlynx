@@ -27,6 +27,7 @@ class MetadataRepositoryTest {
         var tabUpserts = 0
         /** getTab reads; proves private writes are rejected before DAO access. */
         var getTabCalls = 0
+        var failPendingDismissReads = false
 
         override fun observeWorkspaces(): Flow<List<WorkspaceEntity>> =
             flowOf(workspaces.values.sortedBy { it.sortOrder })
@@ -118,8 +119,10 @@ class MetadataRepositoryTest {
         override suspend fun listPendingDismisses(workspaceId: String): List<TabPendingDismiss> =
             pending.values.filter { it.workspaceId == workspaceId }
 
-        override suspend fun listAllPendingDismisses(): List<TabPendingDismiss> =
-            pending.values.toList()
+        override suspend fun listAllPendingDismisses(): List<TabPendingDismiss> {
+            check(!failPendingDismissReads) { "synthetic pending-dismiss read failure" }
+            return pending.values.toList()
+        }
 
         override suspend fun deletePendingDismiss(tabId: String) {
             pending.remove(tabId)
@@ -166,6 +169,38 @@ class MetadataRepositoryTest {
         override suspend fun listOriginPermissions(workspaceId: String, origin: String): List<com.flowlynx.browser.storage.OriginPermissionEntity> = emptyList()
         override suspend fun deleteOriginPermission(workspaceId: String, origin: String, capability: String) = Unit
         override suspend fun deletePermissionsForWorkspace(workspaceId: String) = Unit
+        // Spec 6.4 purge markers + history URL clearing (rows preserved).
+        val purgeMarkers = LinkedHashMap<String, com.flowlynx.browser.storage.BrowsingDataPurgeMarker>()
+
+        override suspend fun clearHistoryUrlsForWorkspace(workspaceId: String) {
+            tabs.values.filter { it.workspaceId == workspaceId }.forEach {
+                tabs[it.id] = it.copy(safeUrl = "", domainLabel = "")
+            }
+        }
+
+        override suspend fun clearHistoryUrlsForAll() {
+            tabs.keys.toList().forEach { id ->
+                tabs[id]?.let { tabs[id] = it.copy(safeUrl = "", domainLabel = "") }
+            }
+        }
+
+        override suspend fun upsertPurgeMarker(marker: com.flowlynx.browser.storage.BrowsingDataPurgeMarker) {
+            purgeMarkers[marker.id] = marker
+        }
+
+        override suspend fun getPurgeMarker(scopeKey: String): com.flowlynx.browser.storage.BrowsingDataPurgeMarker? =
+            purgeMarkers[scopeKey]
+
+        override suspend fun listPurgeMarkers(): List<com.flowlynx.browser.storage.BrowsingDataPurgeMarker> =
+            purgeMarkers.values.toList()
+
+        override suspend fun deletePurgeMarker(scopeKey: String) {
+            purgeMarkers.remove(scopeKey)
+        }
+
+        override suspend fun bumpPurgeMarkerAttempts(scopeKey: String) {
+            purgeMarkers[scopeKey]?.let { purgeMarkers[scopeKey] = it.copy(attempts = it.attempts + 1) }
+        }
 
 
         private fun listTabsSync(workspaceId: String): List<TabEntity> =
@@ -360,6 +395,28 @@ class MetadataRepositoryTest {
         }
     }
 
+    @Test fun checkpointAuthoritySurvivesSnapshotsAndAttemptsAreNeverReused(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        repo.saveWorkspaceSnapshot("ws", "W", "e", "system", 0,
+            listOf(stableSnapshot("https://a.example", "tab")))
+        assertEquals(1L, repo.reserveCheckpointRevision("tab", "ws", 0))
+        // Inject publication interruption; retry reserves a distinct durable identity.
+        assertEquals(2L, repo.reserveCheckpointRevision("tab", "ws", 0))
+        assertTrue(!repo.publishCheckpointRevision("tab", "ws", 0, 1))
+        assertTrue(repo.publishCheckpointRevision("tab", "ws", 0, 2))
+        repo.saveWorkspaceSnapshot("ws", "W", "e", "system", 0,
+            listOf(stableSnapshot("https://b.example", "tab")))
+        assertEquals(2L, dao.tabs.getValue("tab").checkpointRevision)
+        assertEquals(2L, dao.tabs.getValue("tab").checkpointSequence)
+        assertEquals(null, repo.reserveCheckpointRevision("tab", "other", 2))
+        assertEquals(null, repo.reserveCheckpointRevision("tab", "ws", 1))
+        val next = requireNotNull(repo.reserveCheckpointRevision("tab", "ws", 2))
+        dao.upsertPendingDismiss(TabPendingDismiss("tab", "ws", 1, 0))
+        assertTrue(!repo.publishCheckpointRevision("tab", "ws", 2, next))
+        assertEquals(2L, dao.tabs.getValue("tab").checkpointRevision)
+    }
+
     // --- Spec 6.2 per-tab Desktop Site durable writes. ---
 
     @Test
@@ -431,4 +488,77 @@ class MetadataRepositoryTest {
         )
         assertEquals(true, dao.tabs["tab-a"]?.desktopSite)
     }
+    @Test fun moveCommitFencesBothEndpointsAfterCleanupAndPreservesUnrelatedAuthority(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        repo.saveWorkspaceSnapshot("source", "S", "e", "system", 0,
+            listOf(stableSnapshot("https://move.example/a%3Fb%23c?secret=value", "old")))
+        repo.saveWorkspaceSnapshot("destination", "D", "e", "system", 1,
+            listOf(stableSnapshot("https://other.example", "unrelated")))
+        dao.tabs["unrelated"] = dao.tabs.getValue("unrelated").copy(checkpointRevision = 4, checkpointSequence = 6)
+        repo.markTabPendingDismiss("unrelated", "destination")
+        val staleEpoch = repo.snapshotOwnershipEpoch()
+        val fresh = dao.tabs.getValue("old").copy(id = "fresh", workspaceId = "destination",
+            checkpointRevision = 99, checkpointSequence = 100, sharedPinned = true)
+        assertTrue(repo.commitTabMove("old", "source", fresh))
+        assertEquals(null, dao.tabs["old"])
+        assertTrue("old" in dao.markers)
+        assertEquals("https://move.example/a%3Fb%23c", dao.tabs.getValue("fresh").safeUrl)
+        assertEquals(0L, dao.tabs.getValue("fresh").checkpointRevision)
+        assertEquals(0L, dao.tabs.getValue("fresh").checkpointSequence)
+        repo.clearDeletionMarker("old")
+        repo.saveTab(fresh.copy(id = "old", workspaceId = "source"))
+        repo.saveWorkspaceSnapshot("source", "S", "e", "system", 0,
+            listOf(stableSnapshot("https://old.example", "old")), expectedOwnershipEpoch = staleEpoch)
+        repo.saveWorkspaceSnapshot("destination", "D", "e", "system", 1,
+            emptyList(), expectedOwnershipEpoch = staleEpoch)
+        assertEquals(null, dao.tabs["old"])
+        assertTrue("fresh" in dao.tabs)
+        assertEquals(4L, dao.tabs.getValue("unrelated").checkpointRevision)
+        assertEquals(6L, dao.tabs.getValue("unrelated").checkpointSequence)
+        assertTrue("unrelated" in dao.pending)
+    }
+
+    @Test fun moveWithoutDurableDestinationStoresOnlyStandardSourceIdentity(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        repo.saveWorkspaceSnapshot("standard", "S", "e", "system", 0,
+            listOf(stableSnapshot("https://standard.example", "source")))
+        assertTrue(repo.commitTabMove("source", "standard", null))
+        assertEquals(emptyList<TabEntity>(), dao.tabs.values.toList())
+        assertEquals(setOf("source"), dao.markers.keys)
+        assertEquals("standard", dao.markers.getValue("source").workspaceId)
+    }
+
+    @Test fun pendingDismissReadFailureCannotReplaceHeldRowsOrCheckpointAuthority(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        repo.saveWorkspaceSnapshot("source", "S", "e", "system", 0,
+            listOf(stableSnapshot("https://source.example", "source"),
+                stableSnapshot("https://held.example", "held")))
+        repo.saveWorkspaceSnapshot("other", "O", "e", "system", 1,
+            listOf(stableSnapshot("https://other.example", "other")))
+        dao.tabs["held"] = dao.tabs.getValue("held").copy(checkpointRevision = 7, checkpointSequence = 9)
+        dao.tabs["other"] = dao.tabs.getValue("other").copy(checkpointRevision = 3, checkpointSequence = 5)
+        repo.markTabPendingDismiss("held", "source")
+        val originalRows = dao.tabs.toMap()
+        val originalHolds = dao.pending.toMap()
+        val originalOwners = dao.workspaces.toMap()
+        dao.failPendingDismissReads = true
+        val failure = runCatching {
+            repo.saveWorkspaceSnapshot("source", "Changed", "e", "system", 0,
+                listOf(stableSnapshot("https://changed.example", "source")))
+        }.exceptionOrNull()
+        assertEquals("synthetic pending-dismiss read failure", failure?.message)
+        assertEquals(originalRows, dao.tabs)
+        assertEquals(originalHolds, dao.pending)
+        assertEquals(originalOwners, dao.workspaces)
+        dao.failPendingDismissReads = false
+        repo.saveWorkspaceSnapshot("source", "S", "e", "system", 0,
+            listOf(stableSnapshot("https://source.example", "source")))
+        assertEquals(originalRows.getValue("held"), dao.tabs["held"])
+        assertEquals(originalRows.getValue("other"), dao.tabs["other"])
+        assertEquals(originalHolds, dao.pending)
+    }
+
 }

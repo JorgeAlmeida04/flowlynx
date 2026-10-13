@@ -325,6 +325,44 @@ class TabSessionCoordinator(
     /** Selecting a private workspace leaves last-standard DataStore pointers unchanged. */
     fun shouldUpdateStandardPointersOnSelect(isPrivate: Boolean): Boolean = !isPrivate
 
+    // --- Spec 6.4 browsing-data purge fencing (pure-JVM). ---
+    //
+    // Purge preserves workspace rows (unlike delete, which fences the id
+    // permanently): affected tabs bump their generation on Main so stale
+    // location/title/checkpoint callbacks whose generation drifted are
+    // rejected by [isStaleCallback]/[isRecoveryStale], and in-flight purge
+    // work is fenced by a separate purge epoch so late commits after cancel
+    // or a newer purge never resurrect pre-purge state. Durability comes
+    // from the purge markers replayed before tabs are exposed.
+
+    private var purgeEpoch: Long = 0L
+
+    /** Start (or supersede) one purge run; late commits with older epochs are stale. */
+    fun beginBrowsingDataPurge(): Long {
+        purgeEpoch += 1
+        return purgeEpoch
+    }
+
+    /** Invalidate in-flight purge work (cancelled or superseded by a newer run). */
+    fun invalidateBrowsingDataPurge(): Long {
+        purgeEpoch += 1
+        return purgeEpoch
+    }
+
+    fun currentPurgeEpoch(): Long = purgeEpoch
+
+    /** Late purge commits whose epoch drifted must not mutate rows or resurrect state. */
+    fun isBrowsingDataPurgeStale(opEpoch: Long): Boolean =
+        ResidentPoolPolicy.isEpochStale(purgeEpoch, opEpoch)
+
+    /**
+     * Purge commit gate: only when the run was not cancelled and the epoch
+     * is still current. Cancelled or superseded work claims nothing and
+     * changes nothing (cancel-no-op, failure-retry pins).
+     */
+    fun shouldCommitPurge(wasCancelled: Boolean, epochStale: Boolean): Boolean =
+        !wasCancelled && !epochStale
+
     /** Private workspaces close explicitly with full RAM purge; always allowed. */
     fun canClosePrivateWorkspace(): Boolean = true
 
@@ -570,13 +608,14 @@ class TabSessionCoordinator(
         writeGeneration: Long,
         sourcePendingDelete: Boolean,
         destWorkspaceFenced: Boolean,
+        sourceWorkspaceFenced: Boolean = false,
     ): Boolean {
         if (!hasSafeUrl) return false
         if (sameWorkspace) return false
         if (sourceIsPrivate && !destIsPrivate) return false
         if (sourcePendingDelete) return false
         if (sourceGeneration != writeGeneration) return false
-        if (destWorkspaceFenced) return false
+        if (destWorkspaceFenced || sourceWorkspaceFenced) return false
         return true
     }
 

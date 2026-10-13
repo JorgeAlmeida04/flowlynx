@@ -26,6 +26,8 @@ import com.flowlynx.browser.extensions.ExtensionPopupSheet
 import com.flowlynx.browser.settings.PoolSettingsRow
 import com.flowlynx.browser.settings.DesktopSettingsRow
 import com.flowlynx.browser.settings.SearchSettingsRow
+import com.flowlynx.browser.settings.ClearBrowsingDataRow
+import com.flowlynx.browser.storage.BrowsingDataPurge
 import com.flowlynx.browser.permissions.SitePermissions
 import com.flowlynx.browser.permissions.SiteSettingsRow
 import com.flowlynx.browser.storage.AppPreferences
@@ -90,6 +92,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private var searchDialogShown: Boolean = false
     /** Spec 6.2 Desktop Site dialog: one at a time, never stacked. */
     private var desktopDialogShown: Boolean = false
+    /** Spec 6.4 Clear Browsing Data selection dialog: one at a time, never stacked. */
+    private var clearBrowsingDataDialogShown: Boolean = false
     private var sidebarContainer: android.widget.FrameLayout? = null
     private var sidebarCompose: ComposeView? = null
     /** Latest stored LEFT/RIGHT override; null means leading-edge default. */
@@ -2271,6 +2275,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             desktopLabel,
             getString(R.string.external_routing_title),
             getString(R.string.external_inbox_title),
+            getString(R.string.clear_browsing_data_title),
             getString(R.string.extensions_title),
         )
         MaterialAlertDialogBuilder(this)
@@ -2285,6 +2290,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     4 -> showDesktopSettings()
                     5 -> showRoutingModePicker()
                     6 -> showInboxPicker()
+                    7 -> showClearBrowsingDataSettings()
                     else -> showExtensionsDialog()
                 }
             }
@@ -2501,18 +2507,20 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     }
                     return@MoveDestinationSheet
                 }
-                val outcome = try {
-                    coordinator.moveTabsToWorkspace(sourceTabIds, destUuid)
-                } catch (_: Exception) {
-                    FlowlynxApp.MoveOutcome(0, sourceTabIds.size)
-                }
-                attachActiveSession()
-                refreshToolbar()
-                val summary = com.flowlynx.browser.workspaces.WorkspaceManager
-                    .batchMoveSummary(outcome.succeeded, outcome.failed)
-                try {
-                    Toast.makeText(this, summary, Toast.LENGTH_SHORT).show()
-                } catch (_: Exception) {
+                lifecycleScope.launch {
+                    val outcome = try {
+                        coordinator.moveTabsToWorkspace(sourceTabIds, destUuid)
+                    } catch (_: Exception) {
+                        FlowlynxApp.MoveOutcome(0, sourceTabIds.size)
+                    }
+                    attachActiveSession()
+                    refreshToolbar()
+                    val summary = com.flowlynx.browser.workspaces.WorkspaceManager
+                        .batchMoveSummary(outcome.succeeded, outcome.failed)
+                    try {
+                        Toast.makeText(this@MainActivity, summary, Toast.LENGTH_SHORT).show()
+                    } catch (_: Exception) {
+                    }
                 }
             },
         )
@@ -2751,6 +2759,173 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 .create()
             desktopDialog?.show()
         }
+    }
+
+    /**
+     * Spec 6.4 Clear Browsing Data selection dialog: category checkboxes
+     * plus Active/All scope with a live effects preview. The selection stays
+     * pending until Continue; Cancel writes nothing and preserves prior
+     * state. Continue opens the effects confirmation (never stacked: this
+     * dialog dismisses first).
+     */
+    private fun showClearBrowsingDataSettings() {
+        if (clearBrowsingDataDialogShown) return
+        clearBrowsingDataDialogShown = true
+        val activeName = try {
+            coordinator.activeWorkspace().name
+        } catch (_: Exception) {
+            null
+        }
+        var pendingCategories: Set<BrowsingDataPurge.Category> = emptySet()
+        var pendingScope: BrowsingDataPurge.Scope = BrowsingDataPurge.Scope.ACTIVE_WORKSPACE
+        var selectDialog: androidx.appcompat.app.AlertDialog? = null
+        val composeView = ComposeView(this@MainActivity).apply {
+            setContent {
+                // Stateful so checkboxes/radios recompose immediately while
+                // the pending values below gate the Confirm-time purge.
+                var selected by remember { mutableStateOf(pendingCategories) }
+                var scope by remember { mutableStateOf(pendingScope) }
+                ClearBrowsingDataRow(
+                    selected = selected,
+                    scope = scope,
+                    activeWorkspaceName = activeName,
+                    onSelectionChange = { categories, nextScope ->
+                        selected = categories
+                        scope = nextScope
+                        pendingCategories = categories
+                        pendingScope = nextScope
+                        try {
+                            selectDialog?.getButton(
+                                androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE,
+                            )?.isEnabled =
+                                BrowsingDataPurge.isSelectionCommittable(categories)
+                        } catch (_: Exception) {
+                        }
+                    },
+                    onCommittableChange = { valid ->
+                        try {
+                            selectDialog?.getButton(
+                                androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE,
+                            )?.isEnabled = valid
+                        } catch (_: Exception) {
+                        }
+                    },
+                )
+            }
+        }
+        selectDialog = MaterialAlertDialogBuilder(this@MainActivity)
+            .setTitle(getString(R.string.clear_browsing_data_title))
+            .setView(composeView)
+            .setPositiveButton(getString(R.string.clear_browsing_data_continue)) { _, _ ->
+                showClearBrowsingDataConfirm(pendingCategories, pendingScope)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setOnDismissListener {
+                clearBrowsingDataDialogShown = false
+                selectDialog = null
+                try {
+                    composeView.disposeComposition()
+                } catch (_: Exception) {
+                }
+            }
+            .create()
+        // Continue starts disabled (no category checked: Cancel/no-op) and
+        // tracks checkbox validity above, so an empty selection is never run.
+        selectDialog?.setOnShowListener {
+            try {
+                selectDialog?.getButton(
+                    androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE,
+                )?.isEnabled = false
+            } catch (_: Exception) {
+            }
+        }
+        selectDialog?.show()
+    }
+
+    /**
+     * Spec 6.4 purge confirmation: lists the chosen effects for the pending
+     * selection. Confirm runs the fenced coordinator purge; Cancel changes
+     * nothing. Failures offer retry and never claim completion.
+     */
+    private fun showClearBrowsingDataConfirm(
+        categories: Set<BrowsingDataPurge.Category>,
+        scope: BrowsingDataPurge.Scope,
+    ) {
+        if (categories.isEmpty()) return
+        if (isFinishing || isDestroyed) return
+        val activeName = try {
+            coordinator.activeWorkspace().name
+        } catch (_: Exception) {
+            null
+        }
+        val effects = BrowsingDataPurge.confirmationEffects(
+            BrowsingDataPurge.Selection(categories, scope),
+            activeName,
+        )
+        MaterialAlertDialogBuilder(this@MainActivity)
+            .setTitle(getString(R.string.clear_browsing_data_confirm_title))
+            .setMessage(effects.joinToString(separator = "\n• ", prefix = "• "))
+            .setPositiveButton(getString(R.string.clear_browsing_data_clear)) { _, _ ->
+                runBrowsingDataPurge(categories, scope)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** Run the confirmed purge; failures show retry without claiming completion. */
+    private fun runBrowsingDataPurge(
+        categories: Set<BrowsingDataPurge.Category>,
+        scope: BrowsingDataPurge.Scope,
+    ) {
+        val started = try {
+            coordinator.clearBrowsingData(categories, scope) { success ->
+                onBrowsingDataPurgeDone(success, categories, scope)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+        if (!started) showBrowsingDataPurgeFailed(categories, scope)
+    }
+
+    private fun onBrowsingDataPurgeDone(
+        success: Boolean,
+        categories: Set<BrowsingDataPurge.Category>,
+        scope: BrowsingDataPurge.Scope,
+    ) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (success) {
+                attachActiveSession()
+                refreshToolbar()
+                try {
+                    Toast.makeText(
+                        this,
+                        getString(R.string.clear_browsing_data_cleared),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } catch (_: Exception) {
+                }
+            } else {
+                showBrowsingDataPurgeFailed(categories, scope)
+            }
+        }
+    }
+
+    /** Purge failure surface: retry reruns the same confirmed selection; Cancel keeps state. */
+    private fun showBrowsingDataPurgeFailed(
+        categories: Set<BrowsingDataPurge.Category>,
+        scope: BrowsingDataPurge.Scope,
+    ) {
+        if (isFinishing || isDestroyed) return
+        MaterialAlertDialogBuilder(this@MainActivity)
+            .setTitle(getString(R.string.clear_browsing_data_failed_title))
+            .setMessage(getString(R.string.clear_browsing_data_failed_body))
+            .setPositiveButton(getString(R.string.clear_browsing_data_retry)) { _, _ ->
+                runBrowsingDataPurge(categories, scope)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     /**

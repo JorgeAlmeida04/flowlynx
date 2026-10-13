@@ -31,6 +31,8 @@ data class Tab(
     var currentUrl: String = "",
     var title: String = "",
     var generation: Long = 0L,
+    /** Durable authenticated authority; independent of RAM callback generation. */
+    var checkpointRevision: Long = 0L,
     var pendingDelete: Boolean = false,
     /**
      * Rolling-batch dismiss hold separate from [pendingDelete]: the entry is

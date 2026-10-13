@@ -63,7 +63,12 @@ interface BrowserDao {
             deleteTabsForWorkspace(workspaceId)
         } else {
             deleteTabsExcept(workspaceId, tabs.map { it.id })
-            upsertTabs(tabs)
+            val authority = listTabs(workspaceId).associateBy { it.id }
+            upsertTabs(tabs.map { tab ->
+                val prior = authority[tab.id]
+                if (prior != null) tab.copy(checkpointRevision = prior.checkpointRevision,
+                    checkpointSequence = prior.checkpointSequence) else tab
+            })
         }
     }
 
@@ -105,6 +110,26 @@ interface BrowserDao {
 
     @Query("SELECT * FROM tabs WHERE id = :tabId")
     suspend fun getTab(tabId: String): TabEntity?
+
+    /** Ownership and its retryable cleanup obligation have one Room commit point. */
+    @Transaction
+    suspend fun commitTabMove(sourceId: String, sourceWorkspaceId: String,
+                              destination: TabEntity?, now: Long): Boolean {
+        val source = getTab(sourceId) ?: return false
+        if (source.workspaceId != sourceWorkspaceId || getWorkspace(sourceWorkspaceId) == null ||
+            getDeletionMarker(sourceId) != null || getPendingDismiss(sourceId) != null ||
+            getWorkspaceMarker(sourceWorkspaceId) != null) return false
+        if (destination != null) {
+            if (destination.id == sourceId || destination.workspaceId == sourceWorkspaceId ||
+                getWorkspace(destination.workspaceId) == null ||
+                getWorkspaceMarker(destination.workspaceId) != null || getTab(destination.id) != null ||
+                getDeletionMarker(destination.id) != null) return false
+        }
+        upsertDeletionMarker(TabDeletionMarker(sourceId, sourceWorkspaceId, now))
+        deleteTab(sourceId)
+        if (destination != null) upsertTab(destination)
+        return true
+    }
 
     // --- Durable pending-dismiss markers (rolling Undo batch, story 1.8). ---
     // Standard tabs only; private pending state stays RAM-only and never
@@ -170,4 +195,35 @@ interface BrowserDao {
 
     @Query("DELETE FROM origin_permissions WHERE workspace_id = :workspaceId")
     suspend fun deletePermissionsForWorkspace(workspaceId: String)
+
+    // --- Spec 6.4 history URL clearing (purge preserves rows, clears safe URLs). ---
+    // Purge never deletes `workspaces` rows: history cleanup blanks the
+    // structural safe-URL fallback plus domain label so checkpoints/fallbacks
+    // cannot regenerate pre-purge state. Scoped to one workspace or global.
+
+    @Query("UPDATE tabs SET safe_url = '', domain_label = '', checkpoint_revision = 0 WHERE workspace_id = :workspaceId")
+    suspend fun clearHistoryUrlsForWorkspace(workspaceId: String)
+
+    @Query("UPDATE tabs SET safe_url = '', domain_label = '', checkpoint_revision = 0")
+    suspend fun clearHistoryUrlsForAll()
+
+    // --- Spec 6.4 durable purge markers (replayed before tabs exposed). ---
+    // Standard metadata only: scope key (workspace UUID or `ALL`) plus
+    // category bitmask, timestamps, and retry counter. No URLs/titles/
+    // browsing data. Failures stay hidden for retry; success clears.
+
+    @Upsert
+    suspend fun upsertPurgeMarker(marker: BrowsingDataPurgeMarker)
+
+    @Query("SELECT * FROM browsing_data_purge_markers WHERE id = :scopeKey")
+    suspend fun getPurgeMarker(scopeKey: String): BrowsingDataPurgeMarker?
+
+    @Query("SELECT * FROM browsing_data_purge_markers")
+    suspend fun listPurgeMarkers(): List<BrowsingDataPurgeMarker>
+
+    @Query("DELETE FROM browsing_data_purge_markers WHERE id = :scopeKey")
+    suspend fun deletePurgeMarker(scopeKey: String)
+
+    @Query("UPDATE browsing_data_purge_markers SET attempts = attempts + 1 WHERE id = :scopeKey")
+    suspend fun bumpPurgeMarkerAttempts(scopeKey: String)
 }

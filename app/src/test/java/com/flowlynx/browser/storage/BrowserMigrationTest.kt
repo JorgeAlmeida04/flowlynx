@@ -10,21 +10,21 @@ import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 
 /**
- * Spec 6.3 migration guard: the schema is at version 7, the 5->6 and 6->7
- * migrations are registered for [BrowserDatabase.create], and their SQL adds
- * the `desktop_site` flag plus the `origin_permissions` table. No
- * MigrationTestHelper harness exists in this module (no `room-testing`
- * dep), so migration bodies run against a recording
- * [SupportSQLiteDatabase] proxy instead of a device database.
+ * Spec 6.4 migration guard: the schema is at version 8, the 5->6, 6->7, and
+ * 7->8 migrations are registered for [BrowserDatabase.create], and their SQL
+ * adds the `desktop_site` flag, the `origin_permissions` table, and the
+ * `browsing_data_purge_markers` table. No MigrationTestHelper harness exists
+ * in this module (no `room-testing` dep), so migration bodies run against a
+ * recording [SupportSQLiteDatabase] proxy instead of a device database.
  */
 class BrowserMigrationTest {
 
     @Test
-    fun database_isVersion7() {
+    fun database_isVersion9() {
         // SCHEMA_VERSION feeds the @Database version above (@Database is
         // CLASS-retention, so the annotation itself is unreadable at
         // runtime); the const is the single source of truth.
-        assertEquals(7, BrowserDatabase.SCHEMA_VERSION)
+        assertEquals(9, BrowserDatabase.SCHEMA_VERSION)
     }
 
     @Test
@@ -83,6 +83,49 @@ class BrowserMigrationTest {
         val sql = statements.single()
         assertTrue("migration must create origin_permissions, was: $sql", sql.contains("origin_permissions", ignoreCase = true))
         assertTrue("migration must key workspace_id, was: $sql", sql.contains("workspace_id", ignoreCase = true))
+    }
+
+    @Test
+    fun migrations_register7to8() {
+        val registered = BrowserDatabase.MIGRATIONS.firstOrNull {
+            it.startVersion == 7 && it.endVersion == 8
+        }
+        assertSame(BrowserDatabase.MIGRATION_7_8, registered)
+    }
+
+    @Test
+    fun migration7to8_createsPurgeMarkers() {
+        val statements = mutableListOf<String>()
+        val handler = InvocationHandler { _: Any, method: Method, args: Array<out Any>? ->
+            if (method.name == "execSQL") {
+                statements.add(args?.firstOrNull() as? String ?: "")
+            }
+            defaultFor(method.returnType)
+        }
+        val fake = Proxy.newProxyInstance(
+            SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java),
+            handler,
+        ) as SupportSQLiteDatabase
+        BrowserDatabase.MIGRATION_7_8.migrate(fake)
+        assertEquals(1, statements.size)
+        val sql = statements.single()
+        assertTrue("migration must create purge markers, was: $sql", sql.contains("browsing_data_purge_markers", ignoreCase = true))
+        assertTrue("migration must carry category bits, was: $sql", sql.contains("categories", ignoreCase = true))
+    }
+
+    @Test fun migration8to9AddsOnlyStructuralRevisionAuthority() {
+        assertSame(BrowserDatabase.MIGRATION_8_9, BrowserDatabase.MIGRATIONS.last())
+        val statements = mutableListOf<String>()
+        val fake = Proxy.newProxyInstance(SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java), InvocationHandler { _, method, args ->
+                if (method.name == "execSQL") statements.add(args?.first() as String)
+                defaultFor(method.returnType)
+            }) as SupportSQLiteDatabase
+        BrowserDatabase.MIGRATION_8_9.migrate(fake)
+        assertEquals(listOf(
+            "ALTER TABLE tabs ADD COLUMN checkpoint_revision INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE tabs ADD COLUMN checkpoint_sequence INTEGER NOT NULL DEFAULT 0"), statements)
     }
 
     private fun defaultFor(type: Class<*>): Any? = when (type) {

@@ -66,6 +66,23 @@ class PermissionStoreTest {
         override suspend fun deletePermissionsForWorkspace(workspaceId: String) {
             permissions.keys.removeAll { it.first == workspaceId }
         }
+        // Spec 6.4 purge markers (no tab rows in this fake: history clearing is a no-op).
+        val purgeMarkers = mutableMapOf<String, BrowsingDataPurgeMarker>()
+        override suspend fun clearHistoryUrlsForWorkspace(workspaceId: String) = Unit
+        override suspend fun clearHistoryUrlsForAll() = Unit
+        override suspend fun upsertPurgeMarker(marker: BrowsingDataPurgeMarker) {
+            purgeMarkers[marker.id] = marker
+        }
+        override suspend fun getPurgeMarker(scopeKey: String): BrowsingDataPurgeMarker? =
+            purgeMarkers[scopeKey]
+        override suspend fun listPurgeMarkers(): List<BrowsingDataPurgeMarker> =
+            purgeMarkers.values.toList()
+        override suspend fun deletePurgeMarker(scopeKey: String) {
+            purgeMarkers.remove(scopeKey)
+        }
+        override suspend fun bumpPurgeMarkerAttempts(scopeKey: String) {
+            purgeMarkers[scopeKey]?.let { purgeMarkers[scopeKey] = it.copy(attempts = it.attempts + 1) }
+        }
     }
 
     @Test

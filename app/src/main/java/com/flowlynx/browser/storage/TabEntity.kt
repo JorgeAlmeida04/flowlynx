@@ -60,4 +60,8 @@ data class TabEntity(
      */
     @ColumnInfo(name = "desktop_site")
     val desktopSite: Boolean = false,
+    @ColumnInfo(name = "checkpoint_revision", defaultValue = "0")
+    val checkpointRevision: Long = 0L,
+    @ColumnInfo(name = "checkpoint_sequence", defaultValue = "0")
+    val checkpointSequence: Long = 0L,
 )

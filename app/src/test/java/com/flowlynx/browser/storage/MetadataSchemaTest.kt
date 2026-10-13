@@ -52,6 +52,8 @@ class MetadataSchemaTest {
                 "lastAccessedAt",
                 "sharedPinned",
                 "desktopSite",
+                "checkpointRevision",
+                "checkpointSequence",
             ),
             fields,
         )
@@ -77,8 +79,7 @@ class MetadataSchemaTest {
     }
 
     @Test
-    fun database_tracksWorkspaceDeletionTombstone() {
-        // Room's @Database/@Entity annotations are CLASS retention, so the
+    fun database_tracksWorkspaceDeletionTombstone() {        // Room's @Database/@Entity annotations are CLASS retention, so the
         // entity list cannot be read at runtime. Guard the v4 marker table
         // the same way instead: structural-only columns plus DAO wiring.
         val fields = instanceFields(WorkspaceDeletionMarker::class.java)
@@ -92,6 +93,29 @@ class MetadataSchemaTest {
         assertTrue(
             "BrowserDao must expose workspace tombstone replay",
             daoMethods.contains("listWorkspaceMarkers"),
+        )
+    }
+
+    @Test
+    fun database_tracksBrowsingDataPurgeMarker() {
+        // Spec 6.4 purge marker: scope key plus category bits only (no
+        // URLs/titles/browsing data); purge preserves workspace rows.
+        val fields = instanceFields(BrowsingDataPurgeMarker::class.java)
+        assertEquals(setOf("id", "categories", "createdAt", "attempts"), fields)
+        assertNoForbiddenColumns(fields)
+        val daoMethods = BrowserDao::class.java.methods.map { it.name }.toSet()
+        assertTrue(
+            "BrowserDao must expose purge marker writes",
+            daoMethods.contains("upsertPurgeMarker"),
+        )
+        assertTrue(
+            "BrowserDao must expose purge marker replay",
+            daoMethods.contains("listPurgeMarkers"),
+        )
+        assertTrue(
+            "BrowserDao must clear history URLs without deleting rows",
+            daoMethods.contains("clearHistoryUrlsForWorkspace") &&
+                daoMethods.contains("clearHistoryUrlsForAll"),
         )
     }
 

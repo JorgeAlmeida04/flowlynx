@@ -13,7 +13,7 @@ import javax.crypto.spec.GCMParameterSpec
 /**
  * Storage I/O matrix with an in-memory AES-GCM fake (same algorithm/shape as
  * the Keystore provider, without Android): fresh nonces, AAD-bound envelope,
- * atomic temp-flush replace under an owner/generation gate, private rejection
+ * atomic temp-flush replace under an owner/revision gate, private rejection
  * before serialization, and corrupt/mismatch/key-loss fallback.
  */
 class RecoveryStorageTest {
@@ -53,21 +53,8 @@ class RecoveryStorageTest {
         const val TAB_B = "550e8400-e29b-41d4-a716-446655440002"
     }
 
-    private fun sanitizedState(): String = RecoveryJson.stringify(
-        linkedMapOf(
-            "currentIndex" to 0,
-            "history" to listOf(
-                linkedMapOf(
-                    "domain" to "example.com",
-                    "scrollX" to 0L,
-                    "scrollY" to 0L,
-                    "url" to "https://example.com/a",
-                    "zoom" to 1.0,
-                ),
-            ),
-            "version" to 1,
-        ),
-    )
+    private fun sanitizedState(): String =
+        """{"history":{"entries":[{"url":"https://example.com/a"}],"index":1}}"""
 
     private fun storage(dir: File, crypto: FakeAesGcm): RecoveryStorage =
         RecoveryStorage(dir, crypto)
@@ -83,6 +70,20 @@ class RecoveryStorageTest {
         val hit = loaded as RecoveryStorage.LoadResult.Hit
         assertEquals(sanitizedState(), hit.sanitizedState)
         assertEquals("https://example.com/a", hit.safeFallbackUrl)
+    }
+
+    @Test
+    fun fractionalOrOverflowingAuthorityFieldsAreRejectedWithoutTruncation() {
+        val dir = Files.createTempDirectory("sessions").toFile()
+        val store = storage(dir, FakeAesGcm())
+        store.commit(TAB_A, "ws-1", 3L, false, sanitizedState())
+        val file = File(dir, "$TAB_A.state")
+        val original = RecoveryJson.parseObject(file.readText())!!
+        for ((field, value) in listOf("revision" to 3.5, "v" to 2.5, "policy" to 1.5,
+                "v" to 4294967298L)) {
+            file.writeText(RecoveryJson.stringify(original + (field to value)))
+            assertTrue("Malformed $field accepted", store.load(TAB_A, "ws-1", 3L) is RecoveryStorage.LoadResult.Miss)
+        }
     }
 
     @Test
@@ -185,6 +186,29 @@ class RecoveryStorageTest {
         // Prior generation-1 commit still loads; generation-2 never replaced it.
         assertTrue(store.load(TAB_A, "ws-1", 1L) is RecoveryStorage.LoadResult.Hit)
         assertTrue(store.load(TAB_A, "ws-1", 2L) is RecoveryStorage.LoadResult.Miss)
+    }
+
+    @Test
+    fun interruptedAuthorityPublicationRetainsAdvertisedRevisionAcrossRepeatedAttempts() {
+        val store = storage(Files.createTempDirectory("sessions").toFile(), FakeAesGcm())
+        store.commit(TAB_A, "ws", 1, false, sanitizedState())
+        val old = store.stateFile(TAB_A).readBytes()
+        store.commit(TAB_A, "ws", 2, false, sanitizedState(), previousRevision = 1)
+        // Room still advertises 1 after injected publication failure.
+        assertTrue(store.load(TAB_A, "ws", 1) is RecoveryStorage.LoadResult.Hit)
+        store.commit(TAB_A, "ws", 3, false, sanitizedState(), previousRevision = 1)
+        assertTrue(store.load(TAB_A, "ws", 1) is RecoveryStorage.LoadResult.Hit)
+        assertTrue(store.load(TAB_A, "ws", 2) is RecoveryStorage.LoadResult.Miss)
+        // After Room advertises 3, replay of an older authenticated file fails.
+        store.stateFile(TAB_A).writeBytes(old)
+        assertTrue(store.load(TAB_A, "ws", 3) is RecoveryStorage.LoadResult.Miss)
+    }
+
+    @Test
+    fun authenticatedButUnsupportedPayloadIsRejected() {
+        val store = storage(Files.createTempDirectory("sessions").toFile(), FakeAesGcm())
+        store.commit(TAB_A, "ws", 1, false, """{"history":[{"url":"https://example.com/a"}]}""")
+        assertTrue(store.load(TAB_A, "ws", 1) is RecoveryStorage.LoadResult.Miss)
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.flowlynx.browser.history
 
 import com.flowlynx.browser.recovery.RecoveryJson
+import com.flowlynx.browser.recovery.SessionCheckpointSanitizer
 import com.flowlynx.browser.storage.SafeNavigationUrl
 
 /**
@@ -63,22 +64,13 @@ object HistoryInspector {
         }
         @Suppress("UNCHECKED_CAST")
         val root = parsed as? Map<String, Any?> ?: return null
-        val rawHistory = root["history"] ?: root["entries"] ?: root["items"]
-        if (rawHistory !is List<*>) return null
-        val entries = ArrayList<HistoryEntry>(rawHistory.size)
-        rawHistory.forEachIndexed { engineIndex, raw ->
-            extractEntry(raw, engineIndex)?.let { entries.add(it) }
+        val history = SessionCheckpointSanitizer.engineHistory(root) ?: return null
+        val entries = ArrayList<HistoryEntry>(history.entries.size)
+        history.entries.forEachIndexed { offset, raw ->
+            extractEntry(raw, offset)?.let { entries.add(it) }
         }
-        if (entries.isEmpty()) return HistorySnapshot(emptyList(), 0, 0)
-        val rawIndex = root["currentIndex"] ?: root["index"] ?: root["activeIndex"]
-        val requested = when (rawIndex) {
-            is Number -> rawIndex.toInt()
-            is String -> rawIndex.toIntOrNull()
-            null -> null
-            else -> null
-        }
-        val currentEngineOffset = requested?.coerceIn(0, rawHistory.lastIndex)
-            ?: rawHistory.lastIndex
+        if (entries.isEmpty()) return HistorySnapshot(emptyList(), 0, history.currentOffset)
+        val currentEngineOffset = history.currentOffset
         val currentIndex = entries.indexOfLast { it.engineIndex <= currentEngineOffset }
             .let { if (it < 0) 0 else it }
         return HistorySnapshot(entries, currentIndex, currentEngineOffset)

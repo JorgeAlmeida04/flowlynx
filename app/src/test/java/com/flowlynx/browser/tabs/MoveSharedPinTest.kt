@@ -467,6 +467,38 @@ class MoveSharedPinTest {
         override suspend fun listOriginPermissions(workspaceId: String, origin: String): List<com.flowlynx.browser.storage.OriginPermissionEntity> = emptyList()
         override suspend fun deleteOriginPermission(workspaceId: String, origin: String, capability: String) = Unit
         override suspend fun deletePermissionsForWorkspace(workspaceId: String) = Unit
+        // Spec 6.4 purge markers + history URL clearing (rows preserved).
+        val purgeMarkers = LinkedHashMap<String, com.flowlynx.browser.storage.BrowsingDataPurgeMarker>()
+
+        override suspend fun clearHistoryUrlsForWorkspace(workspaceId: String) {
+            tabs.values.filter { it.workspaceId == workspaceId }.forEach {
+                tabs[it.id] = it.copy(safeUrl = "", domainLabel = "")
+            }
+        }
+
+        override suspend fun clearHistoryUrlsForAll() {
+            tabs.keys.toList().forEach { id ->
+                tabs[id]?.let { tabs[id] = it.copy(safeUrl = "", domainLabel = "") }
+            }
+        }
+
+        override suspend fun upsertPurgeMarker(marker: com.flowlynx.browser.storage.BrowsingDataPurgeMarker) {
+            purgeMarkers[marker.id] = marker
+        }
+
+        override suspend fun getPurgeMarker(scopeKey: String): com.flowlynx.browser.storage.BrowsingDataPurgeMarker? =
+            purgeMarkers[scopeKey]
+
+        override suspend fun listPurgeMarkers(): List<com.flowlynx.browser.storage.BrowsingDataPurgeMarker> =
+            purgeMarkers.values.toList()
+
+        override suspend fun deletePurgeMarker(scopeKey: String) {
+            purgeMarkers.remove(scopeKey)
+        }
+
+        override suspend fun bumpPurgeMarkerAttempts(scopeKey: String) {
+            purgeMarkers[scopeKey]?.let { purgeMarkers[scopeKey] = it.copy(attempts = it.attempts + 1) }
+        }
 
     }
 
@@ -560,4 +592,10 @@ class MoveSharedPinTest {
         assertEquals(1, rows.size)
         assertTrue(rows.first().sharedPinned)
     }
+    @Test fun fencedSourceCannotCommitMove() {
+        val coordinator = TabSessionCoordinator()
+        assertFalse(coordinator.shouldCommitMove(true, false, false, false,
+            1, 1, false, false, sourceWorkspaceFenced = true))
+    }
+
 }

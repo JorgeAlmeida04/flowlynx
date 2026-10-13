@@ -49,21 +49,8 @@ class WorkspaceSwitchTest {
     }
 
     private fun sanitizedState(url: String = "https://example.com/a"): String =
-        com.flowlynx.browser.recovery.RecoveryJson.stringify(
-            linkedMapOf(
-                "currentIndex" to 0,
-                "history" to listOf(
-                    linkedMapOf(
-                        "domain" to "example.com",
-                        "scrollX" to 0L,
-                        "scrollY" to 0L,
-                        "url" to url,
-                        "zoom" to 1.0,
-                    ),
-                ),
-                "version" to 1,
-            ),
-        )
+        com.flowlynx.browser.recovery.RecoveryJson.stringify(linkedMapOf(
+            "history" to linkedMapOf("entries" to listOf(linkedMapOf("url" to url)), "index" to 1)))
 
     // --- Isolation: context-bound, no cross replay ---
 

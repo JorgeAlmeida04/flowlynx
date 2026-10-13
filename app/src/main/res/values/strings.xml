@@ -142,6 +142,15 @@
     <string name="extensions_popup_private_denied">Popups aren’t available in private browsing.</string>
     <string name="extensions_popup_unsupported">This extension has no popup on this device.</string>
     <string name="extensions_popup_failed">Couldn’t open that popup.</string>
+    <!-- Spec 6.4 clear browsing data purge. -->
+    <string name="clear_browsing_data_title">Clear browsing data</string>
+    <string name="clear_browsing_data_continue">Continue</string>
+    <string name="clear_browsing_data_confirm_title">Clear this data?</string>
+    <string name="clear_browsing_data_clear">Clear data</string>
+    <string name="clear_browsing_data_cleared">Browsing data cleared.</string>
+    <string name="clear_browsing_data_failed_title">Couldn’t clear browsing data</string>
+    <string name="clear_browsing_data_failed_body">Nothing was claimed complete. Try again.</string>
+    <string name="clear_browsing_data_retry">Try again</string>
     <string name="startup_loading">Recovering your workspaces…</string>
     <string name="startup_failed">Workspace recovery could not finish. Try again.</string>
     <string name="startup_retry">Retry recovery</string>

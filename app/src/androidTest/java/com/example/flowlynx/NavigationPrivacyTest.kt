@@ -19,6 +19,8 @@ import com.flowlynx.browser.storage.TabSnapshot
 import com.flowlynx.browser.toolbar.ToolbarFragment
 import com.google.android.material.textfield.TextInputEditText
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -170,7 +172,7 @@ class NavigationPrivacyTest {
                 var destinationId = ""
                 var movedId = ""
                 val moveRecorder = DenyingRecorder()
-                scenario.onActivity {
+                runBlocking { withContext(Dispatchers.Main) {
                     val source = app.activeTab()
                     source.currentUrl = "$moveSafe?actual=value#route"
                     val destination = app.createWorkspace()
@@ -185,7 +187,7 @@ class NavigationPrivacyTest {
                     // replacement delegate can observe it. Exercise production
                     // Retry after installation to record the reused safe URL.
                     app.retryDestination(moved.id)
-                }
+                } }
                 awaitCondition("Real Gecko move retry request did not arrive") { moveRecorder.requests.isNotEmpty() }
                 assertEquals(moveSafe, moveRecorder.requests.single())
                 awaitCondition("Production move metadata did not commit the encoded path") {

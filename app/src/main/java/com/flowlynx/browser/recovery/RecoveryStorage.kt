@@ -20,9 +20,9 @@ import java.util.UUID
  * - Private writes rejected before serialization/crypto/file work.
  * - AES-GCM over UTF-8 sanitized state with fresh nonce; AAD binds
  *   envelope version, policy version, exact engine build, tab, workspace,
- *   and generation.
+ *   and revision.
  * - Temp-file flush + atomic replace; the final rename runs only when the
- *   caller's liveness check (owner/generation, same serialized gate as
+ *   caller's liveness check (owner/revision, same serialized gate as
  *   timeout/deletion) still passes. Failures retain the prior commit and
  *   reject late writes; timeouts are never labeled success.
  */
@@ -54,14 +54,14 @@ class RecoveryStorage(
             val safeFallbackUrl: String,
             val tabId: String,
             val workspaceId: String,
-            val generation: Long,
+            val revision: Long,
         ) : LoadResult
 
         data class Miss(val reason: String) : LoadResult
     }
 
     companion object {
-        const val ENVELOPE_VERSION: Int = 1
+        const val ENVELOPE_VERSION: Int = 2
         const val STATE_SUFFIX: String = ".state"
         const val TEMP_SUFFIX: String = ".tmp"
 
@@ -87,9 +87,9 @@ class RecoveryStorage(
             engineBuild: String,
             tabId: String,
             workspaceId: String,
-            generation: Long,
+            revision: Long,
         ): ByteArray =
-            "$envelopeVersion|$policyVersion|$engineBuild|$tabId|$workspaceId|$generation"
+            "$envelopeVersion|$policyVersion|$engineBuild|$tabId|$workspaceId|$revision"
                 .toByteArray(Charsets.UTF_8)
     }
 
@@ -100,9 +100,10 @@ class RecoveryStorage(
     fun commit(
         tabId: String,
         workspaceId: String,
-        generation: Long,
+        revision: Long,
         isPrivate: Boolean,
         sanitizedState: String,
+        previousRevision: Long? = null,
         isLive: () -> Boolean = { true },
     ): CommitResult {
         // Private or empty payloads are rejected before serialization/crypto/file.
@@ -112,7 +113,7 @@ class RecoveryStorage(
         if (sanitizedState.isBlank()) return CommitResult.Rejected("empty-state")
         if (!isLive()) return CommitResult.Rejected("stale")
 
-        val aadBytes = aad(ENVELOPE_VERSION, policyVersion, engineBuild, tabId, workspaceId, generation)
+        val aadBytes = aad(ENVELOPE_VERSION, policyVersion, engineBuild, tabId, workspaceId, revision)
         val payload = try {
             crypto.encrypt(sanitizedState.toByteArray(Charsets.UTF_8), aadBytes)
         } catch (_: Exception) {
@@ -123,22 +124,31 @@ class RecoveryStorage(
             if (!sessionsDir.exists()) sessionsDir.mkdirs()
             val target = stateFile(tabId)
             val temp = File(sessionsDir, stateFileName(tabId) + TEMP_SUFFIX)
+            // Retain the exact advertised revision across interrupted file/Room publication.
+            // The unadvertised candidate is never accepted by load(expectedRevision).
+            val previous = previousRevision?.let { revision ->
+                val prior = if (target.isFile && target.length() <= MAX_FILE_BYTES) {
+                    RecoveryJson.parseObject(target.readText(Charsets.UTF_8))
+                } else null
+                selectEnvelope(prior, revision)?.filterKeys { it != "previous" }
+            }
             val envelope = linkedMapOf<String, Any?>(
                 "data" to Base64.getEncoder().encodeToString(payload.ciphertext),
                 "engine" to engineBuild,
-                "gen" to generation,
+                "revision" to revision,
                 "nonce" to Base64.getEncoder().encodeToString(payload.nonce),
                 "policy" to policyVersion,
                 "tab" to tabId,
                 "v" to ENVELOPE_VERSION,
                 "ws" to workspaceId,
+                "previous" to previous,
             )
             FileOutputStream(temp).use { out ->
                 out.write(RecoveryJson.stringify(envelope).toByteArray(Charsets.UTF_8))
                 out.flush()
                 out.fd.sync()
             }
-            // Owner/generation gate: reject late writes before replacing.
+            // Owner/revision gate: reject late writes before replacing.
             if (!isLive()) {
                 try {
                     temp.delete()
@@ -179,7 +189,7 @@ class RecoveryStorage(
     fun load(
         tabId: String,
         workspaceId: String,
-        generation: Long,
+        revision: Long,
         engineBuild: String = this.engineBuild,
         isPrivate: Boolean = false,
     ): LoadResult {
@@ -200,17 +210,18 @@ class RecoveryStorage(
         } catch (_: Exception) {
             return LoadResult.Miss("unreadable")
         }
-        val envelope = RecoveryJson.parseObject(envelopeText) ?: return LoadResult.Miss("corrupt")
-        val version = (envelope["v"] as? Number)?.toInt() ?: return LoadResult.Miss("corrupt")
+        val container = RecoveryJson.parseObject(envelopeText) ?: return LoadResult.Miss("corrupt")
+        val envelope = selectEnvelope(container, revision) ?: return LoadResult.Miss("revision")
+        val version = exactLong(envelope["v"])?.takeIf { it in 0..Int.MAX_VALUE.toLong() }?.toInt() ?: return LoadResult.Miss("corrupt")
         if (version != ENVELOPE_VERSION) return LoadResult.Miss("version")
-        val policy = (envelope["policy"] as? Number)?.toInt() ?: return LoadResult.Miss("corrupt")
+        val policy = exactLong(envelope["policy"])?.takeIf { it in 0..Int.MAX_VALUE.toLong() }?.toInt() ?: return LoadResult.Miss("corrupt")
         if (policy != policyVersion) return LoadResult.Miss("policy")
         val storedEngine = envelope["engine"] as? String ?: return LoadResult.Miss("corrupt")
         if (storedEngine != engineBuild) return LoadResult.Miss("engine")
         val storedTab = envelope["tab"] as? String ?: return LoadResult.Miss("corrupt")
         val storedWs = envelope["ws"] as? String ?: return LoadResult.Miss("corrupt")
-        val storedGen = (envelope["gen"] as? Number)?.toLong() ?: return LoadResult.Miss("corrupt")
-        if (storedTab != tabId || storedWs != workspaceId || storedGen != generation) {
+        val storedGen = exactLong(envelope["revision"]) ?: return LoadResult.Miss("corrupt")
+        if (storedTab != tabId || storedWs != workspaceId || storedGen != revision) {
             return LoadResult.Miss("context-mismatch")
         }
         val nonceB64 = envelope["nonce"] as? String ?: return LoadResult.Miss("corrupt")
@@ -239,30 +250,29 @@ class RecoveryStorage(
         }
         // Re-derive the safe fallback from the decrypted checkpoint; the
         // stored file never carries full URLs, titles, or credentials.
-        val parsed = try {
-            RecoveryJson.parse(sanitizedState)
-        } catch (_: Exception) {
-            return LoadResult.Miss("corrupt")
-        }
-        @Suppress("UNCHECKED_CAST")
-        val root = parsed as? Map<String, Any?> ?: return LoadResult.Miss("corrupt")
-        val history = root["history"] as? List<*> ?: return LoadResult.Miss("corrupt")
-        if (history.isEmpty()) return LoadResult.Miss("corrupt")
-        val index = (root["currentIndex"] as? Number)?.toInt()?.coerceIn(0, history.size - 1)
-            ?: (history.size - 1)
-        val entry = history[index] as? Map<*, *> ?: return LoadResult.Miss("corrupt")
-        @Suppress("UNCHECKED_CAST")
-        val typed = entry as Map<String, Any?>
-        val fallback = SafeNavigationUrl.revalidate(typed["url"] as? String)
-            ?: return LoadResult.Miss("unsafe-fallback")
-
+        val root = RecoveryJson.parseObject(sanitizedState) ?: return LoadResult.Miss("corrupt")
+        val sanitized = SessionCheckpointSanitizer.sanitizeParsed(root) as? SessionCheckpointSanitizer.Result.Allowed
+            ?: return LoadResult.Miss("schema")
+        // Authenticate an allowlisted engine-compatible payload, not just valid JSON.
+        if (sanitized.checkpoint.sanitizedState != sanitizedState) return LoadResult.Miss("unsafe-state")
+        val fallback = sanitized.checkpoint.safeFallbackUrl
         return LoadResult.Hit(
             sanitizedState = sanitizedState,
             safeFallbackUrl = fallback,
             tabId = storedTab,
             workspaceId = storedWs,
-            generation = storedGen,
+            revision = storedGen,
         )
+    }
+
+    private fun exactLong(value: Any?): Long? = (value as? Number)?.toString()?.toLongOrNull()
+
+    private fun selectEnvelope(container: Map<String, Any?>?, revision: Long): Map<String, Any?>? {
+        if (container == null) return null
+        if (exactLong(container["revision"]) == revision) return container
+        @Suppress("UNCHECKED_CAST")
+        val previous = container["previous"] as? Map<String, Any?> ?: return null
+        return previous.takeIf { exactLong(it["revision"]) == revision }
     }
 
     fun delete(tabId: String): Boolean {

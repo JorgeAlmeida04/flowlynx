@@ -13,7 +13,7 @@ import javax.crypto.spec.GCMParameterSpec
  *
  * 256-bit AES key in the Android Keystore, GCM/NoPadding, fresh 12-byte
  * nonce per commit. AAD binds the envelope/policy/engine/tab/workspace/
- * generation tuple supplied by [RecoveryStorage].
+ * revision tuple supplied by [RecoveryStorage].
  */
 class AndroidKeystoreCrypto(
     private val alias: String = DEFAULT_ALIAS,
@@ -43,9 +43,11 @@ class AndroidKeystoreCrypto(
 
     override fun encrypt(plaintext: ByteArray, aad: ByteArray): RecoveryStorage.CryptoProvider.Payload {
         val key = ensureKey()
-        val nonce = ByteArray(NONCE_BYTES).also { java.security.SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(TAG_BITS, nonce))
+        // A randomized Keystore key requires the provider to generate the encryption IV.
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val nonce = cipher.iv
+        check(nonce.size == NONCE_BYTES)
         cipher.updateAAD(aad)
         val ciphertext = cipher.doFinal(plaintext)
         return RecoveryStorage.CryptoProvider.Payload(nonce, ciphertext)

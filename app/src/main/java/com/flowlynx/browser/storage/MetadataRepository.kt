@@ -39,6 +39,34 @@ class MetadataRepository(
 ) {
 
     private val writeGate = Mutex()
+    // Cleared durable markers must never authorize a delayed writer in this process.
+    private val retiredTabIds = mutableSetOf<String>()
+    @Volatile private var ownershipEpoch = 0L
+
+    fun snapshotOwnershipEpoch(): Long = ownershipEpoch
+
+    /** Private destinations are represented by null: no private identity reaches Room. */
+    suspend fun commitTabMove(sourceId: String, sourceWorkspaceId: String,
+                              destination: TabEntity?, now: Long = System.currentTimeMillis()): Boolean =
+        withContext(ioDispatcher) {
+            writeGate.withLock {
+                if (sourceId in retiredTabIds) return@withLock false
+                val row = destination?.let {
+                    require(SafeNavigationUrl.produce(it.safeUrl) != null)
+                    sanitized(it.copy(checkpointRevision = 0, checkpointSequence = 0))
+                }
+                val committed = dao.commitTabMove(sourceId, sourceWorkspaceId, row, now)
+                if (committed) {
+                    retiredTabIds.add(sourceId)
+                    ownershipEpoch += 1
+                }
+                committed
+            }
+        }
+
+    suspend fun listAllDeletionMarkers(): List<TabDeletionMarker> = withContext(ioDispatcher) {
+        writeGate.withLock { dao.listAllDeletionMarkers() }
+    }
 
     /** Durable writers never trust a caller-supplied URL/domain pair. */
     private fun sanitized(tab: TabEntity): TabEntity {
@@ -70,7 +98,42 @@ class MetadataRepository(
 
     suspend fun saveTab(tab: TabEntity, isPrivate: Boolean = false) = withContext(ioDispatcher) {
         if (shouldRejectPrivateWrite(isPrivate)) return@withContext
-        writeGate.withLock { dao.upsertTab(sanitized(tab)) }
+        writeGate.withLock {
+            if (tab.id in retiredTabIds || dao.getDeletionMarker(tab.id) != null) return@withLock
+            val prior = dao.getTab(tab.id)?.takeIf { it.workspaceId == tab.workspaceId }
+            val row = if (prior != null) tab.copy(checkpointRevision = prior.checkpointRevision,
+                checkpointSequence = prior.checkpointSequence) else tab.copy(checkpointRevision = 0, checkpointSequence = 0)
+            dao.upsertTab(sanitized(row))
+        }
+    }
+
+    /** Reserve each attempt durably so a failed ciphertext can never be replayed as a later commit. */
+    suspend fun reserveCheckpointRevision(tabId: String, workspaceId: String, expected: Long): Long? =
+        withContext(ioDispatcher) {
+            writeGate.withLock {
+                val row = dao.getTab(tabId) ?: return@withLock null
+                if (row.workspaceId != workspaceId || row.checkpointRevision != expected ||
+                    dao.getDeletionMarker(tabId) != null || dao.getPendingDismiss(tabId) != null ||
+                    dao.getWorkspaceMarker(workspaceId) != null) return@withLock null
+                if (maxOf(row.checkpointSequence, row.checkpointRevision) == Long.MAX_VALUE) return@withLock null
+                val next = maxOf(row.checkpointSequence, row.checkpointRevision) + 1
+                dao.upsertTab(row.copy(checkpointSequence = next))
+                next
+            }
+        }
+
+    /** Authority moves only after flushed ciphertext exists, and only for the surviving owner. */
+    suspend fun publishCheckpointRevision(tabId: String, workspaceId: String, expected: Long,
+                                         revision: Long): Boolean = withContext(ioDispatcher) {
+        writeGate.withLock {
+            val row = dao.getTab(tabId) ?: return@withLock false
+            if (row.workspaceId != workspaceId || row.checkpointRevision != expected ||
+                row.checkpointSequence != revision || revision <= expected ||
+                dao.getDeletionMarker(tabId) != null || dao.getPendingDismiss(tabId) != null ||
+                dao.getWorkspaceMarker(workspaceId) != null) return@withLock false
+            dao.upsertTab(row.copy(checkpointRevision = revision))
+            true
+        }
     }
 
     /**
@@ -124,10 +187,17 @@ class MetadataRepository(
         tabs: List<TabSnapshot>,
         now: Long = System.currentTimeMillis(),
         isPrivate: Boolean = false,
+        expectedOwnershipEpoch: Long = snapshotOwnershipEpoch(),
     ): List<String> = withContext(ioDispatcher) {
         // RAM-only gate: private workspaces never reach Room before writeGate/DAO.
         if (shouldRejectPrivateWrite(isPrivate)) return@withContext emptyList()
         writeGate.withLock {
+            // Reject the whole stale snapshot, including omissions of new destinations.
+            if (expectedOwnershipEpoch != ownershipEpoch) return@withLock emptyList()
+            // Holds are authoritative. A failed read must abort before any replacement
+            // can erase hidden Undo rows or their committed checkpoint authority.
+            val pending = dao.listAllPendingDismisses().filter { it.workspaceId == workspaceId }
+                .map { it.id }.toSet()
             dao.upsertWorkspace(
                 WorkspaceEntity(
                     id = workspaceId,
@@ -140,13 +210,7 @@ class MetadataRepository(
                 ),
             )
             val existing = dao.listTabs(workspaceId).associateBy { it.id }
-            val markers = dao.listDeletionMarkers(workspaceId).map { it.id }.toSet()
-            val pending = try {
-                dao.listAllPendingDismisses().filter { it.workspaceId == workspaceId }
-                    .map { it.id }.toSet()
-            } catch (_: Exception) {
-                emptySet()
-            }
+            val markers = dao.listDeletionMarkers(workspaceId).map { it.id }.toSet() + retiredTabIds
             val rows = tabs.mapIndexedNotNull { index, snapshot ->
                 val stableId = snapshot.stableId
                 // Durable markers hide the tab: never resurrect a marked id.
@@ -192,6 +256,8 @@ class MetadataRepository(
                     lastAccessedAt = prior?.lastAccessedAt ?: now,
                     sharedPinned = nextPinned,
                     desktopSite = nextDesktop,
+                    checkpointRevision = prior?.checkpointRevision ?: 0L,
+                    checkpointSequence = prior?.checkpointSequence ?: 0L,
                 )
             }
             // Retain pending-dismiss rows (hidden, still undoable) alongside
@@ -430,7 +496,10 @@ class MetadataRepository(
     }
 
     suspend fun clearDeletionMarker(tabId: String) = withContext(ioDispatcher) {
-        writeGate.withLock { dao.deleteDeletionMarker(tabId) }
+        writeGate.withLock {
+            retiredTabIds.add(tabId)
+            dao.deleteDeletionMarker(tabId)
+        }
     }
 
     suspend fun bumpMarkerAttempts(tabId: String) = withContext(ioDispatcher) {
@@ -532,6 +601,69 @@ class MetadataRepository(
                     dao.listPendingDismisses(workspaceId).sortedBy { it.originalIndex }
                 } catch (_: Exception) {
                     emptyList()
+                }
+            }
+        }
+
+    // --- Spec 6.4 durable purge markers + history URL clearing ---
+    //
+    // Purge preserves `workspaces` rows and settings keys: history cleanup
+    // blanks safe-URL fallbacks (never deletes rows), site-data cleanup
+    // drops permission overrides, and markers replay before tabs are
+    // exposed so an interrupted purge cannot resurrect removed state.
+    // Private scopes never reach these writers (RAM-only).
+
+    /** Write the purge marker before durable cleanup runs. */
+    suspend fun markBrowsingDataPurge(
+        scopeKey: String,
+        categoriesBits: Int,
+        now: Long = System.currentTimeMillis(),
+        isPrivate: Boolean = false,
+    ) = withContext(ioDispatcher) {
+        if (shouldRejectPrivateWrite(isPrivate)) return@withContext
+        writeGate.withLock {
+            val priorAttempts = try {
+                dao.getPurgeMarker(scopeKey)?.attempts
+            } catch (_: Exception) {
+                null
+            }
+            dao.upsertPurgeMarker(
+                BrowsingDataPurgeMarker(scopeKey, categoriesBits, now, attempts = priorAttempts ?: 0),
+            )
+        }
+    }
+
+    suspend fun clearBrowsingDataPurgeMarker(scopeKey: String) = withContext(ioDispatcher) {
+        writeGate.withLock { dao.deletePurgeMarker(scopeKey) }
+    }
+
+    suspend fun bumpBrowsingDataPurgeMarkerAttempts(scopeKey: String) = withContext(ioDispatcher) {
+        writeGate.withLock { dao.bumpPurgeMarkerAttempts(scopeKey) }
+    }
+
+    suspend fun listBrowsingDataPurgeMarkers(): List<BrowsingDataPurgeMarker> =
+        withContext(ioDispatcher) {
+            writeGate.withLock {
+                try {
+                    dao.listPurgeMarkers()
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+        }
+
+    /**
+     * Blank safe-URL fallbacks for one purge scope. Rows are preserved;
+     * only history URLs go. Private scopes never reach here.
+     */
+    suspend fun clearPurgeHistoryUrls(scopeKey: String, isPrivate: Boolean = false) =
+        withContext(ioDispatcher) {
+            if (shouldRejectPrivateWrite(isPrivate)) return@withContext
+            writeGate.withLock {
+                if (scopeKey == BrowsingDataPurge.ALL_SCOPE_KEY) {
+                    dao.clearHistoryUrlsForAll()
+                } else {
+                    dao.clearHistoryUrlsForWorkspace(scopeKey)
                 }
             }
         }

@@ -17,8 +17,8 @@ class HistoryInspectorTest {
         history: List<Any?>,
         index: Any? = null,
     ): String {
-        val root = linkedMapOf<String, Any?>("history" to history)
-        if (index != null) root["currentIndex"] = index
+        val rawIndex = if (index is Number) index.toInt() + 1 else index ?: history.size
+        val root = linkedMapOf<String, Any?>("history" to linkedMapOf("entries" to history, "index" to rawIndex))
         return RecoveryJson.stringify(root)
     }
 
@@ -118,12 +118,12 @@ class HistoryInspectorTest {
     }
 
     @Test
-    fun parseSnapshot_indexCoercedIntoRange() {
+    fun parseSnapshot_invalidIndexRejectsSchema() {
         val history = listOf(entry("https://a.example/"), entry("https://b.example/"))
-        assertEquals(1, HistoryInspector.parseSnapshot(state(history, 99))!!.currentIndex)
-        assertEquals(0, HistoryInspector.parseSnapshot(state(history, -5))!!.currentIndex)
-        assertEquals(1, HistoryInspector.parseSnapshot(state(history, "1"))!!.currentIndex)
-        assertEquals(1, HistoryInspector.parseSnapshot(state(history, "bogus"))!!.currentIndex)
+        assertNull(HistoryInspector.parseSnapshot(state(history, 99)))
+        assertNull(HistoryInspector.parseSnapshot(state(history, -5)))
+        assertNull(HistoryInspector.parseSnapshot(state(history, "1")))
+        assertNull(HistoryInspector.parseSnapshot(state(history, "bogus")))
     }
 
     @Test
