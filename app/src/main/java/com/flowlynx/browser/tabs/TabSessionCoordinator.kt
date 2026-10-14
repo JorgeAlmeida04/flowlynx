@@ -458,7 +458,7 @@ class TabSessionCoordinator(
     // may suspend within the same 1500 ms budget. Standard pending metadata
     // is durable; private pending stays RAM-only. Audio never auto-resumes.
 
-    private var dismissEpoch: Long = 0L
+    @Volatile private var dismissEpoch: Long = 0L
 
     /** Start (or continue) the rolling batch; late commits with older epochs are stale. */
     fun beginDismissBatch(): Long {
@@ -506,6 +506,60 @@ class TabSessionCoordinator(
 
     /** Standard pending-dismiss metadata is durable; private stays RAM-only. */
     fun shouldPersistPendingDismiss(isPrivate: Boolean): Boolean = !isPrivate
+
+    /** Keep batch identities, placing newly visible tabs beside their visible neighbors. */
+    fun extendDismissOrder(saved: List<UUID>, visible: List<UUID>): List<UUID> {
+        val order = saved.toMutableList()
+        val known = saved.toHashSet()
+        for ((index, id) in visible.withIndex()) {
+            if (id in known) continue
+            val next = visible.drop(index + 1).firstOrNull { it in known }
+            val previous = visible.take(index).lastOrNull { it in known }
+            val at = when {
+                next != null -> order.indexOf(next)
+                previous != null -> order.indexOf(previous) + 1
+                else -> order.size
+            }
+            order.add(at, id)
+            known.add(id)
+        }
+        return order
+    }
+
+    /** Insert holds at surviving anchors, keeping both held and visible order monotonic. */
+    fun restoreDismissedOrder(saved: List<UUID>, visible: List<UUID>, held: Set<UUID>): List<UUID> {
+        val visiblePositions = visible.withIndex().associate { it.value to it.index }
+        val nextVisibleSlots = IntArray(saved.size)
+        var nextSlot = visible.size
+        for (index in saved.indices.reversed()) {
+            visiblePositions[saved[index]]?.let { nextSlot = it }
+            nextVisibleSlots[index] = nextSlot
+        }
+        val insertions = Array(visible.size + 1) { mutableListOf<UUID>() }
+        val inserted = HashSet<UUID>()
+        var lastSlot = 0
+        for ((index, id) in saved.withIndex()) {
+            if (id !in held || id in visiblePositions || !inserted.add(id)) continue
+            // Reordered anchors may point backwards; later holds cannot precede earlier holds.
+            lastSlot = maxOf(lastSlot, nextVisibleSlots[index])
+            insertions[lastSlot].add(id)
+        }
+        return buildList(visible.size + inserted.size) {
+            for (slot in insertions.indices) {
+                addAll(insertions[slot])
+                if (slot < visible.size) add(visible[slot])
+            }
+        }
+    }
+
+    /** Follow selection identity; an active dismissal selects next, then previous. */
+    fun selectAfterDismiss(before: List<UUID>, selected: UUID?, survivors: List<UUID>): UUID? {
+        if (selected in survivors) return selected
+        val at = before.indexOf(selected)
+        return before.drop(at + 1).firstOrNull { it in survivors }
+            ?: before.take(at.coerceAtLeast(0)).lastOrNull { it in survivors }
+            ?: survivors.firstOrNull()
+    }
 
     // --- Spec 6.2 per-tab Desktop Site mode (pure-JVM). ---
     //

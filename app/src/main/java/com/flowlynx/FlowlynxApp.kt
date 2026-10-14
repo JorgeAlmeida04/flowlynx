@@ -277,9 +277,22 @@ class FlowlynxApp : Application() {
     )
 
     private val pendingDismissals = mutableListOf<PendingDismissEntry>()
+    private data class DismissWorkspaceOrder(var ids: List<UUID>, var priorActiveId: UUID?)
+    private val pendingWorkspaceOrders = mutableMapOf<UUID, DismissWorkspaceOrder>()
     private var pendingBatchEpoch: Long = 0L
     @Volatile private var pendingExpiryUptime: Long = 0L
     private var pendingTimerJob: Job? = null
+    private var pendingDismissStorageTail: Job? = null
+
+    /** Preserve Main command order when marker writers start on different IO workers. */
+    private fun enqueuePendingDismissStorage(work: suspend () -> Unit) {
+        requireMainThread()
+        val predecessor = pendingDismissStorageTail?.takeUnless { it.isCompleted }
+        pendingDismissStorageTail = metadataScope.launch {
+            predecessor?.join()
+            work()
+        }
+    }
 
     /** Visible pending count for the single rolling Snackbar. */
     fun pendingDismissCount(): Int = pendingDismissals.size
@@ -1163,7 +1176,7 @@ class FlowlynxApp : Application() {
         val payload = buildMetadataSnapshotPayload() ?: return
         val (snapshot, activeId) = payload
         val ownershipEpoch = metadataRepository?.snapshotOwnershipEpoch() ?: return
-        metadataScope.launch {
+        enqueuePendingDismissStorage {
             runCatching {
                 tabCoordinator.serialized {
                     if (metadataRepository?.snapshotOwnershipEpoch() == ownershipEpoch) {
@@ -2941,6 +2954,7 @@ class FlowlynxApp : Application() {
             )
             workspace.tabs.add(fresh)
             workspace.activeTabIndex = workspace.tabs.lastIndex
+            pendingWorkspaceOrders[workspace.id]?.priorActiveId = fresh.id
             tab = fresh
         }
         val session = ensureSessionForTab(workspace, tab)
@@ -3207,6 +3221,7 @@ class FlowlynxApp : Application() {
         )
         workspace.tabs.add(newTab)
         workspace.activeTabIndex = workspace.tabs.lastIndex
+        pendingWorkspaceOrders[workspace.id]?.priorActiveId = newTab.id
         newTab.lastActiveSeq = ++activeSeq
         notifyToolbarState()
         persistMetadataSnapshot()
@@ -3262,6 +3277,7 @@ class FlowlynxApp : Application() {
             workspace.tabs.add(duplicate)
             workspace.activeTabIndex = workspace.tabs.lastIndex
         }
+        pendingWorkspaceOrders[workspace.id]?.priorActiveId = duplicate.id
         duplicate.lastActiveSeq = ++activeSeq
         // Fresh same-context navigation using only the safe URL (no history/form/scroll).
         val session = ensureSessionForTab(workspace, duplicate)
@@ -3539,6 +3555,7 @@ class FlowlynxApp : Application() {
                 destWorkspace.tabs.add(destTab)
                 if (workspaces.getOrNull(workspaceIndex)?.id == destinationId) {
                     destWorkspace.activeTabIndex = destWorkspace.tabs.lastIndex
+                    pendingWorkspaceOrders[destWorkspace.id]?.priorActiveId = destTab.id
                 }
                 // Fence callbacks before invoking native close, which may itself emit delegates.
                 sourceTab.generation += 1
@@ -3803,6 +3820,7 @@ class FlowlynxApp : Application() {
             fresh.lastActiveSeq = ++activeSeq
             fresh
         }
+        pendingWorkspaceOrders[workspace.id]?.priorActiveId = target.id
         target.recoveryFallbackUrl = safe
         target.recoveryQuality = RecoveryQuality.RELOAD_ONLY
         target.loadFailed = false
@@ -3841,6 +3859,8 @@ class FlowlynxApp : Application() {
         if (newTabIndex !in workspace.tabs.indices) return
         val target = workspace.tabs[newTabIndex]
         if (target.pendingDelete || target.pendingDismiss) return
+        // Explicit selection supersedes the batch's prior selection; automatic close fallback does not.
+        pendingWorkspaceOrders[workspace.id]?.priorActiveId = target.id
         if (workspace.activeTabIndex in workspace.tabs.indices) {
             if (newTabIndex == workspace.activeTabIndex) return
             workspace.activeTabOrNull()?.let { previous ->
@@ -3976,6 +3996,15 @@ class FlowlynxApp : Application() {
     ) {
         requireMainThread()
         if (entries.isEmpty() || workspace.id in movingWorkspaceIds) return
+        if (pendingDismissals.isNotEmpty() &&
+            tabCoordinator.isUndoExpired(android.os.SystemClock.elapsedRealtime(), pendingExpiryUptime)
+        ) commitPendingDismissals()
+        val selectedId = workspace.activeTabOrNull()?.id
+        val beforeIds = workspace.tabs.map { it.id }
+        val order = pendingWorkspaceOrders.getOrPut(workspace.id) {
+            DismissWorkspaceOrder(beforeIds, selectedId)
+        }
+        order.ids = tabCoordinator.extendDismissOrder(order.ids, beforeIds)
         // Rolling batch continues: same epoch, reset window. First dismissal
         // after an empty batch starts a new epoch for commit-vs-undo fencing.
         if (pendingDismissals.isEmpty()) {
@@ -3986,7 +4015,7 @@ class FlowlynxApp : Application() {
         for ((tab, originalIndex) in sortedForRemoval) {
             val currentPos = workspace.tabs.indexOfFirst { it.id == tab.id }
             if (currentPos == -1) continue
-            val wasActive = currentPos == workspace.activeTabIndex
+            val wasActive = tab.id == selectedId
             // Hold: hide without generation bump; live session retained.
             tab.pendingDismiss = true
             // Earlier dismiss command pauses playback and releases pin/wake-lock
@@ -4010,10 +4039,13 @@ class FlowlynxApp : Application() {
             if (tabCoordinator.shouldPersistPendingDismiss(tab.isPrivate)) {
                 val tabId = tab.id.toString()
                 val wsId = workspace.id.toString()
-                metadataScope.launch {
+                val repository = metadataRepository
+                enqueuePendingDismissStorage {
                     runCatching {
                         tabCoordinator.serialized {
-                            metadataRepository?.markTabPendingDismiss(tabId, wsId, originalIndex)
+                            // Preserve the recorded command before its snapshot, even if Main
+                            // has already queued Undo/commit; their ordered cleanup follows it.
+                            repository?.markTabPendingDismiss(tabId, wsId, originalIndex)
                         }
                     }
                 }
@@ -4025,21 +4057,10 @@ class FlowlynxApp : Application() {
                 }
             }
         }
-        // Active pointer after removal: adjacent select, or empty workspace.
-        if (workspace.tabs.isEmpty()) {
-            workspace.activeTabIndex = 0
-        } else {
-            workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(workspace.tabs.indices)
-            // If the active tab was dismissed, adjacent selection takes over.
-            val active = workspace.activeTabOrNull()
-            if (active != null) {
-                active.lastActiveSeq = ++activeSeq
-                try {
-                    active.session?.setActive(true)
-                } catch (_: Exception) {
-                }
-            }
-        }
+        val survivorId = tabCoordinator.selectAfterDismiss(beforeIds, selectedId, workspace.tabs.map { it.id })
+        workspace.activeTabIndex = workspace.tabs.indexOfFirst { it.id == survivorId }.coerceAtLeast(0)
+        if (survivorId != selectedId) workspace.activeTabOrNull()?.lastActiveSeq = ++activeSeq
+        activateForeground()
         notifyToolbarState()
         persistMetadataSnapshot()
         uiCallbacks?.onUrlChanged(workspace.activeTabOrNull()?.currentUrl ?: "")
@@ -4054,22 +4075,21 @@ class FlowlynxApp : Application() {
         pendingExpiryUptime = android.os.SystemClock.elapsedRealtime() +
             TabSessionCoordinator.UNDO_WINDOW_MILLIS
         val epochAtSchedule = pendingBatchEpoch
+        val deadlineAtSchedule = pendingExpiryUptime
         pendingTimerJob = metadataScope.launch {
             delay(TabSessionCoordinator.UNDO_WINDOW_MILLIS)
-            // Monotonic expiry: stale schedules (reset by a newer dismissal
-            // or won by Undo) must not commit.
-            if (epochAtSchedule != pendingBatchEpoch) return@launch
-            if (!tabCoordinator.shouldCommitPending(
-                    wasUndone = pendingDismissals.isEmpty(),
-                    epochStale = epochAtSchedule != pendingBatchEpoch,
-                )
-            ) {
-                return@launch
-            }
             withContext(Dispatchers.Main) {
-                runCatching { commitPendingDismissals() }
+                expirePendingDismissals(epochAtSchedule, deadlineAtSchedule)
             }
         }
+    }
+
+    /** Recheck the rolling window on Main, after any queued dismissal or Undo. */
+    internal fun expirePendingDismissals(epoch: Long, deadline: Long) {
+        requireMainThread()
+        if (epoch != pendingBatchEpoch || deadline != pendingExpiryUptime || pendingDismissals.isEmpty()) return
+        if (!tabCoordinator.isUndoExpired(android.os.SystemClock.elapsedRealtime(), deadline)) return
+        commitPendingDismissals()
     }
 
     /**
@@ -4082,6 +4102,10 @@ class FlowlynxApp : Application() {
     fun undoPendingDismissals() {
         requireMainThread()
         if (pendingDismissals.isEmpty()) return
+        if (tabCoordinator.isUndoExpired(android.os.SystemClock.elapsedRealtime(), pendingExpiryUptime)) {
+            commitPendingDismissals()
+            return
+        }
         // Fence: invalidate in-flight commit work so stale expiry cannot delete.
         tabCoordinator.invalidateDismissBatch()
         pendingBatchEpoch = tabCoordinator.currentDismissEpoch()
@@ -4092,72 +4116,37 @@ class FlowlynxApp : Application() {
         pendingDismissals.clear()
         // Group per workspace to preserve saved relative order per list.
         val byWorkspace = batch.groupBy { it.workspaceId }
-        var firstRestoredOverall: Tab? = null
-        var emptiedActiveOverall: Tab? = null
         for ((workspaceId, holds) in byWorkspace) {
             val workspace = workspaces.firstOrNull { it.id == workspaceId } ?: continue
             val hadVisible = workspace.tabs.isNotEmpty()
             val currentActiveId = workspace.activeTabOrNull()?.id
-            val sorted = holds.sortedBy { it.originalIndex }
-            if (firstRestoredOverall == null) firstRestoredOverall = sorted.firstOrNull()?.tab
-            val emptiedActive = sorted.firstOrNull { it.wasActive }?.tab
-            if (!hadVisible && emptiedActive != null && emptiedActiveOverall == null) {
-                emptiedActiveOverall = emptiedActive
+            val saved = pendingWorkspaceOrders[workspaceId]
+            val order = tabCoordinator.extendDismissOrder(saved?.ids ?: holds.map { it.tab.id }, workspace.tabs.map { it.id })
+            val byId = holds.associateBy { it.tab.id }
+            val restoredIds = tabCoordinator.restoreDismissedOrder(order, workspace.tabs.map { it.id }, byId.keys)
+            val visibleById = workspace.tabs.associateBy { it.id }
+            workspace.tabs.clear()
+            for (id in restoredIds) {
+                val held = byId[id]?.tab
+                if (held != null) held.pendingDismiss = false
+                workspace.tabs.add(held ?: visibleById.getValue(id))
             }
-            // Compute insertion indices in sorted order (pure-JVM math).
-            val originals = sorted.map { it.originalIndex }
-            val insertions = tabCoordinator.computeRestoreIndices(originals, workspace.tabs.size)
-            sorted.forEachIndexed { i, hold ->
-                val tab = hold.tab
-                tab.pendingDismiss = false
-                // Live keeps live state (deactivated while hidden); evicted
-                // stays suspended until explicit select (no pre-open
-                // navigation/restore/attach, no audio resume).
-                try {
-                    tab.session?.setActive(false)
-                } catch (_: Exception) {
-                }
-                val at = insertions.getOrNull(i)?.coerceIn(0, workspace.tabs.size)
-                    ?: workspace.tabs.size
-                workspace.tabs.add(at, tab)
-            }
-            // Active selection: preserve newer selection, or reselect prior
-            // active when the workspace was emptied.
-            if (hadVisible) {
-                if (currentActiveId != null) {
-                    val pos = workspace.tabs.indexOfFirst { it.id == currentActiveId }
-                    if (pos != -1) workspace.activeTabIndex = pos
-                }
-            } else {
-                val reselectId = tabCoordinator.selectActiveOnUndo(
-                    currentActiveId = currentActiveId,
-                    hadVisibleBeforeUndo = false,
-                    emptiedActiveId = emptiedActive?.id,
-                    firstRestoredId = sorted.firstOrNull()?.tab?.id,
-                )
-                if (reselectId != null) {
-                    val pos = workspace.tabs.indexOfFirst { it.id == reselectId }
-                    if (pos != -1) {
-                        workspace.activeTabIndex = pos
-                        workspace.tabs[pos].lastActiveSeq = ++activeSeq
-                        try {
-                            workspace.tabs[pos].session?.setActive(true)
-                        } catch (_: Exception) {
-                        }
-                    }
-                }
-            }
-            workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(
-                0, maxOf(0, workspace.tabs.size - 1),
+            val reselectId = tabCoordinator.selectActiveOnUndo(
+                currentActiveId, hadVisible, saved?.priorActiveId,
+                restoredIds.firstOrNull { it in byId },
             )
+            workspace.activeTabIndex = workspace.tabs.indexOfFirst { it.id == reselectId }.coerceAtLeast(0)
+            if (!hadVisible) workspace.activeTabOrNull()?.lastActiveSeq = ++activeSeq
         }
-        // Clear durable standard holds; private holds were RAM-only.
+        pendingWorkspaceOrders.clear()
+        // Clear durable standard holds in order before any subsequent dismissal marker.
         val standardIds = batch.filterNot { it.tab.isPrivate }.map { it.tab.id.toString() }
         if (standardIds.isNotEmpty()) {
-            metadataScope.launch {
+            val repository = metadataRepository
+            enqueuePendingDismissStorage {
                 runCatching {
                     tabCoordinator.serialized {
-                        metadataRepository?.clearPendingDismisses(standardIds)
+                        repository?.clearPendingDismisses(standardIds)
                     }
                 }
             }
@@ -4197,6 +4186,7 @@ class FlowlynxApp : Application() {
         val committing = pendingDismissals.toList()
         val commitEpoch = pendingBatchEpoch
         pendingDismissals.clear()
+        pendingWorkspaceOrders.clear()
         pendingTimerJob?.cancel()
         pendingTimerJob = null
         pendingExpiryUptime = 0L
@@ -4246,7 +4236,7 @@ class FlowlynxApp : Application() {
                 pendingCheckpoints.remove(pid)
             }
             if (standard.isNotEmpty()) {
-                metadataScope.launch {
+                enqueuePendingDismissStorage {
                     runCatching {
                         tabCoordinator.serialized {
                             for (hold in standard) {
@@ -4584,6 +4574,7 @@ class FlowlynxApp : Application() {
             dropTabPreview(entry.tab.id)
         }
         pendingDismissals.removeAll { it.workspaceId == workspaceId }
+        pendingWorkspaceOrders.remove(workspaceId)
         workspaces.removeAt(position)
         // Fence served its purge purpose; release it so the id cannot leak
         // into future writer decisions. Callers drop the closed id from any
@@ -5018,6 +5009,7 @@ class FlowlynxApp : Application() {
         for (tabId in victimTabIds) dropTabPreview(tabId)
         // Workspace deletes carry no tab Undo window: drop holds outright.
         pendingDismissals.removeAll { it.workspaceId == workspaceId }
+        pendingWorkspaceOrders.remove(workspaceId)
         // Spec 6.3: the deleted workspace's overrides die with it (durable
         // rows fall to the coordinated cascade below).
         permissionDecisionCache.keys.removeAll { it.workspaceId == wsId }
@@ -5718,23 +5710,14 @@ class FlowlynxApp : Application() {
 
     fun activateForeground() {
         requireMainThread()
-        if (workspaces.isEmpty()) return
-        val foreground = activeTabOrNull()?.session ?: return
-        for (workspace in workspaces) {
-            for (tab in workspace.tabs) {
-                val sess = tab.session ?: continue
-                if (sess != foreground) {
-                    try {
-                        sess.setActive(false)
-                    } catch (_: Exception) {
-                    }
-                }
-            }
+        val foreground = if (workspaces.isEmpty()) null else activeTabOrNull()?.session
+        val sessions = (workspaces.flatMap { it.tabs } + pendingDismissals.map { it.tab })
+            .mapNotNull { it.session }.distinct()
+        // Empty and suspended foregrounds also deactivate all resident/held sessions.
+        for (session in sessions) {
+            if (session !== foreground) runCatching { session.setActive(false) }
         }
-        try {
-            foreground.setActive(true)
-        } catch (_: Exception) {
-        }
+        if (foreground != null) runCatching { foreground.setActive(true) }
     }
 
     fun visibleTabCount(): Int = try {

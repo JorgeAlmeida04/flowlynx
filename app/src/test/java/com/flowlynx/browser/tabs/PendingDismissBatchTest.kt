@@ -40,15 +40,60 @@ class PendingDismissBatchTest {
         assertFalse(c.isUndoExpired(14_000L, rolled))
     }
 
-    @Test
-    fun restore_preservesSavedRelativeOrder() {
-        val c = coordinator()
-        // Dismissed B(1) then C(2) out of [A,B,C,D]; visible [A,D].
-        val indices = c.computeRestoreIndices(listOf(2, 1), 2)
-        assertEquals(listOf(1, 2), indices)
-        // Dismissed A(0) and D(3); visible [B,C].
-        assertEquals(listOf(0, 3), c.computeRestoreIndices(listOf(3, 0), 2))
-        assertEquals(listOf(0, 1, 2), c.sortedRestoreOrder(listOf(2, 0, 1)))
+    private val a = UUID.randomUUID()
+    private val b = UUID.randomUUID()
+    private val c = UUID.randomUUID()
+    private val d = UUID.randomUUID()
+
+    @Test fun rollingShortenedListClosesRetainIdentityOrder() {
+        val coordinator = coordinator()
+        val original = listOf(a, b, c, d)
+        for (dismissals in listOf(listOf(b, c), listOf(c, b), listOf(d, a, c, b))) {
+            val visible = original.toMutableList()
+            var saved = emptyList<UUID>()
+            val held = mutableSetOf<UUID>()
+            for (id in dismissals) {
+                saved = coordinator.extendDismissOrder(saved, visible)
+                // Production removes from the already shortened list.
+                visible.removeAt(visible.indexOf(id))
+                held.add(id)
+            }
+            assertEquals(original, coordinator.restoreDismissedOrder(saved, visible, held))
+        }
+    }
+
+    @Test fun insertedTabsAndVisibleReorderKeepTheirCurrentOrder() {
+        val coordinator = coordinator()
+        val fresh = UUID.randomUUID()
+        val saved = coordinator.extendDismissOrder(listOf(a, b, c, d), listOf(a, fresh, d))
+        assertEquals(listOf(a, b, c, fresh, d),
+            coordinator.restoreDismissedOrder(saved, listOf(a, fresh, d), setOf(b, c)))
+        val reordered = coordinator.restoreDismissedOrder(saved, listOf(d, fresh, a), setOf(b, c))
+        assertEquals(listOf(d, fresh, a), reordered.filterNot { it == b || it == c })
+        assertTrue(reordered.indexOf(b) < reordered.indexOf(c))
+        // New batch captures current identities, with no previous batch metadata.
+        assertEquals(reordered, coordinator.restoreDismissedOrder(reordered, reordered.filterNot { it == d }, setOf(d)))
+    }
+
+    @Test fun reorderedAnchorsCannotReverseHeldOrder() {
+        val e = UUID.randomUUID()
+        val restored = coordinator().restoreDismissedOrder(listOf(a, b, c, d, e), listOf(e, c, a), setOf(b, d))
+        assertEquals(listOf(e, c, a), restored.filterNot { it == b || it == d })
+        assertEquals(listOf(b, d), restored.filter { it == b || it == d })
+    }
+
+    @Test(timeout = 2000) fun largeFullyDismissedBatchRestoresInLinearOrder() {
+        val original = List(20_000) { UUID(0L, it.toLong()) }
+        assertEquals(original, coordinator().restoreDismissedOrder(original, emptyList(), original.toSet()))
+    }
+
+    @Test fun selectionFollowsIdentityAndAdjacentSurvivor() {
+        val coordinator = coordinator()
+        val before = listOf(a, b, c)
+        assertEquals(b, coordinator.selectAfterDismiss(before, b, listOf(b, c)))
+        assertEquals(c, coordinator.selectAfterDismiss(before, b, listOf(a, c)))
+        assertEquals(a, coordinator.selectAfterDismiss(before, c, listOf(a)))
+        assertNull(coordinator.selectAfterDismiss(before, b, emptyList()))
     }
 
     @Test
