@@ -141,13 +141,10 @@ class PermissionStore(
      * Drop every override for a workspace (workspace delete/purge path).
      * Private RAM entries for the workspace are dropped too.
      */
-    suspend fun clearWorkspace(workspaceId: String) = withContext(ioDispatcher) {
+    suspend fun clearWorkspace(workspaceId: String, isPrivate: Boolean = false) = withContext(ioDispatcher) {
         writeGate.withLock {
+            if (!isPrivate) dao.deletePermissionsForWorkspace(workspaceId)
             privateOverrides.keys.removeAll { it.first == workspaceId }
-            try {
-                dao.deletePermissionsForWorkspace(workspaceId)
-            } catch (_: Exception) {
-            }
         }
     }
 

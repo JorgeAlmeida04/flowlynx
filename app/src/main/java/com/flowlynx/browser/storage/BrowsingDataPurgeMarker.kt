@@ -11,7 +11,7 @@ import androidx.room.PrimaryKey
  * global scope), category bitmask (see [BrowsingDataPurge]), order-neutral
  * timestamps, and a retry counter. No URLs, titles, or browsing state.
  *
- * A marker is written before durable purge cleanup runs and replayed before
+ * A marker is committed before session retirement or engine/local deletion and replayed before
  * tabs are exposed: an interrupted purge finishes its invalidation (history
  * URLs, checkpoint/temp files, permission overrides) before affected tabs
  * can be shown, and stale state can never restore removed data. Success

@@ -50,7 +50,8 @@ class MetadataRepository(
                               destination: TabEntity?, now: Long = System.currentTimeMillis()): Boolean =
         withContext(ioDispatcher) {
             writeGate.withLock {
-                if (sourceId in retiredTabIds) return@withLock false
+                if (sourceId in retiredTabIds || hasPurgeObligation(sourceWorkspaceId) ||
+                    (destination != null && hasPurgeObligation(destination.workspaceId))) return@withLock false
                 val row = destination?.let {
                     require(SafeNavigationUrl.produce(it.safeUrl) != null)
                     sanitized(it.copy(checkpointRevision = 0, checkpointSequence = 0))
@@ -99,7 +100,7 @@ class MetadataRepository(
     suspend fun saveTab(tab: TabEntity, isPrivate: Boolean = false) = withContext(ioDispatcher) {
         if (shouldRejectPrivateWrite(isPrivate)) return@withContext
         writeGate.withLock {
-            if (tab.id in retiredTabIds || dao.getDeletionMarker(tab.id) != null) return@withLock
+            if (tab.id in retiredTabIds || dao.getDeletionMarker(tab.id) != null || hasPurgeObligation(tab.workspaceId)) return@withLock
             val prior = dao.getTab(tab.id)?.takeIf { it.workspaceId == tab.workspaceId }
             val row = if (prior != null) tab.copy(checkpointRevision = prior.checkpointRevision,
                 checkpointSequence = prior.checkpointSequence) else tab.copy(checkpointRevision = 0, checkpointSequence = 0)
@@ -114,7 +115,7 @@ class MetadataRepository(
                 val row = dao.getTab(tabId) ?: return@withLock null
                 if (row.workspaceId != workspaceId || row.checkpointRevision != expected ||
                     dao.getDeletionMarker(tabId) != null || dao.getPendingDismiss(tabId) != null ||
-                    dao.getWorkspaceMarker(workspaceId) != null) return@withLock null
+                    dao.getWorkspaceMarker(workspaceId) != null || hasPurgeObligation(workspaceId)) return@withLock null
                 if (maxOf(row.checkpointSequence, row.checkpointRevision) == Long.MAX_VALUE) return@withLock null
                 val next = maxOf(row.checkpointSequence, row.checkpointRevision) + 1
                 dao.upsertTab(row.copy(checkpointSequence = next))
@@ -130,7 +131,7 @@ class MetadataRepository(
             if (row.workspaceId != workspaceId || row.checkpointRevision != expected ||
                 row.checkpointSequence != revision || revision <= expected ||
                 dao.getDeletionMarker(tabId) != null || dao.getPendingDismiss(tabId) != null ||
-                dao.getWorkspaceMarker(workspaceId) != null) return@withLock false
+                dao.getWorkspaceMarker(workspaceId) != null || hasPurgeObligation(workspaceId)) return@withLock false
             dao.upsertTab(row.copy(checkpointRevision = revision))
             true
         }
@@ -193,7 +194,7 @@ class MetadataRepository(
         if (shouldRejectPrivateWrite(isPrivate)) return@withContext emptyList()
         writeGate.withLock {
             // Reject the whole stale snapshot, including omissions of new destinations.
-            if (expectedOwnershipEpoch != ownershipEpoch) return@withLock emptyList()
+            if (expectedOwnershipEpoch != ownershipEpoch || hasPurgeObligation(workspaceId)) return@withLock emptyList()
             // Holds are authoritative. A failed read must abort before any replacement
             // can erase hidden Undo rows or their committed checkpoint authority.
             val pending = dao.listAllPendingDismisses().filter { it.workspaceId == workspaceId }
@@ -622,16 +623,28 @@ class MetadataRepository(
     ) = withContext(ioDispatcher) {
         if (shouldRejectPrivateWrite(isPrivate)) return@withContext
         writeGate.withLock {
-            val priorAttempts = try {
-                dao.getPurgeMarker(scopeKey)?.attempts
-            } catch (_: Exception) {
-                null
-            }
-            dao.upsertPurgeMarker(
-                BrowsingDataPurgeMarker(scopeKey, categoriesBits, now, attempts = priorAttempts ?: 0),
-            )
+            val prior = dao.getPurgeMarker(scopeKey)
+            val marker = BrowsingDataPurgeMarker(scopeKey, categoriesBits or (prior?.categories ?: 0),
+                prior?.createdAt ?: now, attempts = prior?.attempts ?: 0)
+            dao.upsertPurgeMarker(marker)
+            ownershipEpoch += 1
+
         }
     }
+
+    /** Completed global categories also settle only the covered bits of older scoped obligations. */
+    internal suspend fun completeBrowsingDataPurge(scopeKey: String, completedBits: Int): List<BrowsingDataPurgeMarker> =
+        withContext(ioDispatcher) {
+            writeGate.withLock {
+                for (marker in dao.listPurgeMarkers().sortedBy { if (it.id == BrowsingDataPurge.ALL_SCOPE_KEY) 1 else 0 }) {
+                    if (scopeKey != BrowsingDataPurge.ALL_SCOPE_KEY && marker.id != scopeKey) continue
+                    val remaining = marker.categories and completedBits.inv()
+                    if (remaining == 0) dao.deletePurgeMarker(marker.id)
+                    else if (remaining != marker.categories) dao.upsertPurgeMarker(marker.copy(categories = remaining))
+                }
+                dao.listPurgeMarkers()
+            }
+        }
 
     suspend fun clearBrowsingDataPurgeMarker(scopeKey: String) = withContext(ioDispatcher) {
         writeGate.withLock { dao.deletePurgeMarker(scopeKey) }
@@ -643,14 +656,26 @@ class MetadataRepository(
 
     suspend fun listBrowsingDataPurgeMarkers(): List<BrowsingDataPurgeMarker> =
         withContext(ioDispatcher) {
-            writeGate.withLock {
-                try {
-                    dao.listPurgeMarkers()
-                } catch (_: Exception) {
-                    emptyList()
-                }
+            writeGate.withLock { dao.listPurgeMarkers() }
+        }
+
+    private suspend fun hasPurgeObligation(workspaceId: String): Boolean =
+        dao.getPurgeMarker(workspaceId) != null || dao.getPurgeMarker(BrowsingDataPurge.ALL_SCOPE_KEY) != null
+
+    /** Strict structural union includes rows hidden by Undo and retired move/close owners. */
+    suspend fun purgeInventory(scopeKey: String): Set<BrowsingDataPurge.PurgeRow> = withContext(ioDispatcher) {
+        writeGate.withLock {
+            val ids = if (scopeKey == BrowsingDataPurge.ALL_SCOPE_KEY) dao.listWorkspaces().map { it.id }
+                else listOf(scopeKey)
+            buildSet {
+                ids.forEach { workspace -> dao.listTabs(workspace).forEach { add(BrowsingDataPurge.PurgeRow(workspace, it.id)) } }
+                dao.listAllPendingDismisses().filter { scopeKey == BrowsingDataPurge.ALL_SCOPE_KEY || it.workspaceId == scopeKey }
+                    .forEach { add(BrowsingDataPurge.PurgeRow(it.workspaceId, it.id)) }
+                dao.listAllDeletionMarkers().filter { scopeKey == BrowsingDataPurge.ALL_SCOPE_KEY || it.workspaceId == scopeKey }
+                    .forEach { add(BrowsingDataPurge.PurgeRow(it.workspaceId, it.id)) }
             }
         }
+    }
 
     /**
      * Blank safe-URL fallbacks for one purge scope. Rows are preserved;

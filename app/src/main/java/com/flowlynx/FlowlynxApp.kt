@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -57,8 +58,6 @@ import org.mozilla.geckoview.MediaSession
 import java.io.File
 import java.util.Collections
 import java.util.UUID
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class FlowlynxApp : Application() {
@@ -285,12 +284,24 @@ class FlowlynxApp : Application() {
     private var pendingDismissStorageTail: Job? = null
 
     /** Preserve Main command order when marker writers start on different IO workers. */
-    private fun enqueuePendingDismissStorage(work: suspend () -> Unit) {
+    private fun enqueuePendingDismissStorage(
+        onCancelledBeforeStart: suspend () -> Unit = {},
+        work: suspend () -> Unit,
+    ) {
         requireMainThread()
         val predecessor = pendingDismissStorageTail?.takeUnless { it.isCompleted }
-        pendingDismissStorageTail = metadataScope.launch {
-            predecessor?.join()
-            work()
+        pendingDismissStorageTail = metadataScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            var started = false
+            try {
+                withContext(Dispatchers.IO) {
+                    predecessor?.join()
+                    coroutineContext.ensureActive()
+                    started = true
+                    work()
+                }
+            } finally {
+                if (!started) withContext(NonCancellable) { onCancelledBeforeStart() }
+            }
         }
     }
 
@@ -845,7 +856,7 @@ class FlowlynxApp : Application() {
             replayWorkspaceDeletionsBeforeExpose()
         }
         tabCoordinator.registerStartupHandler("browsing-data-purge-markers") {
-            replayBrowsingDataPurgeMarkersBeforeExpose()
+            replayBrowsingDataPurgeMarkersAlreadyLocked()
         }
         tabCoordinator.registerStartupHandler("tab-deletion-markers") {
             replayDeletionMarkersBeforeExpose()
@@ -880,7 +891,7 @@ class FlowlynxApp : Application() {
                 appPreferences?.ensureActiveWorkspacePointer(seed?.id?.toString())
             }
             hydrateWorkspacesFromMetadata()
-            // Each replay handler owns its admission lock; do not nest it.
+            // The dispatcher owns admission; registered handlers must use already-locked bodies.
             tabCoordinator.replayStartupHandlers()
             resolveStartupPointersAndSelect()
             val knownTabs = workspaces.filterNot { it.isPrivate }
@@ -1173,8 +1184,11 @@ class FlowlynxApp : Application() {
             metadataSnapshotDeferred = true
             return
         }
+        if (purgingWorkspaceIds.isNotEmpty()) metadataSnapshotDeferred = true
         val payload = buildMetadataSnapshotPayload() ?: return
-        val (snapshot, activeId) = payload
+        val (allSnapshot, allActiveId) = payload
+        val snapshot = allSnapshot.filterNot { UUID.fromString(it.id) in purgingWorkspaceIds }
+        val activeId = allActiveId?.takeUnless { UUID.fromString(it) in purgingWorkspaceIds }
         val ownershipEpoch = metadataRepository?.snapshotOwnershipEpoch() ?: return
         enqueuePendingDismissStorage {
             runCatching {
@@ -1266,6 +1280,7 @@ class FlowlynxApp : Application() {
         if (repository.snapshotOwnershipEpoch() != ownershipEpoch) return
         val preferences = appPreferences
         snapshot.forEach { persisted ->
+            if (UUID.fromString(persisted.id) in purgingWorkspaceIds) return@forEach
             val rowIds = repository.saveWorkspaceSnapshot(
                 persisted.id,
                 persisted.name,
@@ -1283,7 +1298,8 @@ class FlowlynxApp : Application() {
             } ?: rowIds.firstOrNull()
             preferences?.setActiveTabId(persisted.id, activeRowId, isPrivate = false)
         }
-        if (activeId != null) preferences?.setActiveWorkspaceId(activeId, isPrivate = false)
+        if (activeId != null && UUID.fromString(activeId) !in purgingWorkspaceIds)
+            preferences?.setActiveWorkspaceId(activeId, isPrivate = false)
     }
 
     fun ensureDefaultWorkspace() {
@@ -1335,6 +1351,7 @@ class FlowlynxApp : Application() {
 
     fun createNewSession(contextId: UUID, owner: Tab? = null, isPrivate: Boolean = false): GeckoSession {
         requireMainThread()
+        check(contextId !in purgingWorkspaceIds) { "Workspace purge unresolved" }
         // Private isolation: stable UUID contextId plus usePrivateMode(true)
         // configured before open(runtime). In-place conversion is forbidden:
         // privacy comes from the owner tab or the explicit flag, never mutated later.
@@ -1376,7 +1393,7 @@ class FlowlynxApp : Application() {
                 val (workspace, tabIndex) = findTab(sess)
                 if (workspace != null && tabIndex != -1) {
                     // Fenced workspace: stale callback after delete is rejected.
-                    if (tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return
+                    if (tabCoordinator.isWorkspaceFenced(workspace.id.toString()) || workspace.id in purgingWorkspaceIds) return
                     val tab = workspace.tabs[tabIndex]
                     // Generation gate: stale callbacks after close are rejected.
                     if (tab.pendingDelete || tab.pendingDismiss) return
@@ -1449,7 +1466,7 @@ class FlowlynxApp : Application() {
             override fun onTitleChange(sess: GeckoSession, title: String?) {
                 val (workspace, tabIndex) = findTab(sess)
                 if (workspace != null && tabIndex != -1) {
-                    if (tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return
+                    if (tabCoordinator.isWorkspaceFenced(workspace.id.toString()) || workspace.id in purgingWorkspaceIds) return
                     val tab = workspace.tabs[tabIndex]
                     if (tab.pendingDelete || tab.pendingDismiss) return
                     if (ownerId != null && tab.id != ownerId) return
@@ -1482,7 +1499,7 @@ class FlowlynxApp : Application() {
                 val (workspace, tabIndex) = findTab(sess)
                 val tab = if (workspace != null && tabIndex != -1) {
                     // Fenced workspace: stale snapshot after delete is rejected.
-                    if (tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return
+                    if (tabCoordinator.isWorkspaceFenced(workspace.id.toString()) || workspace.id in purgingWorkspaceIds) return
                     workspace.tabs[tabIndex]
                 } else {
                     return
@@ -1507,7 +1524,7 @@ class FlowlynxApp : Application() {
                 // onLoadError (default-block there).
                 val (workspace, tabIndex) = findTab(sess)
                 if (workspace != null && tabIndex != -1) {
-                    if (tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return
+                    if (tabCoordinator.isWorkspaceFenced(workspace.id.toString()) || workspace.id in purgingWorkspaceIds) return
                     val tab = workspace.tabs[tabIndex]
                     if (tab.pendingDelete || tab.pendingDismiss) return
                     if (ownerId != null && tab.id != ownerId) return
@@ -1754,7 +1771,7 @@ class FlowlynxApp : Application() {
             return
         }
         val workspaceId = workspace.id.toString()
-        if (tabCoordinator.isWorkspaceFenced(workspaceId)) {
+        if (tabCoordinator.isWorkspaceFenced(workspaceId) || workspace.id in purgingWorkspaceIds) {
             deny()
             return
         }
@@ -1928,7 +1945,7 @@ class FlowlynxApp : Application() {
         val found = findTabById(request.tabId) ?: run { deny(); return }
         val workspace = found.first
         val tab = found.second
-        if (workspace.id.toString() != request.workspaceId) {
+        if (workspace.id.toString() != request.workspaceId || workspace.id in purgingWorkspaceIds) {
             deny()
             return
         }
@@ -1964,17 +1981,10 @@ class FlowlynxApp : Application() {
                     permissionDecisionCache[scopeKey(request.workspaceId, request.origin, cap, request.isPrivate)] =
                         SitePermissions.Decision.ALLOW
                 }
-                metadataScope.launch {
-                    runCatching {
-                        tabCoordinator.serialized {
-                            val store = permissionStore ?: return@serialized
-                            for (cap in request.capabilities) {
-                                store.save(
-                                    request.workspaceId, request.origin, cap,
-                                    SitePermissions.Decision.ALLOW, isPrivate = request.isPrivate,
-                                )
-                            }
-                        }
+                enqueuePermissionPublication(request.workspaceId) { store ->
+                    for (cap in request.capabilities) {
+                        store.save(request.workspaceId, request.origin, cap,
+                            SitePermissions.Decision.ALLOW, isPrivate = request.isPrivate)
                     }
                 }
                 activePermissionGrants.getOrPut(request.tabId) { mutableSetOf() }
@@ -1986,22 +1996,34 @@ class FlowlynxApp : Application() {
                     permissionDecisionCache[scopeKey(request.workspaceId, request.origin, cap, request.isPrivate)] =
                         SitePermissions.Decision.BLOCK
                 }
-                metadataScope.launch {
-                    runCatching {
-                        tabCoordinator.serialized {
-                            val store = permissionStore ?: return@serialized
-                            for (cap in request.capabilities) {
-                                store.save(
-                                    request.workspaceId, request.origin, cap,
-                                    SitePermissions.Decision.BLOCK, isPrivate = request.isPrivate,
-                                )
-                            }
-                        }
+                enqueuePermissionPublication(request.workspaceId) { store ->
+                    for (cap in request.capabilities) {
+                        store.save(request.workspaceId, request.origin, cap,
+                            SitePermissions.Decision.BLOCK, isPrivate = request.isPrivate)
                     }
                 }
                 deny()
             }
             PromptChoice.CANCEL -> deny()
+        }
+    }
+
+    private val permissionPublicationEpochs = mutableMapOf<UUID, Long>()
+
+    private fun enqueuePermissionPublication(workspaceId: String, write: suspend (PermissionStore) -> Unit) {
+        requireMainThread()
+        val id = runCatching { UUID.fromString(workspaceId) }.getOrNull() ?: return
+        if (id in purgingWorkspaceIds) return
+        val epoch = permissionPublicationEpochs[id] ?: 0L
+        enqueuePendingDismissStorage {
+            runCatching {
+                tabCoordinator.serialized {
+                    val admissible = withContext(Dispatchers.Main) {
+                        (permissionPublicationEpochs[id] ?: 0L) == epoch
+                    }
+                    if (admissible) permissionStore?.let { write(it) }
+                }
+            }
         }
     }
 
@@ -2041,6 +2063,9 @@ class FlowlynxApp : Application() {
         tabId: UUID?,
         isPrivate: Boolean,
     ) {
+        requireMainThread()
+        val permissionOwnerId = runCatching { UUID.fromString(workspaceId) }.getOrNull() ?: return
+        if (permissionOwnerId in purgingWorkspaceIds) return
         val safeOrigin = origin?.let { SafeNavigationUrl.originOf(it) } ?: return
         val key = scopeKey(workspaceId, safeOrigin, capability, isPrivate)
         if (decision == null) {
@@ -2048,18 +2073,11 @@ class FlowlynxApp : Application() {
         } else {
             permissionDecisionCache[key] = decision
         }
-        metadataScope.launch {
-            runCatching {
-                tabCoordinator.serialized {
-                    val store = permissionStore ?: return@serialized
-                    if (decision == null) {
-                        store.reset(workspaceId, safeOrigin, capability, isPrivate)
-                    } else {
-                        store.save(workspaceId, safeOrigin, capability, decision, isPrivate = isPrivate)
-                    }
-                }
-            }
+        enqueuePermissionPublication(workspaceId) { store ->
+            if (decision == null) store.reset(workspaceId, safeOrigin, capability, isPrivate)
+            else store.save(workspaceId, safeOrigin, capability, decision, isPrivate = isPrivate)
         }
+
         // Allow (re)grants need no engine action; the next request auto-allows.
         // A fresh Allow also consumes any pending revoke suppression for this
         // tab/capability so the reload-triggered re-request is not wrongly
@@ -2510,7 +2528,7 @@ class FlowlynxApp : Application() {
         val (workspace, tab) = located
         return workspace.id == work.workspaceId && tab === work.owner &&
             tab.generation == work.generation && !tab.pendingDelete && !tab.pendingDismiss &&
-            !tab.isPrivate && !tabCoordinator.isWorkspaceFenced(work.workspaceId.toString()) &&
+            !tab.isPrivate && work.workspaceId !in purgingWorkspaceIds && !tabCoordinator.isWorkspaceFenced(work.workspaceId.toString()) &&
             (!requireRevision || tab.checkpointRevision == work.expectedRevision) &&
             (if (work.evictionDeadlineMillis == Long.MAX_VALUE) tab.session === work.sourceSession
              else tab.session == null)
@@ -2597,7 +2615,7 @@ class FlowlynxApp : Application() {
                 val live = located?.second
                 if (located?.first?.id != ownerWorkspaceId || live == null || live !== tab ||
                     live.pendingDelete || live.pendingDismiss || live.isPrivate != ownerPrivate ||
-                    tabCoordinator.isWorkspaceFenced(ownerWorkspaceId.toString()) ||
+                    tabCoordinator.isWorkspaceFenced(ownerWorkspaceId.toString()) || ownerWorkspaceId in purgingWorkspaceIds ||
                     live.generation != ownerGeneration || live.checkpointRevision != ownerRevision ||
                     live.session !== targetSession
                 ) {
@@ -2732,6 +2750,7 @@ class FlowlynxApp : Application() {
      * replacement opens only after the victim close completes.
      */
     private fun ensureSessionForTab(workspace: Workspace, tab: Tab): GeckoSession? {
+        if (workspace.id in purgingWorkspaceIds) return null
         if (tab.session != null || tab.pendingDelete || tab.pendingDismiss) return tab.session
         val bound = effectiveSessionBound()
         if (residentSessionCount() >= bound) {
@@ -2942,6 +2961,7 @@ class FlowlynxApp : Application() {
         requireMainThread()
         val target = resolveNavigationUrlForInput(input) ?: return
         var workspace = activeWorkspace()
+        if (workspace.id in purgingWorkspaceIds) return
         var tab = workspace.activeTabOrNull()
         if (tab == null) {
             // Empty workspace: create the entry, then navigate it.
@@ -3001,7 +3021,7 @@ class FlowlynxApp : Application() {
         requireMainThread()
         if (tab.pendingDelete || tab.pendingDismiss) return
         val (workspace, live) = findTabById(tab.id) ?: return
-        if (live !== tab || workspace.id in movingWorkspaceIds) return
+        if (live !== tab || workspace.id in movingWorkspaceIds || workspace.id in purgingWorkspaceIds) return
         if (tab.desktopSite == enabled) return
         tab.desktopSite = enabled
         if (tabCoordinator.shouldPersistDesktopSite(tab.isPrivate || workspace.isPrivate)) {
@@ -3133,6 +3153,7 @@ class FlowlynxApp : Application() {
 
     fun goBack() {
         requireMainThread()
+        if (activeWorkspace().id in purgingWorkspaceIds) return
         try {
             activeTabOrNull()?.session?.let { pendingRestores.remove(it); it.goBack() }
         } catch (_: Exception) {
@@ -3141,6 +3162,7 @@ class FlowlynxApp : Application() {
 
     fun goForward() {
         requireMainThread()
+        if (activeWorkspace().id in purgingWorkspaceIds) return
         try {
             activeTabOrNull()?.session?.let { pendingRestores.remove(it); it.goForward() }
         } catch (_: Exception) {
@@ -3484,7 +3506,8 @@ class FlowlynxApp : Application() {
         val sourceTab = found.second
         val destWorkspace = workspaces.firstOrNull { it.id == destinationId } ?: return false
         val safeUrl = SafeNavigationUrl.produce(sourceTab.currentUrl)
-        if (sourceTab.pendingDismiss || tabCoordinator.isWorkspaceFenced(sourceWorkspace.id.toString()) ||
+        if (sourceWorkspace.id in purgingWorkspaceIds || destinationId in purgingWorkspaceIds ||
+            sourceTab.pendingDismiss || tabCoordinator.isWorkspaceFenced(sourceWorkspace.id.toString()) ||
             !tabCoordinator.shouldCommitMove(
                 hasSafeUrl = safeUrl != null,
                 sameWorkspace = sourceWorkspace.id == destinationId,
@@ -4346,14 +4369,25 @@ class FlowlynxApp : Application() {
             File(sessionsDir(), "${tabId}.state.tmp"),
             File(filesDir, "sessions/${tabId}"),
             File(File(filesDir, "sessions"), "${tabId}.state"),
+            File(File(filesDir, "sessions"), "${tabId}.state.tmp"),
         )
         var succeeded = true
         for (artifact in artifacts) {
             val deleted = runCatching {
-                if (!artifact.exists()) true else {
-                    val removed = if (artifact.isDirectory) artifact.deleteRecursively() else artifact.delete()
-                    removed && !artifact.exists()
+                val path = artifact.toPath()
+                val attributes = try {
+                    java.nio.file.Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java,
+                        java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                } catch (_: java.nio.file.NoSuchFileException) { null }
+                if (attributes != null) {
+                    if (attributes.isDirectory) {
+                        // The walk does not follow links beyond this tab's owned directory.
+                        java.nio.file.Files.walk(path).use { paths ->
+                            paths.sorted(Comparator.reverseOrder()).forEach { java.nio.file.Files.delete(it) }
+                        }
+                    } else java.nio.file.Files.delete(path)
                 }
+                !java.nio.file.Files.exists(path)
             }.getOrDefault(false)
             succeeded = succeeded && deleted
         }
@@ -4568,7 +4602,7 @@ class FlowlynxApp : Application() {
         for (tab in victim.tabs.toList()) dropTabPreview(tab.id)
         permissionDecisionCache.keys.removeAll { it.workspaceId == wsId }
         metadataScope.launch {
-            runCatching { permissionStore?.clearWorkspace(wsId) }
+            runCatching { permissionStore?.clearWorkspace(wsId, isPrivate = true) }
         }
         for (entry in pendingDismissals.filter { it.workspaceId == workspaceId }) {
             dropTabPreview(entry.tab.id)
@@ -5183,18 +5217,9 @@ class FlowlynxApp : Application() {
         }
     }
 
-    // --- Spec 6.4 clear-browsing-data purge (fenced coordinator). ---
-    //
-    // Category plus Active-Workspace/All-Workspaces scope behind
-    // confirmation (owned by MainActivity; Cancel writes nothing and never
-    // reaches here). Ordering copies the workspace-delete cascade: fence on
-    // Main (generation bumps plus a dedicated purge epoch, so stale
-    // callbacks/renames are rejected), close/reset sessions on Main, then
-    // serialized IO (durable marker, checkpoint/temp/fallback cleanup,
-    // permission overrides, tab-row safe URLs) plus the engine clear.
-    // Workspace rows, names, emoji, colors, and order are preserved; only
-    // the selected categories are cleared and completion is never claimed
-    // when engine or durable cleanup failed (callers show retry).
+    // --- Durable browsing-data purge. ---
+    // Ordered admission -> standard marker commit -> Main retirement -> observed engine completion
+    // -> strict local cleanup -> marker removal. Replay owns the same coordinator gate and body.
 
     /** Sanitized last purge failure (count-free outcome code); null means no recorded failure. */
     @Volatile var lastBrowsingDataPurgeError: String? = null
@@ -5206,107 +5231,173 @@ class FlowlynxApp : Application() {
     /** Last confirmed purge selection for retry; null when no purge was confirmed yet. */
     fun lastPurgeSelection(): BrowsingDataPurge.Selection? = lastBrowsingDataPurgeSelection
 
-    /**
-     * Confirmed purge entry point. Must run on Main (session deactivate/
-     * close plus engine calls are Main-confined); durable work runs
-     * serialized off Main. [onDone] reports true only when engine (where
-     * required) and durable cleanup both succeeded; false means retry is
-     * available and nothing is claimed complete.
-     */
+    // Immutable publication allows IO liveness checks; all changes happen on Main.
+    @Volatile private var purgingWorkspaceIds: Set<UUID> = emptySet()
+    private val purgeAdmissionCounts = mutableMapOf<UUID, Int>()
+
+    /** Test boundaries contain structural phase names only, never browsing payloads. */
+    internal var purgeBoundary: (suspend (String) -> Unit)? = null
+    internal var purgeEngineClear: (suspend (Long) -> Boolean)? = null
+    internal var purgeEngineResult: ((Long) -> GeckoResult<Void>?)? = null
+
     fun clearBrowsingData(
         categories: Set<BrowsingDataPurge.Category>,
         scope: BrowsingDataPurge.Scope,
         onDone: ((Boolean) -> Unit)? = null,
     ) {
         requireMainThread()
-        if (movingWorkspaceIds.isNotEmpty()) {
-            onDone?.invoke(false)
-            return
-        }
         val selection = BrowsingDataPurge.Selection(categories, scope)
-        if (BrowsingDataPurge.supportFor(selection) is BrowsingDataPurge.Support.Blocked) {
-            lastBrowsingDataPurgeError = BrowsingDataPurge.BLOCKED_NO_CATEGORY
-            try {
-                onDone?.invoke(false)
-            } catch (_: Exception) {
-            }
+        if (movingWorkspaceIds.isNotEmpty() || workspaces.isEmpty() ||
+            BrowsingDataPurge.supportFor(selection) is BrowsingDataPurge.Support.Blocked) {
+            lastBrowsingDataPurgeError = "purge-unavailable"
+            runCatching { onDone?.invoke(false) }
             return
         }
-        if (workspaces.isEmpty()) {
-            lastBrowsingDataPurgeError = "no-workspace"
-            try {
-                onDone?.invoke(false)
-            } catch (_: Exception) {
-            }
+        val active = activeWorkspace()
+        if (scope == BrowsingDataPurge.Scope.ACTIVE_WORKSPACE &&
+            BrowsingDataPurge.needsWorkspaceEngineClear(categories)) {
+            lastBrowsingDataPurgeSelection = selection
+            lastBrowsingDataPurgeError = "engine-completion-unavailable"
+            runCatching { onDone?.invoke(false) }
             return
         }
+        val targets = workspaces.filter { scope == BrowsingDataPurge.Scope.ALL_WORKSPACES || it === active }
+        val standardIds = targets.filterNot { it.isPrivate }.map { it.id.toString() }
+        val privateIds = targets.filter { it.isPrivate }.map { it.id }
+        val targetIds = targets.map { it.id }.toSet()
+        var guardedAtAdmission = purgingWorkspaceIds.intersect(targetIds)
+        var managedIds = targetIds
+        targetIds.forEach {
+            purgeAdmissionCounts[it] = (purgeAdmissionCounts[it] ?: 0) + 1
+        }
+        // Admission only: no session retirement, generation mutation or engine effects before commit.
+        purgingWorkspaceIds = purgingWorkspaceIds + targetIds
         lastBrowsingDataPurgeSelection = selection
         lastBrowsingDataPurgeError = null
-        val activeWs = runCatching { activeWorkspace() }.getOrNull()
-        val activeId = activeWs?.id?.toString()
-        val orderedStandardIds = workspaces.filterNot { it.isPrivate }.map { it.id.toString() }
-        val standardTargetIds: List<String> = when (scope) {
-            BrowsingDataPurge.Scope.ACTIVE_WORKSPACE -> {
-                if (activeWs != null && !activeWs.isPrivate && activeId != null &&
-                    orderedStandardIds.contains(activeId)
-                ) {
-                    listOf(activeId)
-                } else {
-                    emptyList()
-                }
+        val scopeKey = if (scope == BrowsingDataPurge.Scope.ALL_WORKSPACES) BrowsingDataPurge.ALL_SCOPE_KEY
+            else active.id.toString()
+        var committed = false
+        var success = false
+        val completed = AtomicBoolean(false)
+        suspend fun finish() {
+            if (!completed.compareAndSet(false, true)) return
+            val remaining = if (standardIds.isEmpty()) emptyList() else withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { metadataRepository?.listBrowsingDataPurgeMarkers().orEmpty() }.getOrNull()
             }
-            BrowsingDataPurge.Scope.ALL_WORKSPACES -> orderedStandardIds.toList()
-        }
-        val privateTargetIds: List<String> = when (scope) {
-            BrowsingDataPurge.Scope.ACTIVE_WORKSPACE -> {
-                if (activeWs != null && activeWs.isPrivate && activeId != null) {
-                    listOf(activeId)
-                } else {
-                    emptyList()
+            withContext(NonCancellable + Dispatchers.Main) {
+                targetIds.forEach { id ->
+                    val next = (purgeAdmissionCounts[id] ?: 1) - 1
+                    if (next == 0) purgeAdmissionCounts.remove(id) else purgeAdmissionCounts[id] = next
                 }
-            }
-            BrowsingDataPurge.Scope.ALL_WORKSPACES -> {
-                workspaces.filter { it.isPrivate }.map { it.id.toString() }
-            }
-        }
-        val purgeEpoch = tabCoordinator.beginBrowsingDataPurge()
-        val clearHistory = BrowsingDataPurge.shouldClearHistoryUrls(categories)
-        val clearPreviews = BrowsingDataPurge.shouldClearPreviews(categories)
-        // Main: bump generations, retire sessions, drop RAM artifacts so
-        // live sources cannot regenerate pre-purge state and late callbacks
-        // are rejected by the new generation.
-        val affectedWorkspaces = workspaces.filter { ws ->
-            ws.id.toString() in standardTargetIds || ws.id.toString() in privateTargetIds
-        }
-        for (workspace in affectedWorkspaces) {
-            for (tab in workspace.tabs.toList()) {
-                try {
-                    pauseAndReleasePinForClosing(tab.id)
-                } catch (_: Exception) {
+                if (remaining != null) {
+                    purgingWorkspaceIds = (purgingWorkspaceIds - managedIds) +
+                        managedIds.filter { id -> remaining.any { it.id == id.toString() || it.id == BrowsingDataPurge.ALL_SCOPE_KEY } } +
+                        purgeAdmissionCounts.keys
+                } else if (success || !committed) {
+                    purgingWorkspaceIds = (purgingWorkspaceIds - managedIds) + guardedAtAdmission + purgeAdmissionCounts.keys
                 }
+                lastBrowsingDataPurgeError = if (success) null else "purge-incomplete"
+                if (metadataSnapshotDeferred && (committed || remaining?.any {
+                        it.id == scopeKey || it.id == BrowsingDataPurge.ALL_SCOPE_KEY
+                    } == true)) {
+                    metadataSnapshotDeferred = false
+                    runCatching { persistMetadataSnapshot() }
+                }
+                runCatching { notifyToolbarState() }
+                runCatching { uiCallbacks?.onUrlChanged(activeWorkspace().activeTabOrNull()?.currentUrl ?: "") }
+                runCatching { onDone?.invoke(success) }
+            }
+        }
+        enqueuePendingDismissStorage(onCancelledBeforeStart = { finish() }) {
+            try {
+                tabCoordinator.serialized {
+                    val repository = metadataRepository
+                    var effective = categories
+                    if (standardIds.isNotEmpty()) {
+                        checkNotNull(repository) { "Metadata unavailable" }
+                        repository.markBrowsingDataPurge(scopeKey, BrowsingDataPurge.categoriesToBits(categories))
+                        committed = true
+                        effective = BrowsingDataPurge.categoriesFromBits(
+                            repository.listBrowsingDataPurgeMarkers().first { it.id == scopeKey }.categories)
+                        purgeBoundary?.invoke("marker-committed")
+                    }
+                    success = executeBrowsingDataPurgeAlreadyLocked(scopeKey, standardIds, privateIds, effective) { ids ->
+                        guardedAtAdmission = guardedAtAdmission + purgingWorkspaceIds.intersect(ids - targetIds)
+                        managedIds = managedIds + ids
+                    }
+                    if (success && standardIds.isNotEmpty()) {
+                        purgeBoundary?.invoke("before-marker-removal")
+                        val outstanding = repository!!.completeBrowsingDataPurge(scopeKey,
+                            BrowsingDataPurge.categoriesToBits(effective))
+                        withContext(Dispatchers.Main) {
+                            purgingWorkspaceIds = purgingWorkspaceIds + targetIds.filter { id ->
+                                outstanding.any { it.id == id.toString() || it.id == BrowsingDataPurge.ALL_SCOPE_KEY }
+                            }
+                        }
+                        if (outstanding.any { it.id == scopeKey || it.id == BrowsingDataPurge.ALL_SCOPE_KEY ||
+                                standardIds.contains(it.id) }) success = false
+                    }
+                }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                success = false
+                throw error
+            } catch (_: Exception) {
+                success = false
+            } finally {
+                finish()
+            }
+        }
+    }
+
+    /** Caller owns the coordinator gate. Live execution and restart replay use identical phases. */
+    private suspend fun executeBrowsingDataPurgeAlreadyLocked(
+        scopeKey: String,
+        standardIds: List<String>,
+        privateIds: List<UUID>,
+        categories: Set<BrowsingDataPurge.Category>,
+        onOwners: (Set<UUID>) -> Unit = {},
+    ): Boolean {
+        val repository = metadataRepository
+        check(categories.isNotEmpty()) { "Unknown purge obligation" }
+        val history = BrowsingDataPurge.shouldClearHistoryUrls(categories)
+        val inventory = if (standardIds.isEmpty()) emptySet() else checkNotNull(repository).purgeInventory(BrowsingDataPurge.ALL_SCOPE_KEY)
+        val cleanupStandardIds = if (scopeKey == BrowsingDataPurge.ALL_SCOPE_KEY && standardIds.isNotEmpty()) {
+            (standardIds + inventory.map { it.workspaceId } + checkNotNull(repository).listWorkspacesOrdered().map { it.id }).distinct()
+        } else standardIds
+        val knownOwners = inventory.associate { it.tabId to it.workspaceId }.toMutableMap()
+        val ownedIds = inventory.filter { scopeKey == BrowsingDataPurge.ALL_SCOPE_KEY || it.workspaceId == scopeKey }.map { it.tabId }.toMutableSet()
+        var retirementOk = true
+        withContext(Dispatchers.Main) {
+            fun attempt(block: () -> Unit): Boolean = try { block(); true } catch (_: Exception) { retirementOk = false; false }
+            val ids = cleanupStandardIds.map { UUID.fromString(it) }.toSet() + privateIds
+            onOwners(ids)
+            purgingWorkspaceIds = purgingWorkspaceIds + ids
+            if (BrowsingDataPurge.shouldClearSiteData(categories)) ids.forEach {
+                permissionPublicationEpochs[it] = (permissionPublicationEpochs[it] ?: 0L) + 1
+            }
+            workspaces.filterNot { it.isPrivate }.forEach { workspace ->
+                workspace.tabs.filterNot { it.isPrivate }.forEach { knownOwners[it.id.toString()] = workspace.id.toString() }
+            }
+            val tabs = workspaces.filter { it.id in ids }.flatMap { it.tabs } +
+                pendingDismissals.filter { it.workspaceId in ids }.map { it.tab }
+            for (tab in tabs.distinctBy { it.id }) {
+                if (!tab.isPrivate) ownedIds.add(tab.id.toString())
                 tab.generation += 1
                 tab.latestStateCopy = null
-                try {
-                    pendingCheckpoints.remove(tab.id)
-                } catch (_: Exception) {
-                }
-                try {
-                    tab.session?.setActive(false)
-                } catch (_: Exception) {
-                }
-                try {
-                    tab.session?.close()
-                } catch (_: Exception) {
-                }
-                tab.session = null
-                clearNavigationAbility(tab.id)
-                if (clearPreviews) dropTabPreview(tab.id)
-                if (clearHistory) {
+                pendingCheckpoints.remove(tab.id)
+                tab.session?.let { pendingRestores.remove(it) }
+                val retired = tab.session
+                attempt { pauseAndReleasePinForClosing(tab.id) }
+                attempt { retired?.setActive(false) }
+                if (attempt { retired?.close() }) tab.session = null
+                attempt { clearNavigationAbility(tab.id) }
+                if (BrowsingDataPurge.shouldClearPreviews(categories)) attempt { dropTabPreview(tab.id) }
+                if (history) {
                     tab.currentUrl = ""
                     tab.title = ""
                     tab.recoveryFallbackUrl = ""
-                    tab.recoveryQuality = RecoveryQuality.NONE
                     tab.checkpointRevision = 0
+                    tab.recoveryQuality = RecoveryQuality.NONE
                     tab.isSecure = null
                     tab.isOffline = false
                     tab.isCrashed = false
@@ -5318,222 +5409,60 @@ class FlowlynxApp : Application() {
                     tab.retryInFlight = false
                 }
             }
-            for (entry in pendingDismissals.filter { it.workspaceId == workspace.id }) {
-                try {
-                    pauseAndReleasePinForClosing(entry.tab.id)
-                } catch (_: Exception) {
-                }
-                entry.tab.generation += 1
-                entry.tab.latestStateCopy = null
-                try {
-                    pendingCheckpoints.remove(entry.tab.id)
-                } catch (_: Exception) {
-                }
-                try {
-                    entry.tab.session?.setActive(false)
-                } catch (_: Exception) {
-                }
-                try {
-                    entry.tab.session?.close()
-                } catch (_: Exception) {
-                }
-                entry.tab.session = null
-                clearNavigationAbility(entry.tab.id)
-                if (clearPreviews) dropTabPreview(entry.tab.id)
-                if (clearHistory) {
-                    entry.tab.currentUrl = ""
-                    entry.tab.title = ""
-                    entry.tab.recoveryFallbackUrl = ""
-                    entry.tab.recoveryQuality = RecoveryQuality.NONE
-                    entry.tab.checkpointRevision = 0
-                }
+            if (BrowsingDataPurge.shouldClearSiteData(categories)) {
+                attempt { permissionDecisionCache.keys.removeAll { it.workspaceId in cleanupStandardIds || it.workspaceId in privateIds.map(UUID::toString) } }
             }
         }
-        // Permission coherence cache: purged site-data decisions die with
-        // the purge (durable rows fall to the IO cascade below).
-        if (BrowsingDataPurge.shouldClearSiteData(categories)) {
-            val purgedIds = (standardTargetIds + privateTargetIds).toSet()
-            try {
-                permissionDecisionCache.keys.removeAll { it.workspaceId in purgedIds }
-            } catch (_: Exception) {
+        purgeBoundary?.invoke("sessions-retired")
+        var engineOk = true
+        if (scopeKey == BrowsingDataPurge.ALL_SCOPE_KEY && BrowsingDataPurge.needsGlobalEngineClear(categories)) {
+            val flags = BrowsingDataPurge.globalEngineFlagsFor(categories)
+            engineOk = purgeEngineClear?.let { withTimeout(8_000) { it(flags) } } ?: withContext(Dispatchers.Main) {
+                requestGeckoGlobalClear(flags)?.let {
+                    purgeBoundary?.invoke("engine-dispatched")
+                    awaitGeckoClearResult(it)
+                } ?: false
             }
+        } else if (BrowsingDataPurge.needsWorkspaceEngineClear(categories)) {
+            // The context API is void and clears bundled categories. Neither dispatch nor a global
+            // fallback can establish completion for this obligation.
+            engineOk = false
         }
-        // Engine clears on Main (fire order only; durability never depends
-        // on awaiting the engine). Workspace scope uses the void
-        // per-context request for standard workspaces only (private stays
-        // RAM-only and never triggers a context clear); global scope uses
-        // flagged clearData limited to the selected categories.
-        var globalEngineResult: GeckoResult<Void>? = null
-        var engineDispatchOk = true
-        if (scope == BrowsingDataPurge.Scope.ACTIVE_WORKSPACE) {
-            if (BrowsingDataPurge.needsWorkspaceEngineClear(categories)) {
-                for (wsId in standardTargetIds) requestGeckoContextClear(wsId)
+        purgeBoundary?.invoke("engine-settled")
+        if (standardIds.isNotEmpty()) {
+            if (history) checkNotNull(repository).clearPurgeHistoryUrls(scopeKey)
+            purgeBoundary?.invoke("metadata-cleaned")
+            if (BrowsingDataPurge.shouldClearSiteData(categories)) {
+                val store = checkNotNull(permissionStore) { "Permission store unavailable" }
+                cleanupStandardIds.forEach { store.clearWorkspace(it) }
             }
-        } else {
-            if (BrowsingDataPurge.needsGlobalEngineClear(categories)) {
-                val flags = BrowsingDataPurge.globalEngineFlagsFor(categories)
-                try {
-                    globalEngineResult = requestGeckoGlobalClear(flags)
-                } catch (_: Exception) {
-                    engineDispatchOk = false
-                }
-                if (globalEngineResult == null) engineDispatchOk = false
+            val storage = checkNotNull(recoveryStorage) { "Recovery storage unavailable" }
+            val legacyDirectories = listOf(File(filesDir, "sessions"))
+            ownedIds.addAll(storage.ownedArtifactTabIds(scopeKey.takeUnless { it == BrowsingDataPurge.ALL_SCOPE_KEY },
+                knownOwners, legacyDirectories, temporaryOnly = !history))
+            var filesOk = true
+            for (tabId in ownedIds) {
+                val deleted = if (history) {
+                    // Attempt both stores even when one path fails, then retain the obligation.
+                    val local = cleanupTabFiles(UUID.fromString(tabId))
+                    val checkpoint = storage.delete(tabId)
+                    local && checkpoint
+                } else storage.deleteTemporaryArtifacts(tabId, legacyDirectories)
+                filesOk = filesOk && deleted
             }
+            check(filesOk) { "Artifact deletion failed" }
+            purgeBoundary?.invoke("files-cleaned")
         }
-        if (tabCoordinator.isBrowsingDataPurgeStale(purgeEpoch)) {
-            // Superseded before IO started: a newer run owns the outcome.
-            lastBrowsingDataPurgeError = "superseded"
-            try {
-                onDone?.invoke(false)
-            } catch (_: Exception) {
-            }
-            return
+        if (BrowsingDataPurge.shouldClearSiteData(categories) && privateIds.isNotEmpty()) {
+            val store = checkNotNull(permissionStore) { "Permission store unavailable" }
+            privateIds.forEach { store.clearWorkspace(it.toString(), isPrivate = true) }
         }
-        val repository = metadataRepository
-        val permissionStoreRef = permissionStore
-        val scopeKey = if (scope == BrowsingDataPurge.Scope.ALL_WORKSPACES || activeId == null) {
-            BrowsingDataPurge.ALL_SCOPE_KEY
-        } else {
-            BrowsingDataPurge.scopeKeyFor(scope, activeId)
+        purgeBoundary?.invoke("local-cleaned")
+        if (!engineOk || !retirementOk) {
+            if (standardIds.isNotEmpty()) checkNotNull(repository).bumpBrowsingDataPurgeMarkerAttempts(scopeKey)
+            return false
         }
-        val bits = BrowsingDataPurge.categoriesToBits(categories)
-        metadataScope.launch {
-            var durableOk = true
-            var engineOk = engineDispatchOk
-            // Await the flagged global engine clear off Main with a bounded
-            // wait: success completes the purge, failure/timeout keeps the
-            // hidden marker for retry and never claims completion.
-            val pendingEngine = globalEngineResult
-            if (pendingEngine != null) {
-                engineOk = engineOk && awaitGeckoClearResult(pendingEngine)
-            }
-            runCatching {
-                tabCoordinator.serialized {
-                    if (!tabCoordinator.shouldCommitPurge(false, tabCoordinator.isBrowsingDataPurgeStale(purgeEpoch))) {
-                        throw IllegalStateException("purge-superseded")
-                    }
-                    if (repository != null && standardTargetIds.isNotEmpty()) {
-                        try {
-                            repository.markBrowsingDataPurge(scopeKey, bits)
-                        } catch (_: Exception) {
-                            durableOk = false
-                        }
-                        if (clearHistory) {
-                            for (wsId in standardTargetIds) {
-                                try {
-                                    repository.clearPurgeHistoryUrls(wsId)
-                                } catch (_: Exception) {
-                                    durableOk = false
-                                }
-                            }
-                        }
-                        if (BrowsingDataPurge.shouldClearSiteData(categories) && permissionStoreRef != null) {
-                            for (wsId in standardTargetIds) {
-                                try {
-                                    permissionStoreRef.clearWorkspace(wsId)
-                                } catch (_: Exception) {
-                                    durableOk = false
-                                }
-                            }
-                        }
-                        // Checkpoint/temp files for affected standard tabs:
-                        // history purges drop both (plus legacy dirs), while
-                        // cookies/cache-only purges drop temp leftovers only
-                        // so retained history checkpoints survive.
-                        for (wsId in standardTargetIds) {
-                            val tabIds = try {
-                                repository.listVisibleTabs(wsId).map { it.id }
-                            } catch (_: Exception) {
-                                emptyList()
-                            } + try {
-                                workspaces.firstOrNull { it.id.toString() == wsId }
-                                    ?.tabs?.map { it.id.toString() }
-                            } catch (_: Exception) {
-                                null
-                            }.orEmpty()
-                            for (tabId in tabIds.distinct()) {
-                                val uuid = try {
-                                    UUID.fromString(tabId)
-                                } catch (_: Exception) {
-                                    null
-                                } ?: continue
-                                try {
-                                    if (clearHistory) {
-                                        cleanupTabFiles(uuid)
-                                        recoveryStorage?.delete(tabId)
-                                    } else {
-                                        File(sessionsDir(), "${uuid}.state.tmp").delete()
-                                    }
-                                } catch (_: Exception) {
-                                    if (clearHistory) durableOk = false
-                                }
-                            }
-                        }
-                    }
-                    // Private scopes stay RAM-only (sessions already retired
-                    // on Main): drop private permission overrides only.
-                    if (permissionStoreRef != null) {
-                        for (wsId in privateTargetIds) {
-                            try {
-                                permissionStoreRef.clearWorkspace(wsId)
-                            } catch (_: Exception) {
-                            }
-                        }
-                    }
-                    if (repository != null && standardTargetIds.isNotEmpty()) {
-                        if (durableOk && engineOk) {
-                            try {
-                                repository.clearBrowsingDataPurgeMarker(scopeKey)
-                            } catch (_: Exception) {
-                                durableOk = false
-                            }
-                        } else {
-                            try {
-                                repository.bumpBrowsingDataPurgeMarkerAttempts(scopeKey)
-                            } catch (_: Exception) {
-                            }
-                        }
-                    }
-                }
-            }.onFailure {
-                durableOk = false
-                if (repository != null && standardTargetIds.isNotEmpty()) {
-                    runCatching { repository.bumpBrowsingDataPurgeMarkerAttempts(scopeKey) }
-                }
-            }
-            val success = durableOk && engineOk &&
-                tabCoordinator.shouldCommitPurge(false, tabCoordinator.isBrowsingDataPurgeStale(purgeEpoch))
-            if (!success && lastBrowsingDataPurgeError == null) {
-                lastBrowsingDataPurgeError = if (!engineOk) "engine-clear-failed" else "purge-failed"
-            }
-            if (success) lastBrowsingDataPurgeError = null
-            try {
-                persistMetadataSnapshot()
-            } catch (_: Exception) {
-            }
-            try {
-                withContext(Dispatchers.Main) {
-                    try {
-                        notifyToolbarState()
-                    } catch (_: Exception) {
-                    }
-                    try {
-                        uiCallbacks?.onUrlChanged(activeWorkspace().activeTabOrNull()?.currentUrl ?: "")
-                    } catch (_: Exception) {
-                    }
-                    if (!hasTabs()) uiCallbacks?.onFocusUrlInput()
-                    try {
-                        onDone?.invoke(success)
-                    } catch (_: Exception) {
-                    }
-                }
-            } catch (_: Exception) {
-                try {
-                    onDone?.invoke(success)
-                } catch (_: Exception) {
-                }
-            }
-        }
+        return true
     }
 
     /**
@@ -5560,6 +5489,7 @@ class FlowlynxApp : Application() {
      */
     private fun requestGeckoGlobalClear(flags: Long): GeckoResult<Void>? {
         return try {
+            purgeEngineResult?.let { return it(flags) }
             runtime.storageController.clearData(flags)
         } catch (_: Exception) {
             null
@@ -5571,139 +5501,41 @@ class FlowlynxApp : Application() {
      * verified engine success. Timeouts and engine exceptions are failures
      * (callers keep the hidden marker and offer retry).
      */
-    private fun awaitGeckoClearResult(result: GeckoResult<Void>): Boolean {
-        val done = CountDownLatch(1)
-        val ok = AtomicBoolean(false)
-        try {
-            result.accept({ ok.set(true); done.countDown() }, { ok.set(false); done.countDown() })
-        } catch (_: Exception) {
-            return false
+    private suspend fun awaitGeckoClearResult(result: GeckoResult<Void>): Boolean = try {
+        withTimeout(8_000) {
+            suspendCancellableCoroutine { continuation ->
+                result.accept({ if (continuation.isActive) continuation.resumeWith(Result.success(true)) },
+                    { if (continuation.isActive) continuation.resumeWith(Result.success(false)) })
+            }
         }
-        try {
-            if (!done.await(8, TimeUnit.SECONDS)) return false
-        } catch (_: Exception) {
-            return false
-        }
-        return ok.get()
+    } catch (_: TimeoutCancellationException) {
+        false
     }
 
-    /**
-     * Startup replay: finish interrupted standard purges before tabs are
-     * exposed. History URLs, checkpoint/temp files, and permission
-     * overrides for marked scopes are invalidated again (idempotent), then
-     * the marker clears; failures keep the hidden marker for retry and
-     * never resurrect removed state. Workspace rows are preserved.
-     * Private purges were RAM-only and leave no marker.
-     */
     suspend fun replayBrowsingDataPurgeMarkersBeforeExpose() {
-        val repository = metadataRepository ?: return
-        val markers = try {
-            repository.listBrowsingDataPurgeMarkers()
-        } catch (_: Exception) {
-            return
-        }
-        if (markers.isEmpty()) return
-        val store = permissionStore
-        for (marker in markers) {
-            val bits = marker.categories
-            val isAll = marker.id == BrowsingDataPurge.ALL_SCOPE_KEY
-            var ok = true
-            try {
-                tabCoordinator.serialized {
-                    if ((bits and BrowsingDataPurge.HISTORY_BIT) != 0) {
-                        try {
-                            repository.clearPurgeHistoryUrls(marker.id)
-                        } catch (_: Exception) {
-                            ok = false
-                        }
-                    }
-                    if ((bits and BrowsingDataPurge.COOKIES_BIT) != 0 && store != null) {
-                        try {
-                            if (isAll) {
-                                val ids = try {
-                                    repository.listWorkspacesOrdered().map { it.id }
-                                } catch (_: Exception) {
-                                    emptyList()
-                                }
-                                for (wsId in ids) store.clearWorkspace(wsId)
-                            } else {
-                                store.clearWorkspace(marker.id)
-                            }
-                        } catch (_: Exception) {
-                            ok = false
-                        }
-                    }
-                    val tabIds: List<String> = try {
-                        if (isAll) {
-                            val ids = try {
-                                repository.listWorkspacesOrdered().map { it.id }
-                            } catch (_: Exception) {
-                                emptyList()
-                            }
-                            ids.flatMap { wsId ->
-                                try {
-                                    repository.listVisibleTabs(wsId).map { it.id }
-                                } catch (_: Exception) {
-                                    emptyList()
-                                }
-                            }
-                        } else {
-                            try {
-                                repository.listVisibleTabs(marker.id).map { it.id }
-                            } catch (_: Exception) {
-                                emptyList()
-                            }
-                        }
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
-                    for (tabId in tabIds.distinct()) {
-                        val uuid = try {
-                            UUID.fromString(tabId)
-                        } catch (_: Exception) {
-                            null
-                        } ?: continue
-                        try {
-                            if ((bits and BrowsingDataPurge.HISTORY_BIT) != 0) {
-                                cleanupTabFiles(uuid)
-                                recoveryStorage?.delete(tabId)
-                            } else {
-                                File(sessionsDir(), "${uuid}.state.tmp").delete()
-                            }
-                        } catch (_: Exception) {
-                            if ((bits and BrowsingDataPurge.HISTORY_BIT) != 0) ok = false
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                ok = false
-            }
-            // In-memory tabs hydrated before this replay must not re-expose
-            // purged history: blank the same scope (suspended tabs, no
-            // sessions at startup, so no engine work here).
-            if ((bits and BrowsingDataPurge.HISTORY_BIT) != 0) {
-                try {
-                    for (workspace in workspaces) {
-                        if (!isAll && workspace.id.toString() != marker.id) continue
-                        if (workspace.isPrivate) continue
-                        for (tab in workspace.tabs) {
-                            tab.currentUrl = ""
-                            tab.title = ""
-                            tab.recoveryFallbackUrl = ""
-                            tab.recoveryQuality = RecoveryQuality.NONE
-                            tab.latestStateCopy = null
-                        }
-                    }
-                } catch (_: Exception) {
-                }
-            }
-            try {
-                if (ok) {
-                    repository.clearBrowsingDataPurgeMarker(marker.id)
-                } else {
-                    repository.bumpBrowsingDataPurgeMarkerAttempts(marker.id)
-                }
-            } catch (_: Exception) {
+        tabCoordinator.serialized { replayBrowsingDataPurgeMarkersAlreadyLocked() }
+    }
+
+    private suspend fun replayBrowsingDataPurgeMarkersAlreadyLocked() {
+        val repository = checkNotNull(metadataRepository) { "Metadata unavailable" }
+        val markers = repository.listBrowsingDataPurgeMarkers().sortedBy { if (it.id == BrowsingDataPurge.ALL_SCOPE_KEY) 0 else 1 }
+        for (candidate in markers) {
+            val marker = repository.listBrowsingDataPurgeMarkers().firstOrNull { it.id == candidate.id } ?: continue
+            val standardIds = if (marker.id == BrowsingDataPurge.ALL_SCOPE_KEY) {
+                (repository.listWorkspacesOrdered().map { it.id } + repository.purgeInventory(marker.id).map { it.workspaceId }).distinct()
+            } else listOf(marker.id)
+            var managedIds = standardIds.map { UUID.fromString(it) }.toSet()
+            val success = executeBrowsingDataPurgeAlreadyLocked(marker.id, standardIds, emptyList(),
+                BrowsingDataPurge.categoriesFromBits(marker.categories)) { managedIds = managedIds + it }
+            check(success) { "Purge replay incomplete" }
+            purgeBoundary?.invoke("before-marker-removal")
+            val remaining = repository.completeBrowsingDataPurge(marker.id,
+                BrowsingDataPurge.categoriesToBits(BrowsingDataPurge.categoriesFromBits(marker.categories)))
+            check(remaining.none { it.id == marker.id }) { "Unknown purge obligation remains" }
+            withContext(Dispatchers.Main) {
+                purgingWorkspaceIds = (purgingWorkspaceIds - managedIds) + managedIds.filter { id ->
+                    remaining.any { it.id == id.toString() || it.id == BrowsingDataPurge.ALL_SCOPE_KEY }
+                } + purgeAdmissionCounts.keys
             }
         }
     }

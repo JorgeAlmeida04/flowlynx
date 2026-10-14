@@ -275,18 +275,70 @@ class RecoveryStorage(
         return previous.takeIf { exactLong(it["revision"]) == revision }
     }
 
+    private fun attributesOrAbsent(file: File): java.nio.file.attribute.BasicFileAttributes? = try {
+        Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java,
+            java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    } catch (_: java.nio.file.NoSuchFileException) { null }
+
+    /** Bounded structural hints authorize cleanup only; load still requires authenticated authority. */
+    internal fun ownedArtifactTabIds(workspaceId: String? = null, knownOwners: Map<String, String> = emptyMap(),
+                            additionalDirectories: List<File> = emptyList(), temporaryOnly: Boolean = false): Set<String> {
+        return buildSet {
+            for (directory in (listOf(sessionsDir) + additionalDirectories).distinct()) {
+                val attributes = attributesOrAbsent(directory) ?: continue
+                check(attributes.isDirectory) { "Checkpoint directory inaccessible" }
+                val files = checkNotNull(directory.listFiles()) { "Checkpoint inventory failed" }
+                for (file in files) {
+                    val tabId = file.name.removeSuffix(TEMP_SUFFIX).removeSuffix(STATE_SUFFIX)
+                    val legacyDirectory = isValidTabId(file.name) && file.isDirectory
+                    if (!isValidTabId(tabId) || !legacyDirectory && !file.name.endsWith(STATE_SUFFIX) &&
+                        !file.name.endsWith(STATE_SUFFIX + TEMP_SUFFIX)) continue
+                    if (workspaceId != null && tabId in knownOwners && knownOwners[tabId] != workspaceId) continue
+                    if (temporaryOnly && !file.name.endsWith(TEMP_SUFFIX)) {
+                        if (!legacyDirectory) continue
+                        val hasTemps = Files.walk(file.toPath()).use { paths -> paths.anyMatch { it.fileName.toString().endsWith(TEMP_SUFFIX) } }
+                        if (!hasTemps) continue
+                    }
+                    if (workspaceId == null || knownOwners[tabId] == workspaceId) { add(tabId); continue }
+                    val hintFile = if (legacyDirectory) File(file, stateFileName(tabId)) else file
+                    check(hintFile.isFile && hintFile.length() <= MAX_FILE_BYTES) { "Checkpoint ownership unreadable" }
+                    val hint = RecoveryJson.parseObject(hintFile.readText(Charsets.UTF_8))
+                    check(hint?.get("tab") == tabId && hint["ws"] is String) { "Checkpoint ownership unknown" }
+                    if (hint["ws"] == workspaceId) add(tabId)
+                }
+            }
+        }
+    }
+
+    /** Cache/site-data work removes only owned temporary candidates, preserving committed history. */
+    internal fun deleteTemporaryArtifacts(tabId: String, additionalDirectories: List<File> = emptyList()): Boolean {
+        if (!isValidTabId(tabId)) return false
+        return (listOf(sessionsDir) + additionalDirectories).distinct().map { directory ->
+            runCatching {
+                if (attributesOrAbsent(directory) != null) {
+                    Files.deleteIfExists(File(directory, stateFileName(tabId) + TEMP_SUFFIX).toPath())
+                    val legacy = File(directory, tabId)
+                    if (attributesOrAbsent(legacy)?.isDirectory == true) {
+                        Files.walk(legacy.toPath()).use { paths ->
+                            paths.filter { it.fileName.toString().endsWith(TEMP_SUFFIX) }
+                                .sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
+                        }
+                    }
+                }
+                true
+            }.getOrDefault(false)
+        }.all { it }
+    }
+
+    /** Idempotent success requires both artifacts to be absent, including temporary files. */
     fun delete(tabId: String): Boolean {
         if (!isValidTabId(tabId)) return false
-        var removed = false
-        try {
-            removed = stateFile(tabId).delete() || removed
-        } catch (_: Exception) {
-        }
-        try {
-            val tmp = File(sessionsDir, stateFileName(tabId) + TEMP_SUFFIX)
-            tmp.delete()
-        } catch (_: Exception) {
-        }
-        return removed
+        return listOf(stateFile(tabId), File(sessionsDir, stateFileName(tabId) + TEMP_SUFFIX)).map { file ->
+            runCatching {
+                // deleteIfExists distinguishes absence from an inaccessible path; File.exists does not.
+                Files.deleteIfExists(file.toPath())
+                !Files.exists(file.toPath())
+            }.getOrDefault(false)
+        }.all { it }
     }
 }

@@ -13,6 +13,8 @@ import org.junit.Test
 class PermissionStoreTest {
 
     private class FakeDao : BrowserDao {
+        var deletes = 0
+        var failDeletes = false
         val permissions = mutableMapOf<Triple<String, String, String>, OriginPermissionEntity>()
 
         override fun observeWorkspaces(): Flow<List<WorkspaceEntity>> = flowOf(emptyList())
@@ -64,6 +66,8 @@ class PermissionStoreTest {
             permissions.remove(Triple(workspaceId, origin, capability))
         }
         override suspend fun deletePermissionsForWorkspace(workspaceId: String) {
+            deletes++
+            check(!failDeletes) { "synthetic permission-delete failure" }
             permissions.keys.removeAll { it.first == workspaceId }
         }
         // Spec 6.4 purge markers (no tab rows in this fake: history clearing is a no-op).
@@ -164,4 +168,19 @@ class PermissionStoreTest {
         assertTrue(dao.permissions.keys.none { it.first == "ws-a" })
         assertEquals(SitePermissions.Decision.BLOCK, store.decision("ws-b", "https://example.com/", SitePermissions.Capability.CAMERA))
     }
+    @Test fun privateScopedClearNeverReachesDaoAndStandardDeletionFailurePropagates(): Unit = runBlocking {
+        val dao = FakeDao()
+        val store = PermissionStore(dao)
+        val capability = SitePermissions.Capability.CAMERA
+        store.save("private", "https://example.com", capability, SitePermissions.Decision.ALLOW, isPrivate = true)
+        store.save("other", "https://example.com", capability, SitePermissions.Decision.ALLOW, isPrivate = true)
+        store.clearWorkspace("private", isPrivate = true)
+        assertEquals(0, dao.deletes)
+        assertNull(store.decision("private", "https://example.com", capability, isPrivate = true))
+        assertEquals(SitePermissions.Decision.ALLOW, store.decision("other", "https://example.com", capability, isPrivate = true))
+        dao.failDeletes = true
+        assertTrue(runCatching { store.clearWorkspace("standard") }.isFailure)
+        assertEquals(1, dao.deletes)
+    }
+
 }

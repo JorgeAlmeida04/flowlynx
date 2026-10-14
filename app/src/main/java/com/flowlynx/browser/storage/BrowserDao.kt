@@ -201,10 +201,10 @@ interface BrowserDao {
     // structural safe-URL fallback plus domain label so checkpoints/fallbacks
     // cannot regenerate pre-purge state. Scoped to one workspace or global.
 
-    @Query("UPDATE tabs SET safe_url = '', domain_label = '', checkpoint_revision = 0 WHERE workspace_id = :workspaceId")
+    @Query("UPDATE tabs SET safe_url = '', domain_label = '', checkpoint_revision = 0, checkpoint_sequence = CASE WHEN MAX(checkpoint_sequence, checkpoint_revision) = 9223372036854775807 THEN 9223372036854775807 ELSE MAX(checkpoint_sequence, checkpoint_revision) + 1 END WHERE workspace_id = :workspaceId")
     suspend fun clearHistoryUrlsForWorkspace(workspaceId: String)
 
-    @Query("UPDATE tabs SET safe_url = '', domain_label = '', checkpoint_revision = 0")
+    @Query("UPDATE tabs SET safe_url = '', domain_label = '', checkpoint_revision = 0, checkpoint_sequence = CASE WHEN MAX(checkpoint_sequence, checkpoint_revision) = 9223372036854775807 THEN 9223372036854775807 ELSE MAX(checkpoint_sequence, checkpoint_revision) + 1 END")
     suspend fun clearHistoryUrlsForAll()
 
     // --- Spec 6.4 durable purge markers (replayed before tabs exposed). ---

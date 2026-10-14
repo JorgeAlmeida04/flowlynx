@@ -1,5 +1,6 @@
 package com.flowlynx.browser.recovery
 
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -262,4 +263,54 @@ class RecoveryStorageTest {
         val raw = expected.readText()
         assertTrue(!raw.contains("https://example.com/a"))
     }
+    @Test fun deletionRequiresTemporaryAbsenceAndIsIdempotent() {
+        val dir = Files.createTempDirectory("purge").toFile()
+        val store = storage(dir, FakeAesGcm())
+        assertTrue(store.delete(TAB_A))
+        val temp = File(dir, "$TAB_A.state.tmp")
+        temp.mkdir()
+        File(temp, "blocked").writeText("structural fixture")
+        assertFalse(store.delete(TAB_A))
+        temp.deleteRecursively()
+        File(dir, "$TAB_A.state").writeText("ciphertext fixture")
+        temp.writeText("ciphertext fixture")
+        assertTrue(store.delete(TAB_A))
+        assertFalse(temp.exists())
+        assertTrue(store.delete(TAB_A))
+    }
+
+    @Test fun structuralOwnershipHintsOnlyAuthorizeDeletionAndIncludeTemporaryArtifacts() {
+        val dir = Files.createTempDirectory("purge").toFile()
+        val store = storage(dir, FakeAesGcm())
+        File(dir, "$TAB_A.state.tmp").writeText("""{"tab":"$TAB_A","ws":"owner"}""")
+        assertEquals(setOf(TAB_A), store.ownedArtifactTabIds("owner"))
+        assertTrue(store.ownedArtifactTabIds("other").isEmpty())
+        assertTrue(store.load(TAB_A, "owner", 1) is RecoveryStorage.LoadResult.Miss)
+    }
+
+    @Test fun temporaryCleanupPreservesStateAndIncludesOwnedLegacyDirectory() {
+        val dir = Files.createTempDirectory("temp-cleanup").toFile()
+        val legacy = Files.createTempDirectory("legacy-cleanup").toFile()
+        val store = storage(dir, FakeAesGcm())
+        File(dir, "$TAB_A.state").writeText("committed fixture")
+        File(dir, "$TAB_A.state.tmp").writeText("candidate fixture")
+        val legacyOwner = File(legacy, TAB_A).apply { mkdirs() }
+        File(legacyOwner, "old.state.tmp").writeText("candidate fixture")
+        File(legacyOwner, "old.state").writeText("committed fixture")
+        assertEquals(setOf(TAB_A), store.ownedArtifactTabIds("owner", mapOf(TAB_A to "owner"), listOf(legacy), temporaryOnly = true))
+        assertTrue(store.deleteTemporaryArtifacts(TAB_A, listOf(legacy)))
+        assertTrue(File(dir, "$TAB_A.state").exists())
+        assertTrue(File(legacyOwner, "old.state").exists())
+        assertFalse(File(dir, "$TAB_A.state.tmp").exists())
+        assertFalse(File(legacyOwner, "old.state.tmp").exists())
+    }
+
+    @Test fun inventoryDistinguishesAbsentDirectoryFromInvalidDirectoryProbe() {
+        val parent = Files.createTempDirectory("inventory").toFile()
+        val missing = storage(File(parent, "absent"), FakeAesGcm())
+        assertTrue(missing.ownedArtifactTabIds().isEmpty())
+        val blocked = File(parent, "blocked").apply { writeText("not a directory") }
+        assertTrue(runCatching { storage(blocked, FakeAesGcm()).ownedArtifactTabIds() }.isFailure)
+    }
+
 }

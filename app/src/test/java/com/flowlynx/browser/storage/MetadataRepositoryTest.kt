@@ -28,6 +28,9 @@ class MetadataRepositoryTest {
         /** getTab reads; proves private writes are rejected before DAO access. */
         var getTabCalls = 0
         var failPendingDismissReads = false
+        var failPurgeReads = false
+        var failPurgeWrites = false
+        var failPurgeDeleteId: String? = null
 
         override fun observeWorkspaces(): Flow<List<WorkspaceEntity>> =
             flowOf(workspaces.values.sortedBy { it.sortOrder })
@@ -174,27 +177,33 @@ class MetadataRepositoryTest {
 
         override suspend fun clearHistoryUrlsForWorkspace(workspaceId: String) {
             tabs.values.filter { it.workspaceId == workspaceId }.forEach {
-                tabs[it.id] = it.copy(safeUrl = "", domainLabel = "")
+                tabs[it.id] = it.copy(safeUrl = "", domainLabel = "", checkpointRevision = 0, checkpointSequence = it.checkpointSequence + 1)
             }
         }
 
         override suspend fun clearHistoryUrlsForAll() {
             tabs.keys.toList().forEach { id ->
-                tabs[id]?.let { tabs[id] = it.copy(safeUrl = "", domainLabel = "") }
+                tabs[id]?.let { tabs[id] = it.copy(safeUrl = "", domainLabel = "", checkpointRevision = 0, checkpointSequence = it.checkpointSequence + 1) }
             }
         }
 
         override suspend fun upsertPurgeMarker(marker: com.flowlynx.browser.storage.BrowsingDataPurgeMarker) {
+            check(!failPurgeWrites) { "synthetic purge-write failure" }
             purgeMarkers[marker.id] = marker
         }
 
-        override suspend fun getPurgeMarker(scopeKey: String): com.flowlynx.browser.storage.BrowsingDataPurgeMarker? =
-            purgeMarkers[scopeKey]
+        override suspend fun getPurgeMarker(scopeKey: String): com.flowlynx.browser.storage.BrowsingDataPurgeMarker? {
+            check(!failPurgeReads) { "synthetic purge-read failure" }
+            return purgeMarkers[scopeKey]
+        }
 
-        override suspend fun listPurgeMarkers(): List<com.flowlynx.browser.storage.BrowsingDataPurgeMarker> =
-            purgeMarkers.values.toList()
+        override suspend fun listPurgeMarkers(): List<com.flowlynx.browser.storage.BrowsingDataPurgeMarker> {
+            check(!failPurgeReads) { "synthetic purge-read failure" }
+            return purgeMarkers.values.toList()
+        }
 
         override suspend fun deletePurgeMarker(scopeKey: String) {
+            check(scopeKey != failPurgeDeleteId) { "synthetic purge-delete failure" }
             purgeMarkers.remove(scopeKey)
         }
 
@@ -559,6 +568,57 @@ class MetadataRepositoryTest {
         assertEquals(originalRows.getValue("held"), dao.tabs["held"])
         assertEquals(originalRows.getValue("other"), dao.tabs["other"])
         assertEquals(originalHolds, dao.pending)
+    }
+
+    @Test fun purgeMarkerUnionFencesSnapshotsAndStrictReadsRetainUnknownObligations(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        repo.saveWorkspaceSnapshot("owner", "Owner", "e", "system", 0,
+            listOf(stableSnapshot("https://old.example", "tab")))
+        val oldEpoch = repo.snapshotOwnershipEpoch()
+        repo.markBrowsingDataPurge("owner", BrowsingDataPurge.CACHE_BIT, now = 1)
+        repo.markBrowsingDataPurge("owner", BrowsingDataPurge.HISTORY_BIT, now = 2)
+        val marker = repo.listBrowsingDataPurgeMarkers().single()
+        assertEquals(BrowsingDataPurge.HISTORY_BIT or BrowsingDataPurge.CACHE_BIT, marker.categories)
+        assertEquals(1L, marker.createdAt)
+        assertEquals(null, repo.reserveCheckpointRevision("tab", "owner", 0))
+        repo.clearPurgeHistoryUrls("owner")
+        repo.clearBrowsingDataPurgeMarker("owner")
+        repo.saveWorkspaceSnapshot("owner", "Owner", "e", "system", 0,
+            listOf(stableSnapshot("https://stale.example", "tab")), expectedOwnershipEpoch = oldEpoch)
+        assertEquals("", dao.tabs.getValue("tab").safeUrl)
+        dao.failPurgeReads = true
+        assertTrue(runCatching { repo.listBrowsingDataPurgeMarkers() }.isFailure)
+        assertTrue(runCatching { repo.markBrowsingDataPurge("owner", BrowsingDataPurge.HISTORY_BIT) }.isFailure)
+    }
+
+    @Test fun strictPurgeInventoryIncludesHiddenAndRetiredOwnersWithoutUnrelatedRows(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        repo.saveWorkspaceSnapshot("owner", "Owner", "e", "system", 0,
+            listOf(stableSnapshot("https://visible.example", "visible"), stableSnapshot("https://held.example", "held")))
+        repo.saveWorkspaceSnapshot("other", "Other", "e", "system", 1,
+            listOf(stableSnapshot("https://other.example", "other")))
+        repo.markTabPendingDismiss("held", "owner")
+        dao.upsertDeletionMarker(TabDeletionMarker("retired", "owner", 1))
+        assertEquals(setOf("visible", "held", "retired"), repo.purgeInventory("owner").map { it.tabId }.toSet())
+        dao.failPendingDismissReads = true
+        assertTrue(runCatching { repo.purgeInventory("owner") }.isFailure)
+    }
+
+    @Test fun globalCompletionReconcilesCoveredBitsAndRetainsCoveringMarkerOnFailure(): Unit = runBlocking {
+        val dao = FakeBrowserDao()
+        val repo = repository(dao)
+        repo.markBrowsingDataPurge("owner", BrowsingDataPurge.HISTORY_BIT or BrowsingDataPurge.COOKIES_BIT)
+        repo.markBrowsingDataPurge(BrowsingDataPurge.ALL_SCOPE_KEY, BrowsingDataPurge.HISTORY_BIT)
+        repo.completeBrowsingDataPurge(BrowsingDataPurge.ALL_SCOPE_KEY, BrowsingDataPurge.HISTORY_BIT)
+        assertEquals(BrowsingDataPurge.COOKIES_BIT, repo.listBrowsingDataPurgeMarkers().single().categories)
+        repo.markBrowsingDataPurge(BrowsingDataPurge.ALL_SCOPE_KEY, BrowsingDataPurge.COOKIES_BIT)
+        dao.failPurgeDeleteId = "owner"
+        assertTrue(runCatching { repo.completeBrowsingDataPurge(BrowsingDataPurge.ALL_SCOPE_KEY, BrowsingDataPurge.COOKIES_BIT) }.isFailure)
+        assertEquals(setOf("owner", BrowsingDataPurge.ALL_SCOPE_KEY), repo.listBrowsingDataPurgeMarkers().map { it.id }.toSet())
+        dao.failPurgeDeleteId = null
+        assertTrue(repo.completeBrowsingDataPurge(BrowsingDataPurge.ALL_SCOPE_KEY, BrowsingDataPurge.COOKIES_BIT).isEmpty())
     }
 
 }
