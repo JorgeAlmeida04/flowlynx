@@ -35,19 +35,33 @@ class BrowsingDataPurgeTest {
         assertFalse(BrowsingDataPurge.needsGlobalEngineClear(emptySet()))
     }
 
-    @Test
-    fun nonEmptySelection_isSupported() {
-        for (scope in BrowsingDataPurge.Scope.entries) {
-            for (category in BrowsingDataPurge.Category.entries) {
-                val support = BrowsingDataPurge.supportFor(
-                    BrowsingDataPurge.Selection(setOf(category), scope),
-                )
-                assertTrue(support is BrowsingDataPurge.Support.Supported)
+    @Test fun fullMatrix_blocksUnsupportedAndMixedSelections() {
+        for (bits in 0..7) for (scope in BrowsingDataPurge.Scope.entries)
+            for (privateOpen in listOf(false, true)) for (verified in listOf(false, true)) {
+                val categories = BrowsingDataPurge.categoriesFromBits(bits)
+                val selection = BrowsingDataPurge.Selection(categories, scope)
+                val expectedReason = when {
+                    bits == 0 -> BrowsingDataPurge.BLOCKED_NO_CATEGORY
+                    scope == BrowsingDataPurge.Scope.ACTIVE_WORKSPACE && bits and 2 != 0 -> BrowsingDataPurge.BLOCKED_WORKSPACE_COOKIES
+                    scope == BrowsingDataPurge.Scope.ACTIVE_WORKSPACE && bits and 4 != 0 -> BrowsingDataPurge.BLOCKED_WORKSPACE_CACHE
+                    privateOpen && !verified && bits and 6 != 0 -> BrowsingDataPurge.BLOCKED_PRIVATE_GLOBAL
+                    else -> null
+                }
+                val support = BrowsingDataPurge.supportFor(selection, privateOpen, verified)
+                assertEquals(expectedReason, (support as? BrowsingDataPurge.Support.Blocked)?.reasonCode)
+                assertEquals(expectedReason == null, BrowsingDataPurge.isSelectionCommittable(selection, privateOpen, verified))
             }
-        }
-        assertTrue(
-            BrowsingDataPurge.isSelectionCommittable(setOf(BrowsingDataPurge.Category.HISTORY)),
-        )
+    }
+
+    @Test fun confirmedOperationCopiesCategoriesAndTarget() {
+        val categories = mutableSetOf(BrowsingDataPurge.Category.HISTORY)
+        val id = java.util.UUID.randomUUID()
+        val operation = BrowsingDataPurge.ConfirmedPurge(categories, BrowsingDataPurge.Target.Workspace(id))
+        categories.add(BrowsingDataPurge.Category.CACHE)
+        assertEquals(setOf(BrowsingDataPurge.Category.HISTORY), operation.categories)
+        assertEquals(BrowsingDataPurge.Target.Workspace(id), operation.target)
+        assertFalse(BrowsingDataPurge.shouldClearPreviews(setOf(BrowsingDataPurge.Category.COOKIES_SITE_DATA)))
+        assertTrue(BrowsingDataPurge.shouldClearPreviews(setOf(BrowsingDataPurge.Category.CACHE)))
     }
 
     @Test
@@ -81,8 +95,7 @@ class BrowsingDataPurgeTest {
 
     @Test
     fun workspaceScope_engineMatrix() {
-        // Cookies/site data needs the void full-context request (no finer
-        // isolation exists); cache-only stays RAM-only with no engine call.
+        // The void context clear remains a legacy replay decision; fresh engine categories block.
         assertTrue(
             BrowsingDataPurge.needsWorkspaceEngineClear(
                 setOf(BrowsingDataPurge.Category.COOKIES_SITE_DATA),
@@ -258,8 +271,10 @@ class BrowsingDataPurgeTest {
         assertTrue(joined.contains("cached files", ignoreCase = true))
         // Workspace identity preserved note always present.
         assertTrue(joined.contains("order", ignoreCase = true))
-        // Workspace cookies disclose the bundled full-context engine effect.
-        assertTrue(joined.contains("whole workspace context", ignoreCase = true))
+        assertFalse(joined.contains("whole workspace context", ignoreCase = true))
+        assertTrue(BrowsingDataPurge.confirmationEffects(BrowsingDataPurge.Selection(
+            setOf(BrowsingDataPurge.Category.HISTORY), BrowsingDataPurge.Scope.ALL_WORKSPACES), null)
+            .joinToString().contains("including any opened before clearing completes"))
         // Nothing sensitive: no URLs, queries, or fragments leak into text.
         assertFalse(joined.contains("http"))
         assertFalse(joined.contains("?"))

@@ -151,6 +151,11 @@
     <string name="clear_browsing_data_failed_title">Couldn’t clear browsing data</string>
     <string name="clear_browsing_data_failed_body">Nothing was claimed complete. Try again.</string>
     <string name="clear_browsing_data_retry">Try again</string>
+    <string name="clear_browsing_data_no_category">Select at least one category.</string>
+    <string name="clear_browsing_data_workspace_cookies_blocked">This engine cannot clear cookies and site data for just one workspace.</string>
+    <string name="clear_browsing_data_workspace_cache_blocked">This engine cannot clear cached files for just one workspace.</string>
+    <string name="clear_browsing_data_private_global_blocked">This engine has not demonstrated clearing private cookies, storage or cache. Close private workspaces before clearing this data.</string>
+    <string name="clear_browsing_data_target_missing">The confirmed workspace no longer exists. No other workspace was cleared.</string>
     <string name="startup_loading">Recovering your workspaces…</string>
     <string name="startup_failed">Workspace recovery could not finish. Try again.</string>
     <string name="startup_retry">Retry recovery</string>

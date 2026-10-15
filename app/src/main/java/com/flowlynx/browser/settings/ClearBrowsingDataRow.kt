@@ -17,6 +17,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.res.stringResource
+import com.flowlynx.R
 import androidx.compose.ui.unit.dp
 import com.flowlynx.browser.storage.BrowsingDataPurge
 
@@ -26,9 +31,8 @@ import com.flowlynx.browser.storage.BrowsingDataPurge
  *
  * The host dialog owns the purge: this row only edits a pending selection
  * and reports it via [onSelectionChange]. Nothing writes until the host's
- * Confirm path runs (Cancel preserves prior state). [onCommittableChange]
- * mirrors whether the visible selection can be confirmed so the host can
- * disable Continue while no category is checked. The live effects preview
+ * Confirm path runs (Cancel preserves prior state). The host and this row use
+ * the same live capability state to explain and block unsupported selections. The live effects preview
  * comes from [BrowsingDataPurge.confirmationEffects] so the confirmation
  * always explains the chosen effects. No URLs, queries, or browsing data
  * pass through here — category/scope tokens only.
@@ -40,7 +44,7 @@ fun ClearBrowsingDataRow(
     activeWorkspaceName: String?,
     onSelectionChange: (Set<BrowsingDataPurge.Category>, BrowsingDataPurge.Scope) -> Unit,
     modifier: Modifier = Modifier,
-    onCommittableChange: (Boolean) -> Unit = {},
+    capability: BrowsingDataPurge.CapabilityState = BrowsingDataPurge.CapabilityState(false, false),
 ) {
     Column(
         modifier = modifier
@@ -72,7 +76,6 @@ fun ClearBrowsingDataRow(
                                 selected - category
                             }
                             onSelectionChange(updated, scope)
-                            onCommittableChange(BrowsingDataPurge.isSelectionCommittable(updated))
                         },
                     )
                     .padding(vertical = 4.dp),
@@ -107,9 +110,6 @@ fun ClearBrowsingDataRow(
                             selected = scope == option,
                             onClick = {
                                 onSelectionChange(selected, option)
-                                onCommittableChange(
-                                    BrowsingDataPurge.isSelectionCommittable(selected),
-                                )
                             },
                             role = Role.RadioButton,
                         )
@@ -126,6 +126,14 @@ fun ClearBrowsingDataRow(
             }
         }
         Spacer(modifier = Modifier.height(8.dp))
+        val support = BrowsingDataPurge.supportFor(BrowsingDataPurge.Selection(selected, scope),
+            capability.privateWorkspaceOpen, capability.privateGlobalVerified)
+        if (support is BrowsingDataPurge.Support.Blocked) {
+            Text(text = stringResource(blockedReasonResource(support.reasonCode)),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            Spacer(modifier = Modifier.height(8.dp))
+        }
         val effects = BrowsingDataPurge.confirmationEffects(
             BrowsingDataPurge.Selection(selected, scope),
             activeWorkspaceName,
@@ -149,7 +157,7 @@ fun categorySummary(category: BrowsingDataPurge.Category, scope: BrowsingDataPur
     when (category) {
         BrowsingDataPurge.Category.HISTORY -> "Page history and saved restore state"
         BrowsingDataPurge.Category.COOKIES_SITE_DATA -> if (scope == BrowsingDataPurge.Scope.ACTIVE_WORKSPACE) {
-            "This workspace only (includes its cached files)"
+            "Workspace clearing is unavailable on this engine"
         } else {
             "Cookies, site storage and permissions"
         }
@@ -163,4 +171,14 @@ fun scopeLabel(scope: BrowsingDataPurge.Scope, activeWorkspaceName: String?): St
         "Active workspace ($name)"
     }
     BrowsingDataPurge.Scope.ALL_WORKSPACES -> "All workspaces"
+}
+
+/** Both the inline and failure surfaces use the same capability explanations. */
+fun blockedReasonResource(reason: String): Int = when (reason) {
+    BrowsingDataPurge.BLOCKED_NO_CATEGORY -> R.string.clear_browsing_data_no_category
+    BrowsingDataPurge.BLOCKED_WORKSPACE_COOKIES -> R.string.clear_browsing_data_workspace_cookies_blocked
+    BrowsingDataPurge.BLOCKED_WORKSPACE_CACHE -> R.string.clear_browsing_data_workspace_cache_blocked
+    BrowsingDataPurge.BLOCKED_PRIVATE_GLOBAL -> R.string.clear_browsing_data_private_global_blocked
+    BrowsingDataPurge.TARGET_MISSING -> R.string.clear_browsing_data_target_missing
+    else -> R.string.clear_browsing_data_failed_body
 }

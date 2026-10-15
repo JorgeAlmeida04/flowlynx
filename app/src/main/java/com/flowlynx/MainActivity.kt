@@ -10,6 +10,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import com.flowlynx.browser.recovery.ProcessStartup
 import com.flowlynx.browser.recovery.StartupStatus
@@ -2771,6 +2772,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private fun showClearBrowsingDataSettings() {
         if (clearBrowsingDataDialogShown) return
         clearBrowsingDataDialogShown = true
+        coordinator.notifyToolbarState()
         val activeName = try {
             coordinator.activeWorkspace().name
         } catch (_: Exception) {
@@ -2785,6 +2787,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 // the pending values below gate the Confirm-time purge.
                 var selected by remember { mutableStateOf(pendingCategories) }
                 var scope by remember { mutableStateOf(pendingScope) }
+                val capability by coordinator.purgeCapability.collectAsState()
+                val supported = BrowsingDataPurge.isSelectionCommittable(
+                    BrowsingDataPurge.Selection(selected, scope), capability.privateWorkspaceOpen, capability.privateGlobalVerified)
+                SideEffect {
+                    selectDialog?.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)?.isEnabled = supported
+                }
                 ClearBrowsingDataRow(
                     selected = selected,
                     scope = scope,
@@ -2794,22 +2802,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                         scope = nextScope
                         pendingCategories = categories
                         pendingScope = nextScope
-                        try {
-                            selectDialog?.getButton(
-                                androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE,
-                            )?.isEnabled =
-                                BrowsingDataPurge.isSelectionCommittable(categories)
-                        } catch (_: Exception) {
-                        }
                     },
-                    onCommittableChange = { valid ->
-                        try {
-                            selectDialog?.getButton(
-                                androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE,
-                            )?.isEnabled = valid
-                        } catch (_: Exception) {
-                        }
-                    },
+                    capability = capability,
                 )
             }
         }
@@ -2853,10 +2847,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     ) {
         if (categories.isEmpty()) return
         if (isFinishing || isDestroyed) return
-        val activeName = try {
-            coordinator.activeWorkspace().name
-        } catch (_: Exception) {
-            null
+        val operation = try { coordinator.confirmBrowsingDataPurge(categories, scope) } catch (_: Exception) { return }
+        val activeName = (operation.target as? BrowsingDataPurge.Target.Workspace)?.let { target ->
+            coordinator.workspaces.firstOrNull { it.id == target.id }?.name
         }
         val effects = BrowsingDataPurge.confirmationEffects(
             BrowsingDataPurge.Selection(categories, scope),
@@ -2866,66 +2859,54 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             .setTitle(getString(R.string.clear_browsing_data_confirm_title))
             .setMessage(effects.joinToString(separator = "\n• ", prefix = "• "))
             .setPositiveButton(getString(R.string.clear_browsing_data_clear)) { _, _ ->
-                runBrowsingDataPurge(categories, scope)
+                runBrowsingDataPurge(operation)
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
 
-    /** Run the confirmed purge; failures show retry without claiming completion. */
-    private fun runBrowsingDataPurge(
-        categories: Set<BrowsingDataPurge.Category>,
-        scope: BrowsingDataPurge.Scope,
-    ) {
-        val started = try {
-            coordinator.clearBrowsingData(categories, scope) { success ->
-                onBrowsingDataPurgeDone(success, categories, scope)
+    /** Callbacks capture immutable operation identity and their own outcome. */
+    private fun runBrowsingDataPurge(operation: BrowsingDataPurge.ConfirmedPurge, retry: Boolean = false) {
+        try {
+            val done: (FlowlynxApp.PurgeOutcome) -> Unit = { outcome ->
+                onBrowsingDataPurgeDone(outcome, operation)
             }
-            true
+            if (retry) coordinator.retryBrowsingDataPurge(operation, done)
+            else coordinator.clearConfirmedBrowsingData(operation, done)
         } catch (_: Exception) {
-            false
+            showBrowsingDataPurgeFailed(operation, "purge-incomplete")
         }
-        if (!started) showBrowsingDataPurgeFailed(categories, scope)
     }
 
-    private fun onBrowsingDataPurgeDone(
-        success: Boolean,
-        categories: Set<BrowsingDataPurge.Category>,
-        scope: BrowsingDataPurge.Scope,
-    ) {
+    private fun onBrowsingDataPurgeDone(outcome: FlowlynxApp.PurgeOutcome, operation: BrowsingDataPurge.ConfirmedPurge) {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
-            if (success) {
+            if (outcome.success) {
                 attachActiveSession()
                 refreshToolbar()
-                try {
-                    Toast.makeText(
-                        this,
-                        getString(R.string.clear_browsing_data_cleared),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                } catch (_: Exception) {
-                }
-            } else {
-                showBrowsingDataPurgeFailed(categories, scope)
-            }
+                Toast.makeText(this, getString(R.string.clear_browsing_data_cleared), Toast.LENGTH_SHORT).show()
+            } else showBrowsingDataPurgeFailed(operation, outcome.errorCode)
         }
     }
 
-    /** Purge failure surface: retry reruns the same confirmed selection; Cancel keeps state. */
-    private fun showBrowsingDataPurgeFailed(
-        categories: Set<BrowsingDataPurge.Category>,
-        scope: BrowsingDataPurge.Scope,
-    ) {
+    private fun showBrowsingDataPurgeFailed(operation: BrowsingDataPurge.ConfirmedPurge, errorCode: String?) {
         if (isFinishing || isDestroyed) return
-        MaterialAlertDialogBuilder(this@MainActivity)
+        val workspaceName = (operation.target as? BrowsingDataPurge.Target.Workspace)?.let { target ->
+            coordinator.workspaces.firstOrNull { it.id == target.id }?.name
+        }
+        val effects = BrowsingDataPurge.confirmationEffects(operation.selection, workspaceName)
+        val message = getString(com.flowlynx.browser.settings.blockedReasonResource(errorCode ?: "purge-incomplete")) +
+            "\n\n" + effects.joinToString(separator = "\n• ", prefix = "• ")
+        val builder = MaterialAlertDialogBuilder(this@MainActivity)
             .setTitle(getString(R.string.clear_browsing_data_failed_title))
-            .setMessage(getString(R.string.clear_browsing_data_failed_body))
-            .setPositiveButton(getString(R.string.clear_browsing_data_retry)) { _, _ ->
-                runBrowsingDataPurge(categories, scope)
-            }
+            .setMessage(message)
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        if (errorCode != BrowsingDataPurge.TARGET_MISSING) {
+            builder.setPositiveButton(getString(R.string.clear_browsing_data_retry)) { _, _ ->
+                runBrowsingDataPurge(operation, retry = true)
+            }
+        }
+        builder.show()
     }
 
     /**

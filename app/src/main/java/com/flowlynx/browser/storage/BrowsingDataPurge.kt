@@ -9,25 +9,10 @@ package com.flowlynx.browser.storage
  * isolation, capability matrix, marker bitmask, and replay ordering stay
  * unit-testable without a device.
  *
- * Engine capability matrix (pinned GeckoView 147, verified via javap):
- * - Workspace scope uses the void
- *   `StorageController.clearDataForSessionContext(workspaceId)`, which takes
- *   no category flags: it clears the whole workspace engine context. Finer
- *   per-category isolation is therefore NOT available for workspace scope.
- *   History and cache-RAM work need no engine call; cookies/site data needs
- *   the full-context request, whose bundled effect (including the
- *   workspace's cached files) is disclosed in the confirmation instead of
- *   silently over-clearing. Cache-only workspace purges stay RAM-only plus
- *   durable preview/file cleanup with no engine call.
- * - Global scope uses flagged `StorageController.clearData(flags)` limited
- *   to the selected categories: cookies/site data maps to
- *   COOKIES|DOM_STORAGES|AUTH_SESSIONS|PERMISSIONS|SITE_SETTINGS (never the
- *   cache bits) and cache maps to ALL_CACHES (never the cookie/storage
- *   bits). History is durable checkpoint/temp/fallback plus tab-row safe
- *   URLs and needs no engine call in either scope.
- *
- * An empty (no-category) selection is the explicit blocker: it never runs
- * and never touches the engine (cancel/no-op semantics).
+ * Pinned GeckoView 147 has no flagged, observable per-context clear API.
+ * Workspace engine categories are blocked. Global engine categories use exact
+ * flags, and require demonstrated private clearing while private owners are open.
+ * History is local. Unsupported mixed selections are blocked in their entirety.
  */
 object BrowsingDataPurge {
 
@@ -73,13 +58,48 @@ object BrowsingDataPurge {
         data class Blocked(val reasonCode: String) : Support
     }
 
-    /** Empty selections never run: Cancel changes nothing, never touches engine/storage. */
-    fun supportFor(selection: Selection): Support =
-        if (selection.categories.isEmpty()) Support.Blocked(BLOCKED_NO_CATEGORY)
-        else Support.Supported
+    const val BLOCKED_WORKSPACE_COOKIES = "workspace-cookies-unsupported"
+    const val BLOCKED_WORKSPACE_CACHE = "workspace-cache-unsupported"
+    const val BLOCKED_PRIVATE_GLOBAL = "private-global-unverified"
+    const val TARGET_MISSING = "purge-target-missing"
 
-    /** Pending UI selection is committable only with at least one category. */
-    fun isSelectionCommittable(categories: Set<Category>): Boolean = categories.isNotEmpty()
+    data class CapabilityState(val privateWorkspaceOpen: Boolean, val privateGlobalVerified: Boolean)
+
+    sealed interface Target {
+        data class Workspace(val id: java.util.UUID) : Target
+        data object All : Target
+    }
+
+    /** Operation identity and private targets remain in RAM; caller sets are defensively copied. */
+    class ConfirmedPurge(categories: Set<Category>, val target: Target) {
+        val categories: Set<Category> = java.util.Collections.unmodifiableSet(categories.toSet())
+        val scope: Scope get() = if (target is Target.All) Scope.ALL_WORKSPACES else Scope.ACTIVE_WORKSPACE
+        val selection: Selection get() = Selection(categories, scope)
+    }
+
+    fun supportFor(
+        selection: Selection,
+        privateWorkspaceOpen: Boolean = false,
+        privateGlobalVerified: Boolean = false,
+    ): Support = when {
+        selection.categories.isEmpty() -> Support.Blocked(BLOCKED_NO_CATEGORY)
+        selection.scope == Scope.ACTIVE_WORKSPACE && Category.COOKIES_SITE_DATA in selection.categories ->
+            Support.Blocked(BLOCKED_WORKSPACE_COOKIES)
+        selection.scope == Scope.ACTIVE_WORKSPACE && Category.CACHE in selection.categories ->
+            Support.Blocked(BLOCKED_WORKSPACE_CACHE)
+        privateWorkspaceOpen && !privateGlobalVerified && needsGlobalEngineClear(selection.categories) ->
+            Support.Blocked(BLOCKED_PRIVATE_GLOBAL)
+        else -> Support.Supported
+    }
+
+    fun isSelectionCommittable(
+        selection: Selection,
+        privateWorkspaceOpen: Boolean = false,
+        privateGlobalVerified: Boolean = false,
+    ): Boolean = supportFor(selection, privateWorkspaceOpen, privateGlobalVerified) is Support.Supported
+
+    fun isSelectionCommittable(categories: Set<Category>): Boolean =
+        isSelectionCommittable(Selection(categories, Scope.ACTIVE_WORKSPACE))
 
     /**
      * Flagged global engine clear limited to the selected categories.
@@ -117,9 +137,9 @@ object BrowsingDataPurge {
     fun shouldClearSiteData(categories: Set<Category>): Boolean =
         Category.COOKIES_SITE_DATA in categories
 
-    /** Cache clears RAM previews (plus the disclosed bundled engine context for workspace cookies). */
+    /** Only selected cache clears RAM previews. */
     fun shouldClearPreviews(categories: Set<Category>): Boolean =
-        Category.CACHE in categories || Category.COOKIES_SITE_DATA in categories
+        Category.CACHE in categories
 
     /** Private purges stay RAM-only: never durably written. */
     fun shouldWriteDurable(isPrivate: Boolean): Boolean = !isPrivate
@@ -192,12 +212,7 @@ object BrowsingDataPurge {
         return out
     }
 
-    /**
-     * Confirmation effects for the chosen selection. Count-free and
-     * browsing-data-free (workspace display name only, never URLs); the
-     * workspace cookies line discloses the bundled full-context engine
-     * effect so nothing outside the confirmation is cleared.
-     */
+    /** Count-free effects describing the immutable target and live global semantics. */
     fun confirmationEffects(
         selection: Selection,
         activeWorkspaceName: String?,
@@ -207,7 +222,7 @@ object BrowsingDataPurge {
                 val name = activeWorkspaceName?.takeIf { it.isNotBlank() } ?: "this workspace"
                 "Scope: $name only"
             }
-            Scope.ALL_WORKSPACES -> "Scope: all workspaces"
+            Scope.ALL_WORKSPACES -> "All workspaces, including any opened before clearing completes."
         }
         val lines = ArrayList<String>()
         lines.add(scopeLabel)
@@ -215,11 +230,7 @@ object BrowsingDataPurge {
             lines.add("Clears page history and saved restore state")
         }
         if (Category.COOKIES_SITE_DATA in selection.categories) {
-            if (selection.scope == Scope.ACTIVE_WORKSPACE) {
-                lines.add("Clears cookies, site storage and permissions for this workspace (engine clears the whole workspace context, including its cached files)")
-            } else {
-                lines.add("Clears cookies, site storage and permissions")
-            }
+            lines.add("Clears cookies, site storage and permissions")
         }
         if (Category.CACHE in selection.categories) {
             lines.add("Clears cached files and tab previews")
