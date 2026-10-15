@@ -75,6 +75,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         ::coordinator.isInitialized && coordinator.isStartupReady && coordinator.ownsUi(this)
 
     override fun onUiReplaced() {
+        interruptSitePermission()
         if (::geckoView.isInitialized) {
             runCatching { geckoView.session?.setActive(false) }
             runCatching { geckoView.releaseSession() }
@@ -176,30 +177,116 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             onXpiPicked(uri)
         }
 
-    /** Spec 6.3: one native permission prompt at a time; second request cancels safely. */
-    private var permissionDialogShown: Boolean = false
     private var permissionDialog: androidx.appcompat.app.AlertDialog? = null
+    private var permissionDialogRequest: FlowlynxApp.PermissionPromptRequest? = null
     private var siteSettingsDialogShown: Boolean = false
-    private var pendingOsPermissionRequest: Pair<FlowlynxApp.PermissionPromptRequest, (FlowlynxApp.PromptChoice) -> Unit>? = null
-    private val osPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
-            val pending = pendingOsPermissionRequest
-            pendingOsPermissionRequest = null
-            if (pending == null) return@registerForActivityResult
-            val (request, respond) = pending
-            val needed = SitePermissions.osPermissionsFor(request.capabilities)
-                .filterNot { it == "android.permission.POST_NOTIFICATIONS" && android.os.Build.VERSION.SDK_INT < 33 }
-            val allGranted = needed.all { grants[it] == true || isPermissionGranted(it) }
-            if (allGranted) {
-                respond(FlowlynxApp.PromptChoice.ALLOW)
-            } else {
-                try {
-                    Toast.makeText(this, getString(R.string.permission_os_denied), Toast.LENGTH_SHORT).show()
-                } catch (_: Exception) {
+
+    companion object {
+        // A new process never reuses an old process's launcher identity.
+        private val PERMISSION_RESULT_KEY = "site-permission-os:${java.util.UUID.randomUUID()}"
+        // Only launcher routing primitives, in process RAM. No request, origin, URI or decision
+        // enters saved instance state, even when private UI recreation clears the Bundle.
+        private var permissionResultRouting: Bundle? = null
+        private var permissionResultRoutingOwner: FlowlynxApp.OsPermissionHandoff? = null
+    }
+
+    private var ownedOsPermissionHandoff: FlowlynxApp.OsPermissionHandoff? = null
+    private var osPermissionLauncher = registerOsPermissionLauncher()
+
+    private fun registerOsPermissionLauncher(): androidx.activity.result.ActivityResultLauncher<Array<String>> =
+        activityResultRegistry.register(PERMISSION_RESULT_KEY, ActivityResultContracts.RequestMultiplePermissions()) {
+            val app = application as FlowlynxApp
+            val expected = ownedOsPermissionHandoff
+            // AndroidX retires its launched key after this callback returns. Keep the slot
+            // reserved until then, and bind the posted completion to the exact old slot.
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (expected == null || app.osPermissionHandoff !== expected) return@post
+                val pending = app.drainOsPermissionHandoff() ?: return@post
+                ownedOsPermissionHandoff = null
+                (app.uiCallbacks as? MainActivity)?.takeIf { it.ownedOsPermissionHandoff === pending }
+                    ?.ownedOsPermissionHandoff = null
+                if (permissionResultRoutingOwner === pending) {
+                    permissionResultRouting = null
+                    permissionResultRoutingOwner = null
                 }
-                respond(FlowlynxApp.PromptChoice.DENY)
+                rotateOsPermissionLauncher()
+                (app.uiCallbacks as? MainActivity)?.takeIf { it !== this }?.rotateOsPermissionLauncher()
+                if (!pending.request.state.isTerminal) {
+                    val allowed = SitePermissions.osPermissionsFor(pending.request.capabilities).all(::isPermissionGranted)
+                    // Android reports Back/cancellation as denied permissions on some releases.
+                    // Only explicit native Deny changes site consent; failed OS approval preserves it.
+                    pending.respond(if (allowed) FlowlynxApp.PromptChoice.ALLOW else FlowlynxApp.PromptChoice.CANCEL)
+                    if (!allowed) Toast.makeText(this, getString(R.string.permission_os_denied), Toast.LENGTH_SHORT).show()
+                }
             }
         }
+
+    private fun rotateOsPermissionLauncher() {
+        osPermissionLauncher.unregister()
+        osPermissionLauncher = registerOsPermissionLauncher()
+    }
+
+    private fun retainPermissionResultRouting() {
+        if (!::coordinator.isInitialized) return
+        val owned = ownedOsPermissionHandoff ?: return
+        if (coordinator.osPermissionHandoff !== owned) return
+        val registry = Bundle()
+        activityResultRegistry.onSaveInstanceState(registry)
+        val keys = registry.getStringArrayList("KEY_COMPONENT_ACTIVITY_REGISTERED_KEYS") ?: return
+        val codes = registry.getIntegerArrayList("KEY_COMPONENT_ACTIVITY_REGISTERED_RCS") ?: return
+        val index = keys.indexOf(PERMISSION_RESULT_KEY)
+        if (index < 0 || index >= codes.size) return
+        permissionResultRoutingOwner = owned
+        permissionResultRouting = Bundle().apply {
+            putStringArrayList("KEY_COMPONENT_ACTIVITY_REGISTERED_KEYS", arrayListOf(PERMISSION_RESULT_KEY))
+            putIntegerArrayList("KEY_COMPONENT_ACTIVITY_REGISTERED_RCS", arrayListOf(codes[index]))
+            putStringArrayList("KEY_COMPONENT_ACTIVITY_LAUNCHED_KEYS", arrayListOf(PERMISSION_RESULT_KEY))
+            putBundle("KEY_COMPONENT_ACTIVITY_PENDING_RESULT", Bundle())
+        }
+    }
+
+    /** Merge the retained permission primitives without replacing other launcher state. */
+    private fun restorePermissionResultRouting(retained: Bundle) {
+        val retainedKeys = retained.getStringArrayList("KEY_COMPONENT_ACTIVITY_REGISTERED_KEYS") ?: return
+        val retainedCodes = retained.getIntegerArrayList("KEY_COMPONENT_ACTIVITY_REGISTERED_RCS") ?: return
+        if (retainedKeys != arrayListOf(PERMISSION_RESULT_KEY) || retainedCodes.size != 1) return
+        val current = Bundle()
+        activityResultRegistry.onSaveInstanceState(current)
+        val keys = current.getStringArrayList("KEY_COMPONENT_ACTIVITY_REGISTERED_KEYS") ?: arrayListOf()
+        val codes = current.getIntegerArrayList("KEY_COMPONENT_ACTIVITY_REGISTERED_RCS") ?: arrayListOf()
+        val index = keys.indexOf(PERMISSION_RESULT_KEY)
+        if (index >= 0) codes[index] = retainedCodes.single()
+        else { keys.add(PERMISSION_RESULT_KEY); codes.add(retainedCodes.single()) }
+        val launched = current.getStringArrayList("KEY_COMPONENT_ACTIVITY_LAUNCHED_KEYS") ?: arrayListOf()
+        if (PERMISSION_RESULT_KEY !in launched) launched.add(PERMISSION_RESULT_KEY)
+        current.putStringArrayList("KEY_COMPONENT_ACTIVITY_REGISTERED_KEYS", keys)
+        current.putIntegerArrayList("KEY_COMPONENT_ACTIVITY_REGISTERED_RCS", codes)
+        current.putStringArrayList("KEY_COMPONENT_ACTIVITY_LAUNCHED_KEYS", launched)
+        // current's pending results and every unrelated registered/launched key stay intact.
+        activityResultRegistry.onRestoreInstanceState(current)
+    }
+
+    private fun retireFinishingPermissionHandoff() {
+        val owned = ownedOsPermissionHandoff ?: return
+        if (!isFinishing || coordinator.osPermissionHandoff !== owned) return
+        coordinator.drainOsPermissionHandoff()
+        ownedOsPermissionHandoff = null
+        if (permissionResultRoutingOwner === owned) {
+            permissionResultRouting = null
+            permissionResultRoutingOwner = null
+        }
+    }
+
+    override fun onPermissionRequestCancelled(request: FlowlynxApp.PermissionPromptRequest) {
+        if (permissionDialogRequest?.state !== request.state) return
+        permissionDialogRequest = null
+        permissionDialog?.dismiss()
+        permissionDialog = null
+    }
+
+    private fun interruptSitePermission() {
+        if (::coordinator.isInitialized && coordinator.ownsUi(this)) coordinator.cancelPendingSitePermission()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -207,6 +294,11 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         setContentView(R.layout.activity_main)
 
         coordinator = application as FlowlynxApp
+        if (coordinator.osPermissionHandoff != null &&
+            permissionResultRoutingOwner === coordinator.osPermissionHandoff) {
+            ownedOsPermissionHandoff = coordinator.osPermissionHandoff
+            permissionResultRouting?.let(::restorePermissionResultRouting)
+        }
         coordinator.ensureDefaultWorkspace()
         coordinator.uiCallbacks?.takeIf { it !== this }?.onUiReplaced()
         coordinator.uiCallbacks = this
@@ -556,6 +648,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
     override fun onResume() {
         super.onResume()
+        if (::coordinator.isInitialized) coordinator.setPermissionUiActive(this, true)
         try {
             val current =
                 supportFragmentManager.findFragmentById(R.id.toolbar_fragment) as? ToolbarFragment
@@ -577,22 +670,27 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         dispatchPendingExternalDeliveries()
     }
 
+    override fun onPause() {
+        // Android permission UI intentionally pauses us. Other UI loss cancels native consent.
+        if (::coordinator.isInitialized && coordinator.osPermissionHandoff == null) coordinator.setPermissionUiActive(this, false)
+        super.onPause()
+    }
+
+    override fun onStop() {
+        // A translucent permission dialog only pauses the Activity; backgrounding interrupts it.
+        if (::coordinator.isInitialized) coordinator.setPermissionUiActive(this, false)
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        retireFinishingPermissionHandoff()
+        retainPermissionResultRouting()
+        osPermissionLauncher.unregister()
         val ownedUi = ::coordinator.isInitialized && coordinator.releaseUi(this)
-        // Stranded engine requests must not outlive the Activity: an
-        // in-flight OS flow or prompt resolves as Cancel (deny, no write).
-        try {
-            pendingOsPermissionRequest?.second?.invoke(FlowlynxApp.PromptChoice.CANCEL)
-        } catch (_: Exception) {
-        }
-        pendingOsPermissionRequest = null
-        permissionDialogShown = false
         siteSettingsDialogShown = false
-        try {
-            permissionDialog?.dismiss()
-        } catch (_: Exception) {
-        }
+        runCatching { permissionDialog?.dismiss() }
         permissionDialog = null
+        permissionDialogRequest = null
         try {
             certDialog?.dismiss()
         } catch (_: Exception) {
@@ -1020,6 +1118,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     /** No private ID/label/tab/pointer in saved-instance-state. */
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        retainPermissionResultRouting()
         // Privacy: query/full input text never enters saved state. The editor
         // is saveEnabled=false (tool_bar.xml + ToolbarFragment), and no input
         // text is written here; only view-hierarchy state without the editor
@@ -1745,82 +1844,77 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         request: FlowlynxApp.PermissionPromptRequest,
         respond: (FlowlynxApp.PromptChoice) -> Unit,
     ) {
-        if (isFinishing || isDestroyed) {
-            respond(FlowlynxApp.PromptChoice.CANCEL)
-            return
-        }
         runOnUiThread {
-            val needed = SitePermissions.osPermissionsFor(request.capabilities)
-                .filterNot { it == "android.permission.POST_NOTIFICATIONS" && android.os.Build.VERSION.SDK_INT < 33 }
-            if (request.storedAllow) {
-                val missing = needed.filterNot { isPermissionGranted(it) }
-                if (missing.isEmpty()) {
-                    respond(FlowlynxApp.PromptChoice.ALLOW)
-                } else {
-                    pendingOsPermissionRequest = request to respond
-                    try {
-                        osPermissionLauncher.launch(missing.toTypedArray())
-                    } catch (_: Exception) {
-                        pendingOsPermissionRequest = null
-                        respond(FlowlynxApp.PromptChoice.DENY)
-                    }
-                }
-                return@runOnUiThread
-            }
-            if (permissionDialogShown) {
+            if (isFinishing || isDestroyed || !coordinator.ownsUi(this) ||
+                !coordinator.isPermissionRequestCurrent(request) || permissionDialogRequest != null ||
+                coordinator.osPermissionHandoff != null) {
                 respond(FlowlynxApp.PromptChoice.CANCEL)
                 return@runOnUiThread
             }
-            permissionDialogShown = true
+            val needed = SitePermissions.osPermissionsFor(request.capabilities)
+            fun allowAfterOsCheck() {
+                if (!coordinator.isPermissionRequestCurrent(request)) {
+                    respond(FlowlynxApp.PromptChoice.CANCEL)
+                    return
+                }
+                val missing = needed.filterNot(::isPermissionGranted).toMutableList()
+                if (missing.isEmpty()) {
+                    respond(FlowlynxApp.PromptChoice.ALLOW)
+                    return
+                }
+                // Android 12+ requires coarse and fine to be requested together.
+                if ("android.permission.ACCESS_FINE_LOCATION" in missing) {
+                    missing.add("android.permission.ACCESS_COARSE_LOCATION")
+                }
+                if (!coordinator.reserveOsPermissionHandoff(request, respond)) {
+                    respond(FlowlynxApp.PromptChoice.CANCEL)
+                    return
+                }
+                ownedOsPermissionHandoff = coordinator.osPermissionHandoff
+                try {
+                    osPermissionLauncher.launch(missing.toTypedArray())
+                } catch (_: Exception) {
+                    coordinator.drainOsPermissionHandoff()
+                    ownedOsPermissionHandoff = null
+                    rotateOsPermissionLauncher()
+                    respond(FlowlynxApp.PromptChoice.CANCEL)
+                }
+            }
+            if (request.storedAllow) {
+                allowAfterOsCheck()
+                return@runOnUiThread
+            }
             val label = SitePermissions.capabilityLabel(request.capabilities)
-            val title = try {
-                getString(R.string.permission_prompt_title, request.origin, label)
-            } catch (_: Exception) {
-                "Allow ${request.origin} to use $label?"
-            }
-            val body = try {
-                getString(R.string.permission_prompt_body, request.origin, label)
-            } catch (_: Exception) {
-                "${request.origin} is asking to use your $label while you use the app."
-            }
-            var answered = false
-            fun answerOnce(choice: FlowlynxApp.PromptChoice) {
-                if (answered) return
-                answered = true
-                respond(choice)
-            }
-            MaterialAlertDialogBuilder(this)
-                .setTitle(title)
-                .setMessage(body)
-                .setNegativeButton(getString(R.string.permission_deny)) { _, _ ->
-                    answerOnce(FlowlynxApp.PromptChoice.DENY)
-                }
-                .setPositiveButton(getString(R.string.permission_allow_while_using)) { _, _ ->
-                    val missing = needed.filterNot { isPermissionGranted(it) }
-                    if (missing.isEmpty()) {
-                        answerOnce(FlowlynxApp.PromptChoice.ALLOW)
-                    } else {
-                        pendingOsPermissionRequest = request to { choice -> answerOnce(choice) }
-                        try {
-                            osPermissionLauncher.launch(missing.toTypedArray())
-                        } catch (_: Exception) {
-                            pendingOsPermissionRequest = null
-                            answerOnce(FlowlynxApp.PromptChoice.DENY)
-                        }
+            permissionDialogRequest = request
+            try {
+                val dialog = MaterialAlertDialogBuilder(this)
+                    .setTitle(getString(R.string.permission_prompt_title, request.origin, label))
+                    .setMessage(getString(R.string.permission_prompt_body, request.origin, label))
+                    .setNegativeButton(getString(R.string.permission_deny)) { _, _ ->
+                        respond(FlowlynxApp.PromptChoice.DENY)
                     }
-                }
-                .setOnCancelListener {
-                    answerOnce(FlowlynxApp.PromptChoice.CANCEL)
-                }
-                .setOnDismissListener {
-                    permissionDialogShown = false
-                    permissionDialog = null
-                    // Back-press/outside-tap without a button still resolves.
-                    answerOnce(FlowlynxApp.PromptChoice.CANCEL)
-                }
-                .create()
-                .also { permissionDialog = it }
-                .show()
+                    .setPositiveButton(getString(R.string.permission_allow_while_using)) { _, _ ->
+                        allowAfterOsCheck()
+                    }
+                    .setOnCancelListener {
+                        if (request.state.shouldCancelOnNativeDismiss()) respond(FlowlynxApp.PromptChoice.CANCEL)
+                    }
+                    .setOnDismissListener {
+                        if (permissionDialogRequest?.state === request.state) {
+                            permissionDialogRequest = null
+                            permissionDialog = null
+                        }
+                        // Positive-button dismissal during handoff belongs to Android now.
+                        if (request.state.shouldCancelOnNativeDismiss()) respond(FlowlynxApp.PromptChoice.CANCEL)
+                    }
+                    .create()
+                permissionDialog = dialog
+                dialog.show()
+            } catch (_: Exception) {
+                permissionDialogRequest = null
+                permissionDialog = null
+                respond(FlowlynxApp.PromptChoice.CANCEL)
+            }
         }
     }
 

@@ -28,6 +28,7 @@ import com.flowlynx.browser.storage.SafeNavigationUrl
 import com.flowlynx.browser.storage.TabSnapshot
 import com.flowlynx.browser.storage.WorkspaceEntity
 import com.flowlynx.browser.tabs.Tab
+import com.flowlynx.browser.permissions.PermissionRequestState
 import com.flowlynx.browser.permissions.SitePermissions
 import com.flowlynx.browser.tabs.TabPreviewCache
 import com.flowlynx.browser.tabs.TabSessionCoordinator
@@ -64,6 +65,7 @@ class FlowlynxApp : Application() {
 
     interface UiCallbacks {
         fun onUiReplaced() {}
+        fun onPermissionRequestCancelled(request: PermissionPromptRequest) {}
         fun onUrlChanged(url: String?)
         fun onToolbarStateChanged(
             emoji: String,
@@ -86,6 +88,13 @@ class FlowlynxApp : Application() {
     }
 
     var uiCallbacks: UiCallbacks? = null
+        set(value) {
+            if (field !== value) {
+                cancelPendingSitePermission()
+                permissionUiActive = false
+            }
+            field = value
+        }
 
     val runtime: GeckoRuntime by lazy {
         GeckoRuntime.create(
@@ -96,6 +105,10 @@ class FlowlynxApp : Application() {
 
     val workspaces = mutableListOf<Workspace>()
     var workspaceIndex: Int = 0
+        set(value) {
+            if (field != value) cancelPendingSitePermission()
+            field = value
+        }
 
     val metadataScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -160,6 +173,8 @@ class FlowlynxApp : Application() {
         val isPrivate: Boolean,
         /** True when a stored ALLOW skipped the native prompt: OS check only. */
         val storedAllow: Boolean,
+        /** Volatile operation identity; never persisted or placed in saved state. */
+        val state: PermissionRequestState = PermissionRequestState(),
     )
 
     /** Prompt outcome: ALLOW persists + grants, DENY persists BLOCK + denies, CANCEL denies with no write. */
@@ -167,6 +182,91 @@ class FlowlynxApp : Application() {
 
     /** Main-confined native prompt + OS-flow owner (MainActivity). Null denies safely. */
     var permissionPrompter: ((PermissionPromptRequest, (PromptChoice) -> Unit) -> Unit)? = null
+
+    private var permissionUiActive = false
+
+    fun setPermissionUiActive(callbacks: UiCallbacks, active: Boolean) {
+        requireMainThread()
+        if (!ownsUi(callbacks)) return
+        permissionUiActive = active
+        if (!active) cancelPendingSitePermission()
+    }
+
+    private class PendingSitePermission(
+        val request: PermissionPromptRequest,
+        val session: GeckoSession,
+        val document: Long,
+        val documentUrl: String,
+        val ui: UiCallbacks,
+        val grant: () -> Unit,
+        val deny: () -> Unit,
+    ) {
+        var lookupJob: Job? = null
+    }
+    private var pendingSitePermission: PendingSitePermission? = null
+    private val permissionDocuments = java.util.WeakHashMap<GeckoSession, Long>()
+
+    /** Test suspension boundary before the production permission-store read. */
+    internal var permissionReadBoundary: (suspend () -> Unit)? = null
+
+    class OsPermissionHandoff internal constructor(
+        val request: PermissionPromptRequest,
+        val respond: (PromptChoice) -> Unit,
+    )
+    // A cancelled slot remains reserved until its Activity Result drains, including recreation.
+    var osPermissionHandoff: OsPermissionHandoff? = null
+        private set
+
+    fun reserveOsPermissionHandoff(request: PermissionPromptRequest, respond: (PromptChoice) -> Unit): Boolean {
+        requireMainThread()
+        if (osPermissionHandoff != null || !isPermissionRequestCurrent(request) ||
+            !request.state.beginOsHandoff()) return false
+        osPermissionHandoff = OsPermissionHandoff(request, respond)
+        return true
+    }
+
+    fun drainOsPermissionHandoff(): OsPermissionHandoff? {
+        requireMainThread()
+        return osPermissionHandoff.also { osPermissionHandoff = null }
+    }
+
+    private fun permissionOwnerCurrent(pending: PendingSitePermission): Boolean {
+        val request = pending.request
+        val (workspace, tab) = findTabById(request.tabId) ?: return false
+        return workspace.id.toString() == request.workspaceId &&
+            workspace.id !in purgingWorkspaceIds &&
+            !tabCoordinator.isWorkspaceFenced(request.workspaceId) &&
+            !tab.pendingDelete && !tab.pendingDismiss &&
+            tab.generation == request.generation && tab.session === pending.session &&
+            activeTabOrNull() === tab && uiCallbacks === pending.ui && permissionUiActive &&
+            (permissionDocuments[pending.session] ?: 0L) == pending.document && tab.currentUrl == pending.documentUrl
+    }
+
+    fun isPermissionRequestCurrent(request: PermissionPromptRequest): Boolean {
+        val pending = pendingSitePermission ?: return false
+        return pending.request.state === request.state && !request.state.isTerminal && permissionOwnerCurrent(pending)
+    }
+
+    /** Cancellation claims terminal state before UI or engine callbacks can re-enter. */
+    fun cancelPendingSitePermission() {
+        requireMainThread()
+        val pending = pendingSitePermission ?: return
+        if (!pending.request.state.claimTerminal()) return
+        pendingSitePermission = null
+        pending.lookupJob?.cancel()
+        pending.lookupJob = null
+        runCatching { pending.ui.onPermissionRequestCancelled(pending.request) }
+        runCatching { pending.deny() }
+    }
+
+    private fun invalidateStaleSitePermission() {
+        pendingSitePermission?.let { if (!permissionOwnerCurrent(it)) cancelPendingSitePermission() }
+    }
+
+    private fun permissionDocumentChanged(session: GeckoSession) {
+        permissionDocuments[session] = (permissionDocuments[session] ?: 0L) + 1
+        if (pendingSitePermission?.session === session) cancelPendingSitePermission()
+    }
 
     /** Main-confined coherence cache for process-written decisions (both scopes). */
     private data class PermissionScopeKey(
@@ -194,6 +294,7 @@ class FlowlynxApp : Application() {
 
     /** Forget live grants for a retired tab id (close/evict/crash/navigation). */
     private fun clearActivePermissionGrants(tabId: UUID) {
+        if (pendingSitePermission?.request?.tabId == tabId) cancelPendingSitePermission()
         activePermissionGrants.remove(tabId)
         // A retired tab's pending revoke suppressions die with it so a later
         // tab reusing nothing (or a recreated tab) never inherits a stale
@@ -1140,6 +1241,7 @@ class FlowlynxApp : Application() {
             val safe = SafeNavigationUrl.revalidate(tab.currentUrl.ifEmpty { null })
                 ?: SafeNavigationUrl.revalidate(tab.recoveryFallbackUrl.ifEmpty { null })
             if (safe != null) {
+                permissionDocumentChanged(session)
                 session.loadUri(safe)
                 uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.RELOAD_ONLY))
                 uiCallbacks?.onEmptyRecoveryChanged(false)
@@ -1412,6 +1514,7 @@ class FlowlynxApp : Application() {
                     val previousUrl = tab.currentUrl
                     tab.currentUrl = url ?: ""
                     if (previousUrl != tab.currentUrl) {
+                        permissionDocumentChanged(sess)
                         // New document: engine security is unknown again (the
                         // lock falls back to the scheme-derived state) and
                         // prior live grants died with the old document.
@@ -1483,6 +1586,11 @@ class FlowlynxApp : Application() {
             }
         }
         newSession.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(sess: GeckoSession, url: String) {
+                // Reloads can replace a document without changing its URL.
+                permissionDocumentChanged(sess)
+            }
+
             override fun onSessionStateChange(
                 sess: GeckoSession,
                 state: GeckoSession.SessionState,
@@ -1686,7 +1794,14 @@ class FlowlynxApp : Application() {
                 // engine fails closed without stalling navigation.
                 val missing = permissions?.toList().orEmpty().filterNot { isOsPermissionGranted(it) }
                 try {
-                    if (missing.isEmpty()) callback.grant() else callback.reject()
+                    val found = findTabById(ownerId ?: return callback.reject())
+                    val tab = found?.second
+                    val validOwner = found != null && tab?.session === session &&
+                        tab.generation == creationGeneration && !tab.pendingDelete && !tab.pendingDismiss &&
+                        activeTabOrNull() === tab && uiCallbacks != null && permissionUiActive &&
+                        !tabCoordinator.isWorkspaceFenced(found.first.id.toString()) &&
+                        found.first.id !in purgingWorkspaceIds
+                    if (validOwner && missing.isEmpty()) callback.grant() else callback.reject()
                 } catch (_: Exception) {
                 }
             }
@@ -1737,13 +1852,7 @@ class FlowlynxApp : Application() {
         }
     }
 
-    /**
-     * Sync-fenced entry for one engine permission request. Stale callbacks
-     * (unknown/retired owner, fenced workspace, generation drift, unsafe
-     * origin) deny immediately with no prompt and no write; live requests
-     * consult the coherence cache plus the store, then route to auto-deny,
-     * the OS-only fast path (stored ALLOW), or the native prompt.
-     */
+    /** Own the operation before any asynchronous store read or native UI. */
     private fun handleSitePermissionRequest(
         session: GeckoSession,
         requestUri: String?,
@@ -1753,259 +1862,114 @@ class FlowlynxApp : Application() {
         grant: () -> Unit,
         deny: () -> Unit,
     ) {
-        if (requested.isEmpty()) {
+        requireMainThread()
+        invalidateStaleSitePermission()
+        val tab = ownerId?.let { findTabById(it)?.second }
+        val workspace = ownerId?.let { findTabById(it)?.first }
+        val ui = uiCallbacks
+        val origin = if (requestUri == null) SafeNavigationUrl.originOf(tab?.currentUrl)
+            else SafeNavigationUrl.originOf(requestUri)
+        if (requested.isEmpty() || tab == null || workspace == null || ui == null || !permissionUiActive || origin == null ||
+            tab.session !== session || tab.generation != creationGeneration ||
+            tab.pendingDelete || tab.pendingDismiss || activeTabOrNull() !== tab ||
+            workspace.id in purgingWorkspaceIds || tabCoordinator.isWorkspaceFenced(workspace.id.toString()) ||
+            pendingSitePermission != null || osPermissionHandoff != null) {
             deny()
             return
         }
-        val located = workspaces.flatMap { it.tabs }.firstOrNull { it.session === session }
-            ?: ownerId?.let { findTabById(it)?.second }?.takeIf { it.session === session }
-            ?: run { deny(); return }
-        if (ownerId != null && located.id != ownerId) {
+        // Any suppressed part denies the whole media request; never synthesize a partial grant.
+        if (requested.map { revokeSuppressPrompts.remove(tab.id to it) }.any { it }) {
             deny()
             return
         }
-        val workspace = workspaces.firstOrNull { ws -> ws.tabs.any { it.id == located.id } }
-            ?: run { deny(); return }
-        if (located.pendingDelete || located.pendingDismiss) {
-            deny()
-            return
+        val request = PermissionPromptRequest(tab.id, workspace.id.toString(), creationGeneration,
+            origin, requested, tab.isPrivate || workspace.isPrivate, storedAllow = false)
+        val pending = PendingSitePermission(request, session, permissionDocuments[session] ?: 0L, tab.currentUrl, ui, grant, deny)
+        pendingSitePermission = pending
+        val cached = requested.associateWith { cap ->
+            permissionDecisionCache[scopeKey(request.workspaceId, origin, cap, request.isPrivate)]
         }
-        val workspaceId = workspace.id.toString()
-        if (tabCoordinator.isWorkspaceFenced(workspaceId) || workspace.id in purgingWorkspaceIds) {
-            deny()
-            return
-        }
-        if (located.generation != creationGeneration) {
-            deny()
-            return
-        }
-        val origin = SafeNavigationUrl.originOf(requestUri)
-            ?: SafeNavigationUrl.originOf(located.currentUrl)
-            ?: run { deny(); return }
-        val tabId = located.id
-        val isPrivate = located.isPrivate || workspace.isPrivate
-        // Revoke-reload suppress: our own stop()+reload re-requests; consume
-        // the one-shot suppressions instead of re-prompting or re-granting.
-        val remaining = requested.filterNot { revokeSuppressPrompts.remove(tabId to it) }.toSet()
-        if (remaining.isEmpty()) {
-            deny()
-            return
-        }
-        val cached = remaining.associateWith { cap ->
-            permissionDecisionCache[scopeKey(workspaceId, origin, cap, isPrivate)]
-        }
-        val uncached = remaining.filter { cached[it] == null }.toSet()
+        val uncached = requested.filter { cached[it] == null }.toSet()
         if (uncached.isEmpty()) {
-            deliverSitePermissionDecision(
-                tabId, workspaceId, origin, remaining, isPrivate,
-                creationGeneration, cached, grant, deny,
-            )
+            deliverSitePermissionDecision(pending, cached)
             return
         }
-        metadataScope.launch {
-            val store = permissionStore
+        val lookup = metadataScope.launch {
+            permissionReadBoundary?.invoke()
             val fetched = uncached.associateWith { cap ->
-                try {
-                    store?.decision(workspaceId, origin, cap, isPrivate)
-                } catch (_: Exception) {
-                    null
-                }
+                try { permissionStore?.decision(request.workspaceId, origin, cap, request.isPrivate) }
+                catch (_: Exception) { null }
             }
+            coroutineContext.ensureActive()
             postToMain {
-                // The coherence cache wins over fetched rows: process writes
-                // (prompt choices, Site Settings) apply synchronously and
-                // must not lose to a racing read.
-                val merged = remaining.associateWith { cap ->
-                    permissionDecisionCache[scopeKey(workspaceId, origin, cap, isPrivate)]
-                        ?: fetched[cap]
+                val merged = requested.associateWith { cap ->
+                    permissionDecisionCache[scopeKey(request.workspaceId, origin, cap, request.isPrivate)] ?: fetched[cap]
                 }
-                deliverSitePermissionDecision(
-                    tabId, workspaceId, origin, remaining, isPrivate,
-                    creationGeneration, merged, grant, deny,
-                )
+                deliverSitePermissionDecision(pending, merged)
             }
-        }.invokeOnCompletion { cause ->
-            // Scope cancellation (process death) must not strand the engine:
-            // the AtomicBoolean settle keeps a late deliver harmless.
-            if (cause is kotlinx.coroutines.CancellationException) {
-                postToMain {
-                    try {
-                        deny()
-                    } catch (_: Exception) {
-                    }
-                }
-            }
+        }
+        pending.lookupJob = lookup
+        lookup.invokeOnCompletion { cause ->
+            if (cause != null) postToMain { settleSitePermission(pending, PromptChoice.CANCEL) }
         }
     }
 
-    /**
-     * Main-thread delivery: re-fence (tab/workspace switch, close, origin
-     * change, or generation drift during the lookup denies safely with no
-     * write), then auto-deny, OS-only fast path, or native prompt.
-     */
     private fun deliverSitePermissionDecision(
-        tabId: UUID,
-        workspaceId: String,
-        origin: String,
-        requested: Set<SitePermissions.Capability>,
-        isPrivate: Boolean,
-        creationGeneration: Long,
+        pending: PendingSitePermission,
         stored: Map<SitePermissions.Capability, SitePermissions.Decision?>,
-        grant: () -> Unit,
-        deny: () -> Unit,
     ) {
-        val found = findTabById(tabId) ?: run { deny(); return }
-        val workspace = found.first
-        val tab = found.second
-        if (workspace.id.toString() != workspaceId) {
-            deny()
+        if (!isPermissionRequestCurrent(pending.request)) {
+            settleSitePermission(pending, PromptChoice.CANCEL)
             return
         }
-        if (tab.session == null) {
-            deny()
+        val route = SitePermissions.routeFor(stored, pending.request.capabilities)
+        if (route == SitePermissions.Route.AUTO_DENY) {
+            settleSitePermission(pending, PromptChoice.CANCEL)
             return
         }
-        // Same-session cross-origin navigation while pending: the request
-        // belongs to the old origin, so deny rather than granting the new
-        // page (fail closed; the new origin re-requests and prompts). An
-        // empty/unparseable tab URL cannot prove a move, so it does not deny.
-        if (SafeNavigationUrl.originOf(tab.currentUrl) != origin &&
-            SafeNavigationUrl.originOf(tab.currentUrl) != null
-        ) {
-            deny()
-            return
-        }
-        if (SitePermissions.shouldDenyStale(
-                tabGeneration = tab.generation,
-                callbackGeneration = creationGeneration,
-                pendingDelete = tab.pendingDelete,
-                pendingDismiss = tab.pendingDismiss,
-                workspaceFenced = tabCoordinator.isWorkspaceFenced(workspaceId),
-                ownerMismatch = false,
-            )
-        ) {
-            deny()
-            return
-        }
-        when (SitePermissions.routeFor(stored, requested)) {
-            SitePermissions.Route.AUTO_DENY -> deny()
-            SitePermissions.Route.AUTO_ALLOW -> invokePermissionPrompter(
-                PermissionPromptRequest(
-                    tabId = tabId,
-                    workspaceId = workspaceId,
-                    generation = tab.generation,
-                    origin = origin,
-                    capabilities = requested,
-                    isPrivate = isPrivate,
-                    storedAllow = true,
-                ),
-                grant, deny,
-            )
-            SitePermissions.Route.PROMPT -> invokePermissionPrompter(
-                PermissionPromptRequest(
-                    tabId = tabId,
-                    workspaceId = workspaceId,
-                    generation = tab.generation,
-                    origin = origin,
-                    capabilities = requested,
-                    isPrivate = isPrivate,
-                    storedAllow = false,
-                ),
-                grant, deny,
-            )
-        }
-    }
-
-    /** Invoke the Main-confined prompter; a missing/throwing prompter denies safely. */
-    private fun invokePermissionPrompter(
-        request: PermissionPromptRequest,
-        grant: () -> Unit,
-        deny: () -> Unit,
-    ) {
-        val prompter = permissionPrompter ?: run { deny(); return }
+        val request = pending.request.copy(storedAllow = route == SitePermissions.Route.AUTO_ALLOW)
+        if (!request.state.beginNativeConsent()) return
+        val prompter = permissionPrompter ?: run { settleSitePermission(pending, PromptChoice.CANCEL); return }
         try {
-            prompter(request) { choice -> onPermissionPromptChoice(request, choice, grant, deny) }
+            prompter(request) { choice ->
+                // Gecko sessions, terminal state and the decision cache are Main-confined.
+                if (Looper.myLooper() == Looper.getMainLooper()) settleSitePermission(pending, choice)
+                else postToMain { settleSitePermission(pending, choice) }
+            }
         } catch (_: Exception) {
-            deny()
+            settleSitePermission(pending, PromptChoice.CANCEL)
         }
     }
 
-    /**
-     * Prompt-result delivery on Main: re-fence (stale results deny safely
-     * with no write), then ALLOW persists + grants (recording the live
-     * grant), DENY persists BLOCK + denies, CANCEL denies with no write
-     * (prior state preserved).
-     */
-    private fun onPermissionPromptChoice(
-        request: PermissionPromptRequest,
-        choice: PromptChoice,
-        grant: () -> Unit,
-        deny: () -> Unit,
-    ) {
-        val found = findTabById(request.tabId) ?: run { deny(); return }
-        val workspace = found.first
-        val tab = found.second
-        if (workspace.id.toString() != request.workspaceId || workspace.id in purgingWorkspaceIds) {
-            deny()
-            return
-        }
-        if (tab.session == null) {
-            deny()
-            return
-        }
-        // Same-session cross-origin navigation while pending: the request
-        // belongs to the old origin, so deny rather than granting the new
-        // page (fail closed; the new origin re-requests and prompts). An
-        // empty/unparseable tab URL cannot prove a move, so it does not deny.
-        if (SafeNavigationUrl.originOf(tab.currentUrl) != request.origin &&
-            SafeNavigationUrl.originOf(tab.currentUrl) != null
-        ) {
-            deny()
-            return
-        }
-        if (SitePermissions.shouldDenyStale(
-                tabGeneration = tab.generation,
-                callbackGeneration = request.generation,
-                pendingDelete = tab.pendingDelete,
-                pendingDismiss = tab.pendingDismiss,
-                workspaceFenced = tabCoordinator.isWorkspaceFenced(request.workspaceId),
-                ownerMismatch = false,
-            )
-        ) {
-            deny()
-            return
-        }
-        when (choice) {
-            PromptChoice.ALLOW -> {
-                for (cap in request.capabilities) {
-                    permissionDecisionCache[scopeKey(request.workspaceId, request.origin, cap, request.isPrivate)] =
-                        SitePermissions.Decision.ALLOW
-                }
-                enqueuePermissionPublication(request.workspaceId) { store ->
-                    for (cap in request.capabilities) {
-                        store.save(request.workspaceId, request.origin, cap,
-                            SitePermissions.Decision.ALLOW, isPrivate = request.isPrivate)
-                    }
-                }
-                activePermissionGrants.getOrPut(request.tabId) { mutableSetOf() }
-                    .addAll(request.capabilities)
-                grant()
+    private fun settleSitePermission(pending: PendingSitePermission, choice: PromptChoice) {
+        requireMainThread()
+        if (pendingSitePermission !== pending) return
+        val request = pending.request
+        val valid = permissionOwnerCurrent(pending)
+        val actualChoice = if (!valid || (choice == PromptChoice.ALLOW &&
+                !SitePermissions.osPermissionsFor(request.capabilities).all(::isOsPermissionGranted)))
+            PromptChoice.CANCEL else choice
+        // No callback (including a duplicate Deny after Allow) can mutate settled decisions.
+        if (!request.state.claimTerminal()) return
+        pendingSitePermission = null
+        pending.lookupJob?.cancel()
+        pending.lookupJob = null
+        if (!valid) runCatching { pending.ui.onPermissionRequestCancelled(request) }
+        if (actualChoice != PromptChoice.CANCEL) {
+            val decision = if (actualChoice == PromptChoice.ALLOW) SitePermissions.Decision.ALLOW
+                else SitePermissions.Decision.BLOCK
+            for (cap in request.capabilities) {
+                permissionDecisionCache[scopeKey(request.workspaceId, request.origin, cap, request.isPrivate)] = decision
             }
-            PromptChoice.DENY -> {
-                for (cap in request.capabilities) {
-                    permissionDecisionCache[scopeKey(request.workspaceId, request.origin, cap, request.isPrivate)] =
-                        SitePermissions.Decision.BLOCK
-                }
-                enqueuePermissionPublication(request.workspaceId) { store ->
-                    for (cap in request.capabilities) {
-                        store.save(request.workspaceId, request.origin, cap,
-                            SitePermissions.Decision.BLOCK, isPrivate = request.isPrivate)
-                    }
-                }
-                deny()
+            enqueuePermissionPublication(request.workspaceId) { store ->
+                for (cap in request.capabilities) store.save(request.workspaceId, request.origin, cap,
+                    decision, isPrivate = request.isPrivate)
             }
-            PromptChoice.CANCEL -> deny()
         }
+        if (actualChoice == PromptChoice.ALLOW) {
+            activePermissionGrants.getOrPut(request.tabId) { mutableSetOf() }.addAll(request.capabilities)
+            pending.grant()
+        } else pending.deny()
     }
 
     private val permissionPublicationEpochs = mutableMapOf<UUID, Long>()
@@ -2104,6 +2068,7 @@ class FlowlynxApp : Application() {
         } catch (_: Exception) {
         }
         try {
+            live.session?.let { permissionDocumentChanged(it) }
             live.session?.reload()
         } catch (_: Exception) {
         }
@@ -2168,6 +2133,7 @@ class FlowlynxApp : Application() {
                 // Cached option only when actually held (RAM quality, no IO).
                 found.hasCachedCopy = found.recoveryQuality == RecoveryQuality.CHECKPOINT
                 try {
+                    permissionDocumentChanged(session)
                     session.loadUri(com.flowlynx.browser.recovery.ErrorRecovery.OFFLINE_PAGE_URL)
                 } catch (_: Exception) {
                 }
@@ -2253,6 +2219,7 @@ class FlowlynxApp : Application() {
             if (live == null || live !== tab || live.pendingDelete || live.pendingDismiss) return false
             if (session == null) return false
             try {
+                permissionDocumentChanged(session)
                 session.loadUri(safe)
             } catch (_: Exception) {
                 tab.loadFailed = true
@@ -2342,6 +2309,7 @@ class FlowlynxApp : Application() {
         var navigated = false
         try {
             if (tabCanGoBack) {
+                tab.session?.let { permissionDocumentChanged(it) }
                 tab.session?.goBack()
                 navigated = true
             } else {
@@ -2350,6 +2318,7 @@ class FlowlynxApp : Application() {
                 )
                 if (safe != null && tab.session != null) {
                     try {
+                        tab.session?.let { permissionDocumentChanged(it) }
                         tab.session?.loadUri(safe)
                         navigated = true
                     } catch (_: Exception) {
@@ -2638,6 +2607,7 @@ class FlowlynxApp : Application() {
                             if (safe != null) {
                                 tab.recoveryFallbackUrl = safe
                                 try {
+                                    permissionDocumentChanged(session)
                                     session.loadUri(safe)
                                 } catch (_: Exception) {
                                 }
@@ -2662,6 +2632,7 @@ class FlowlynxApp : Application() {
     private fun tryRestoreEngineState(session: GeckoSession, sanitizedState: String): Boolean {
         return try {
             val state = GeckoSession.SessionState.fromString(sanitizedState) ?: return false
+            permissionDocumentChanged(session)
             session.restoreState(state)
             true
         } catch (_: Exception) {
@@ -2682,6 +2653,7 @@ class FlowlynxApp : Application() {
             tab.recoveryFallbackUrl = safe
             tab.restoreFailed = false
             try {
+                permissionDocumentChanged(session)
                 session.loadUri(safe)
             } catch (_: Exception) {
             }
@@ -2990,6 +2962,7 @@ class FlowlynxApp : Application() {
         pendingRestores.remove(session)
         tab.session?.setActive(true)
         try {
+            permissionDocumentChanged(session)
             session.loadUri(target)
         } catch (_: Exception) {
         }
@@ -3131,6 +3104,7 @@ class FlowlynxApp : Application() {
             tab.recoveryQuality = RecoveryQuality.RELOAD_ONLY
             tab.recoveryFallbackUrl = safe
             try {
+                permissionDocumentChanged(fresh)
                 fresh.loadUri(safe)
             } catch (_: Exception) {
             }
@@ -3155,7 +3129,7 @@ class FlowlynxApp : Application() {
         requireMainThread()
         if (activeWorkspace().id in purgingWorkspaceIds) return
         try {
-            activeTabOrNull()?.session?.let { pendingRestores.remove(it); it.goBack() }
+            activeTabOrNull()?.session?.let { pendingRestores.remove(it); permissionDocumentChanged(it); it.goBack() }
         } catch (_: Exception) {
         }
     }
@@ -3164,7 +3138,7 @@ class FlowlynxApp : Application() {
         requireMainThread()
         if (activeWorkspace().id in purgingWorkspaceIds) return
         try {
-            activeTabOrNull()?.session?.let { pendingRestores.remove(it); it.goForward() }
+            activeTabOrNull()?.session?.let { pendingRestores.remove(it); permissionDocumentChanged(it); it.goForward() }
         } catch (_: Exception) {
         }
     }
@@ -3211,6 +3185,7 @@ class FlowlynxApp : Application() {
         } ?: return 0
         return try {
             pendingRestores.remove(session)
+            permissionDocumentChanged(session)
             session.gotoHistoryIndex(target.engineIndex)
             steps
         } catch (_: Exception) {
@@ -3305,6 +3280,7 @@ class FlowlynxApp : Application() {
         val session = ensureSessionForTab(workspace, duplicate)
         if (session != null) {
             try {
+                permissionDocumentChanged(session)
                 session.loadUri(safe)
             } catch (_: Exception) {
             }
@@ -3623,6 +3599,7 @@ class FlowlynxApp : Application() {
                     runCatching { session.setActive(activeTabOrNull() === destTab) }
                     try {
                         moveNavigationBoundary?.invoke(session)
+                        permissionDocumentChanged(session)
                         session.loadUri(safe)
                     } catch (_: Exception) {
                         destTab.loadFailed = true
@@ -3711,6 +3688,7 @@ class FlowlynxApp : Application() {
             }
             if (session != null) {
                 try {
+                    permissionDocumentChanged(session)
                     session.loadUri(safe)
                 } catch (_: Exception) {
                     tab.loadFailed = true
@@ -3856,6 +3834,7 @@ class FlowlynxApp : Application() {
         }
         if (session != null) {
             try {
+                permissionDocumentChanged(session)
                 session.loadUri(fullValidatedUrl)
             } catch (_: Exception) {
                 target.loadFailed = true
@@ -3938,6 +3917,7 @@ class FlowlynxApp : Application() {
                     }
                     if (session != null && !checkpointFile(target.id).isFile) {
                         try {
+                            permissionDocumentChanged(session)
                             session.loadUri(safe)
                         } catch (_: Exception) {
                         }
@@ -4804,6 +4784,7 @@ class FlowlynxApp : Application() {
                 // suppress their reload.
                 if (session != null && (!hasCheckpoint || targetIsPrivate)) {
                     try {
+                        permissionDocumentChanged(session)
                         session.loadUri(decision.safeUrl)
                     } catch (_: Exception) {
                         uiCallbacks?.onRecoveryLoading(null)
@@ -5246,6 +5227,10 @@ class FlowlynxApp : Application() {
     data class PurgeOutcome(val success: Boolean, val errorCode: String? = null)
     private class PurgeRejected(val reason: String) : Exception()
     @Volatile private var purgingWorkspaceIds: Set<UUID> = emptySet()
+        set(value) {
+            field = value
+            invalidateStaleSitePermission()
+        }
     private val purgeAdmissionCounts = mutableMapOf<UUID, Int>()
     private class GlobalPurgeAdmission(val ids: MutableSet<UUID>)
     private val globalPurgeAdmissions = mutableSetOf<GlobalPurgeAdmission>()
@@ -5640,6 +5625,7 @@ class FlowlynxApp : Application() {
 
     fun activateForeground() {
         requireMainThread()
+        invalidateStaleSitePermission()
         val foreground = if (workspaces.isEmpty()) null else activeTabOrNull()?.session
         val sessions = (workspaces.flatMap { it.tabs } + pendingDismissals.map { it.tab })
             .mapNotNull { it.session }.distinct()
@@ -5657,6 +5643,7 @@ class FlowlynxApp : Application() {
     }
 
     fun notifyToolbarState() {
+        invalidateStaleSitePermission()
         publishPurgeCapability()
         if (workspaces.isEmpty()) return
         val workspace = activeWorkspace()
