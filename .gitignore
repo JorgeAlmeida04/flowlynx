@@ -17,3 +17,6 @@
 .opencode
 AGENTS.md
 local.properties
+.idea
+_bamd
+_bmad-output
