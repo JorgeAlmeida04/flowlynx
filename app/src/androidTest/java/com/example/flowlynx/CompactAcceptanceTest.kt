@@ -1550,6 +1550,433 @@ class CompactAcceptanceTest {
         } finally { cleanup(activity, ids) }
     }
 
+    @Test fun dockPillLongPressOpensDirectWorkspaceEditorAndReturnsToOverview() {
+        val activity = launch(); val app = activity.application as FlowlynxApp
+        try {
+            val name = "Dock edit target $fixtureSuffix"
+            val renamed = "Dock renamed $fixtureSuffix"
+            main {
+                fixtureIds.add(app.createWorkspace(name, "📂").id)
+                (activity.supportFragmentManager.findFragmentById(com.flowlynx.R.id.toolbar_fragment)
+                    as com.flowlynx.browser.toolbar.ToolbarFragment).cancelExpandedInput()
+                activity.onTabsClick()
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithContentDescription(workspaceCount(name, 0)).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("workspace-dock").assertIsDisplayed()
+            compose.onNodeWithTag("workspace-dock-indicator").assertExists()
+            compose.onNodeWithContentDescription(workspaceCount(name, 0)).performTouchInput { longClick() }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithText("Edit workspace").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Edit workspace").assertIsDisplayed()
+            compose.onNodeWithText("Cancel", substring = false).performScrollTo().performClick()
+            compose.waitUntil(5000) {
+                activity.supportFragmentManager.findFragmentByTag("WorkspacesSheet") == null &&
+                    activity.supportFragmentManager.findFragmentByTag("TabsSheet") != null
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription(workspaceCount(name, 0)).performTouchInput { longClick() }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithText("Edit workspace").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Workspace name").performTextReplacement(renamed)
+            compose.onNodeWithText("Save", substring = false).performScrollTo().performClick()
+            compose.waitUntil(10000) {
+                var saved = false
+                main { saved = app.workspaces.any { it.id in fixtureIds && it.name == renamed } }
+                saved && activity.supportFragmentManager.findFragmentByTag("WorkspacesSheet") == null &&
+                    activity.supportFragmentManager.findFragmentByTag("TabsSheet") != null
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithText(renamed).fetchSemanticsNodes().isNotEmpty()
+            }
+        } finally { cleanup(activity, fixtureIds) }
+    }
+
+    @Test fun sharedPinsStripFiltersPinOnlyMatchesAndHidesInPrivateMode() {
+        val activity = launch(); val app = activity.application as FlowlynxApp
+        try {
+            lateinit var owner: Workspace; lateinit var observer: Workspace; lateinit var pinned: Tab
+            var privateBefore = emptySet<UUID>()
+            main {
+                privateBefore = app.workspaces.filter { it.isPrivate }.map { it.id }.toSet()
+                owner = app.createWorkspace("Pin strip owner $fixtureSuffix", "📌"); fixtureIds.add(owner.id)
+                pinned = Tab(title = "Pinned chip page", currentUrl = "https://pinstrip.example/")
+                owner.tabs.add(pinned); assertTrue(app.pinTab(pinned.id))
+                observer = app.createWorkspace("Pin strip observer $fixtureSuffix", "📂"); fixtureIds.add(observer.id)
+                observer.tabs.add(Tab(title = "Unrelated card", currentUrl = "https://unrelated.example/"))
+                app.switchToWorkspace(app.workspaces.indexOfFirst { it.id == observer.id })
+                (activity.supportFragmentManager.findFragmentById(com.flowlynx.R.id.toolbar_fragment)
+                    as com.flowlynx.browser.toolbar.ToolbarFragment).cancelExpandedInput()
+                activity.onTabsClick()
+            }
+            val label = "pinstrip.example · Pin strip owner $fixtureSuffix"
+            compose.waitUntil(5000) { compose.onAllNodesWithTag("shared-pins").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("shared-pins").performScrollToNode(hasText(label))
+            compose.onNodeWithText(label).assertExists()
+            assertTrue("Shared Pins strip sits above the carousel",
+                compose.onNodeWithTag("shared-pins").fetchSemanticsNode().boundsInRoot.top <=
+                    compose.onNodeWithTag("compact-tab-cards").fetchSemanticsNode().boundsInRoot.top)
+            assertTrue("Workspace Dock sits below the carousel",
+                compose.onNodeWithTag("workspace-dock").fetchSemanticsNode().boundsInRoot.top >=
+                    compose.onNodeWithTag("compact-tab-cards").fetchSemanticsNode().boundsInRoot.top)
+            val localSearch = compose.onNodeWithContentDescription("Search tabs in current workspace")
+            localSearch.performTextInput("pinstrip.example")
+            compose.onNodeWithText("No matching tabs").assertDoesNotExist()
+            compose.onNodeWithText(label).assertExists()
+            localSearch.performTextClearance()
+            compose.onNodeWithText("Private").performClick()
+            compose.waitUntil(10000) {
+                var ready = false
+                main {
+                    ready = app.activeWorkspace().isPrivate
+                    if (ready) {
+                        val created = app.workspaces.firstOrNull { it.isPrivate && it.id !in privateBefore }
+                        if (created != null && created.id !in fixtureIds) fixtureIds.add(created.id)
+                    }
+                }
+                ready
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("shared-pins").fetchSemanticsNodes().isEmpty()
+            }
+            compose.onNodeWithTag("shared-pins").assertDoesNotExist()
+            compose.onNodeWithText(label).assertDoesNotExist()
+            main {
+                val sheet = activity.supportFragmentManager.findFragmentByTag("TabsSheet") as androidx.fragment.app.DialogFragment
+                assertTrue(sheet.requireDialog().window!!.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+                assertTrue(activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+            }
+        } finally { cleanup(activity, fixtureIds) }
+    }
+
+    @Test fun crossWorkspaceSearchReturnsBadgedTabsPinsHistoryAndDismissesActions() {
+        val activity = launch(); val app = activity.application as FlowlynxApp
+        try {
+            lateinit var owner: Workspace; lateinit var target: Workspace
+            lateinit var pinned: Tab; lateinit var targetTab: Tab
+            val ownerName = "Search owner $fixtureSuffix"
+            val targetName = "Search target $fixtureSuffix"
+            main {
+                val historyOwner = app.createWorkspace("Search history source $fixtureSuffix", "🕘"); fixtureIds.add(historyOwner.id)
+                historyOwner.tabs.add(Tab(title = "History holder", currentUrl = "https://history.fixture.example/old?tok=secret#frag").apply {
+                    latestStateCopy = com.flowlynx.browser.recovery.RecoveryJson.stringify(
+                        linkedMapOf(
+                            "history" to linkedMapOf(
+                                "entries" to listOf(
+                                    linkedMapOf("url" to "https://history.fixture.example/old?tok=secret#frag"),
+                                ),
+                                "index" to 1,
+                            ),
+                        ),
+                    )
+                })
+                owner = app.createWorkspace(ownerName, "📌"); fixtureIds.add(owner.id)
+                pinned = Tab(title = "Searchable Owner Page", currentUrl = "https://search.fixture.example/page?q=secret#frag")
+                owner.tabs.add(pinned); pinned.isSharedPinned = true
+                target = app.createWorkspace(targetName, "📂"); fixtureIds.add(target.id)
+                targetTab = Tab(title = "Active target page", currentUrl = "https://active.fixture.example/start")
+                target.tabs.add(targetTab)
+                app.switchToWorkspace(app.workspaces.indexOfFirst { it.id == target.id })
+                (activity.supportFragmentManager.findFragmentById(com.flowlynx.R.id.toolbar_fragment)
+                    as com.flowlynx.browser.toolbar.ToolbarFragment).cancelExpandedInput()
+                activity.onTabsClick()
+            }
+            fun openSearch() {
+                compose.onNodeWithContentDescription("Search tabs, pins, and history").performClick()
+                compose.waitUntil(5000) {
+                    compose.onAllNodesWithTag("cross-workspace-search").fetchSemanticsNodes().isNotEmpty()
+                }
+            }
+            openSearch()
+            compose.onNodeWithTag("cross-workspace-search").performTextInput("Searchable Owner Page")
+            compose.onNodeWithContentDescription("Open tab Searchable Owner Page in $ownerName").assertExists().performClick()
+            compose.waitUntil(10000) {
+                var done = false
+                main {
+                    done = app.activeWorkspace().id == owner.id && app.activeTabOrNull()?.id == pinned.id &&
+                        activity.supportFragmentManager.findFragmentByTag("TabsSheet") == null
+                }
+                done
+            }
+            main {
+                app.switchToWorkspace(app.workspaces.indexOfFirst { it.id == target.id })
+                activity.onTabsClick()
+            }
+            openSearch()
+            compose.onNodeWithTag("cross-workspace-search").performTextInput(ownerName)
+            compose.onNode(hasContentDescription("Open pinned tab", substring = true) and
+                hasContentDescription(ownerName, substring = true) and hasText("Pin"))
+                .assertExists().performClick()
+            compose.waitUntil(10000) {
+                var done = false
+                main {
+                    done = app.activeWorkspace().id == owner.id && app.activeTabOrNull()?.id == pinned.id &&
+                        activity.supportFragmentManager.findFragmentByTag("TabsSheet") == null
+                }
+                done
+            }
+            main {
+                app.switchToWorkspace(app.workspaces.indexOfFirst { it.id == target.id })
+                activity.onTabsClick()
+            }
+            openSearch()
+            compose.onNodeWithTag("cross-workspace-search").performTextInput("history.fixture.example")
+            compose.onNodeWithContentDescription("Open history item history.fixture.example").assertExists().performClick()
+            compose.waitUntil(10000) {
+                var done = false
+                main {
+                    done = app.activeWorkspace().id == target.id &&
+                        app.activeTabOrNull()?.currentUrl == "https://history.fixture.example/old" &&
+                        activity.supportFragmentManager.findFragmentByTag("TabsSheet") == null
+                }
+                done
+            }
+            main { activity.onTabsClick() }
+            openSearch()
+            compose.onNodeWithTag("cross-workspace-search").performTextInput("zzz-no-match-zzz")
+            compose.onNodeWithText("No matching tabs, pins, or history").assertExists()
+        } finally { cleanup(activity, fixtureIds) }
+    }
+
+    @Test fun standardSearchExcludesPrivateAndPrivateSearchHidesPins() {
+        val activity = launch(); val app = activity.application as FlowlynxApp
+        try {
+            val standardName = "Search isolation standard $fixtureSuffix"
+            val privateName = "Search isolation private $fixtureSuffix"
+            lateinit var privateWs: Workspace
+            main {
+                val standard = app.createWorkspace(standardName, "📂"); fixtureIds.add(standard.id)
+                val standardPinned = Tab(title = "Standard pin needle", currentUrl = "https://standard-needle.example/")
+                standard.tabs.add(standardPinned); assertTrue(app.pinTab(standardPinned.id))
+                privateWs = app.createPrivateWorkspace(privateName, "🔒"); fixtureIds.add(privateWs.id)
+                privateWs.tabs.add(Tab(title = "Private active page", currentUrl = "https://private-active.example/", isPrivate = true))
+                privateWs.tabs.add(Tab(title = "Secret RAM needle", currentUrl = "https://secret-needle.example/", isPrivate = true))
+                privateWs.activeTabIndex = 0
+                app.switchToWorkspace(app.workspaces.indexOfFirst { it.id == standard.id })
+                (activity.supportFragmentManager.findFragmentById(com.flowlynx.R.id.toolbar_fragment)
+                    as com.flowlynx.browser.toolbar.ToolbarFragment).cancelExpandedInput()
+                activity.onTabsClick()
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithContentDescription("Search tabs, pins, and history").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription("Search tabs, pins, and history").performClick()
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("cross-workspace-search").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("cross-workspace-search").performTextInput("Secret RAM needle")
+            compose.onNodeWithContentDescription("Secret RAM needle", substring = true).assertDoesNotExist()
+            compose.onNode(hasText("Secret RAM needle") and !hasSetTextAction()).assertDoesNotExist()
+            compose.onNodeWithText("No matching tabs, pins, or history").assertExists()
+            // Switch to the private workspace via its dock pill and search private RAM.
+            val privateDescription = "Private workspace. ${workspaceCount(privateName, 2)}"
+            compose.onNodeWithContentDescription(privateDescription).performClick()
+            compose.waitUntil(10000) { var ready = false; main { ready = app.activeWorkspace().id == privateWs.id }; ready }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithContentDescription("Search tabs, pins, and history").fetchSemanticsNodes().isNotEmpty() &&
+                    compose.onAllNodesWithTag("cross-workspace-search").fetchSemanticsNodes().isEmpty()
+            }
+            compose.onNodeWithContentDescription("Search tabs, pins, and history").performClick()
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("cross-workspace-search").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("cross-workspace-search").performTextInput("Secret RAM needle")
+            compose.onNodeWithContentDescription("Open private tab Secret RAM needle in Private").assertExists()
+            compose.onNodeWithText("Private").assertExists()
+            compose.onNodeWithTag("cross-workspace-search").performTextReplacement("Standard pin needle")
+            compose.onNode(hasContentDescription("Open pinned tab", substring = true)).assertDoesNotExist()
+        } finally { cleanup(activity, fixtureIds) }
+    }
+
+    @Test fun privateEntryLongPressOpensDirectPrivateCreateEditorAndCreatesRamOnlyWorkspace() {
+        val activity = launch(); val app = activity.application as FlowlynxApp
+        try {
+            val hostName = "Private entry host $fixtureSuffix"
+            val privateName = "Private direct create $fixtureSuffix"
+            main {
+                fixtureIds.add(app.createWorkspace(hostName, "📂").id)
+                (activity.supportFragmentManager.findFragmentById(com.flowlynx.R.id.toolbar_fragment)
+                    as com.flowlynx.browser.toolbar.ToolbarFragment).cancelExpandedInput()
+                activity.onTabsClick()
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithContentDescription("Private").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription("Private").performTouchInput { longClick() }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithText("New private workspace").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("New private workspace").assertIsDisplayed()
+            compose.onNodeWithTag("private-mode-badge").assertExists()
+            compose.onNodeWithText(com.flowlynx.browser.workspaces.WorkspaceManager.PRIVATE_LIFETIME_NOTICE).assertExists()
+            main {
+                val sheet = activity.supportFragmentManager.findFragmentByTag("WorkspacesSheet") as androidx.fragment.app.DialogFragment
+                assertTrue(sheet.requireDialog().window!!.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+            }
+            compose.onNodeWithText("Cancel", substring = false).performScrollTo().performClick()
+            compose.waitUntil(5000) {
+                activity.supportFragmentManager.findFragmentByTag("WorkspacesSheet") == null &&
+                    activity.supportFragmentManager.findFragmentByTag("TabsSheet") != null
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithContentDescription("Private").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription("Private").performTouchInput { longClick() }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithText("New private workspace").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Workspace name").performTextInput(privateName)
+            compose.onNodeWithText("Create", substring = false).performScrollTo().performClick()
+            compose.waitUntil(10000) {
+                var done = false
+                main {
+                    val active = app.activeWorkspace()
+                    done = active.isPrivate && active.name == privateName
+                }
+                done
+            }
+            lateinit var privateId: UUID
+            main {
+                val active = app.activeWorkspace()
+                privateId = active.id; fixtureIds.add(active.id)
+                assertEquals(privateName, active.name); assertTrue(active.isPrivate)
+                assertEquals(0, active.visibleCount())
+                app.persistMetadataSnapshot()
+            }
+            awaitFixtureStorage(app)
+            kotlinx.coroutines.runBlocking {
+                val dao = app.metadataRepository!!.browserDao()
+                assertNull("direct private workspace must stay RAM-only", dao.getWorkspace(privateId.toString()))
+            }
+            compose.waitUntil(5000) {
+                activity.supportFragmentManager.findFragmentByTag("WorkspacesSheet") == null &&
+                    activity.supportFragmentManager.findFragmentByTag("TabsSheet") != null
+            }
+        } finally { cleanup(activity, fixtureIds) }
+    }
+
+    @Test fun nonActivePrivateDockPillLongPressOpensPrivateEditorAndCancelReturnsToOverview() {
+        val activity = launch(); val app = activity.application as FlowlynxApp
+        try {
+            val hostName = "Private edit host $fixtureSuffix"
+            val privateName = "Non-active private target $fixtureSuffix"
+            lateinit var host: Workspace
+            main {
+                host = app.createWorkspace(hostName, "📂"); fixtureIds.add(host.id)
+                val privateWs = app.createPrivateWorkspace(privateName, "🔒"); fixtureIds.add(privateWs.id)
+                app.switchToWorkspace(app.workspaces.indexOfFirst { it.id == host.id })
+                (activity.supportFragmentManager.findFragmentById(com.flowlynx.R.id.toolbar_fragment)
+                    as com.flowlynx.browser.toolbar.ToolbarFragment).cancelExpandedInput()
+                activity.onTabsClick()
+            }
+            val privateDescription = "Private workspace. ${workspaceCount(privateName, 0)}"
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithContentDescription(privateDescription).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription(privateDescription).performTouchInput { longClick() }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithText("Edit workspace").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Edit workspace").assertIsDisplayed()
+            compose.onNodeWithTag("private-mode-badge").assertExists()
+            compose.onNodeWithText(com.flowlynx.browser.workspaces.WorkspaceManager.PRIVATE_LIFETIME_NOTICE).assertExists()
+            main {
+                val sheet = activity.supportFragmentManager.findFragmentByTag("WorkspacesSheet") as androidx.fragment.app.DialogFragment
+                val win = sheet.requireDialog().window!!
+                assertTrue(win.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+                val darkUi = activity.resources.configuration.uiMode and
+                    android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
+                val expectedSurface = com.flowlynx.ui.theme.surfaceColorForTheme(
+                    com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM, isPrivate = true, darkTheme = darkUi,
+                )
+                assertEquals(expectedSurface, (win.decorView.background as android.graphics.drawable.ColorDrawable).color)
+            }
+            compose.onNodeWithText("Cancel", substring = false).performScrollTo().performClick()
+            compose.waitUntil(5000) {
+                activity.supportFragmentManager.findFragmentByTag("WorkspacesSheet") == null &&
+                    activity.supportFragmentManager.findFragmentByTag("TabsSheet") != null
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithText(hostName).fetchSemanticsNodes().isNotEmpty()
+            }
+        } finally { cleanup(activity, fixtureIds) }
+    }
+
+    @Test fun directEditValidationAndRemovedTargetKeepDraftAndFieldErrors() {
+        val activity = launch(); val app = activity.application as FlowlynxApp
+        try {
+            val hostName = "Edit validation host $fixtureSuffix"
+            val targetName = "Edit validation target $fixtureSuffix"
+            lateinit var target: Workspace
+            main {
+                fixtureIds.add(app.createWorkspace(hostName, "📂").id)
+                target = app.createWorkspace(targetName, "📂"); fixtureIds.add(target.id)
+                (activity.supportFragmentManager.findFragmentById(com.flowlynx.R.id.toolbar_fragment)
+                    as com.flowlynx.browser.toolbar.ToolbarFragment).cancelExpandedInput()
+                activity.onTabsClick()
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithContentDescription(workspaceCount(targetName, 0)).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription(workspaceCount(targetName, 0)).performTouchInput { longClick() }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithText("Edit workspace").fetchSemanticsNodes().isNotEmpty()
+            }
+            val nameField = compose.onNodeWithText("Workspace name")
+            nameField.performTextClearance()
+            compose.onNodeWithText("Save", substring = false).performScrollTo().performClick()
+            compose.onNodeWithText(com.flowlynx.browser.workspaces.WorkspaceManager.ERROR_BLANK_NAME).assertExists()
+            nameField.assertExists()
+            var fallbackName = ""
+            main {
+                assertTrue(app.deleteWorkspace(target.id))
+                fallbackName = app.activeWorkspace().name
+            }
+            nameField.performTextInput("Removed draft kept")
+            compose.onNodeWithText("Save", substring = false).performScrollTo().performClick()
+            compose.onNodeWithText("Workspace no longer exists.").assertExists()
+            compose.onNodeWithText("Workspace name").assertTextContains("Removed draft kept")
+            compose.onNodeWithText("Cancel", substring = false).performScrollTo().performClick()
+            compose.waitUntil(5000) {
+                activity.supportFragmentManager.findFragmentByTag("WorkspacesSheet") == null &&
+                    activity.supportFragmentManager.findFragmentByTag("TabsSheet") != null
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithText(fallbackName).fetchSemanticsNodes().isNotEmpty()
+            }
+        } finally { cleanup(activity, fixtureIds) }
+    }
+
+    @Test fun blankCrossWorkspaceSearchShowsPromptThenTypedNoMatch() {
+        val activity = launch(); val app = activity.application as FlowlynxApp
+        try {
+            val name = "Blank search host $fixtureSuffix"
+            main {
+                fixtureIds.add(app.createWorkspace(name, "📂").id)
+                (activity.supportFragmentManager.findFragmentById(com.flowlynx.R.id.toolbar_fragment)
+                    as com.flowlynx.browser.toolbar.ToolbarFragment).cancelExpandedInput()
+                activity.onTabsClick()
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithContentDescription("Search tabs, pins, and history").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription("Search tabs, pins, and history").performClick()
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("cross-workspace-search").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Search open tabs, pins, and history").assertExists()
+            compose.onNodeWithText("No matching tabs, pins, or history").assertDoesNotExist()
+            compose.onNodeWithTag("cross-workspace-search").performTextInput("zzz-no-such-result-zzz")
+            compose.onNodeWithText("No matching tabs, pins, or history").assertExists()
+            compose.onNodeWithText("Search open tabs, pins, and history").assertDoesNotExist()
+        } finally { cleanup(activity, fixtureIds) }
+    }
+
     @Test fun privateDrawerName_isProtectedByItsOwnSecureWindow() {
         val activity = launch()
         val app = activity.application as FlowlynxApp

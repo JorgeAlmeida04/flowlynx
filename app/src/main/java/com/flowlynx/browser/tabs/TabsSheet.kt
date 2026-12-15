@@ -100,6 +100,14 @@ class TabsSheet(
         val onManageWorkspaces: (Boolean) -> Unit = {},
         val onPageHandoff: () -> Unit = {},
         val onPageReturnStarted: () -> Unit = {},
+        val historyProvider: (java.util.UUID) -> com.flowlynx.browser.history.HistoryInspector.HistorySnapshot = {
+            com.flowlynx.browser.history.HistoryInspector.HistorySnapshot(emptyList(), 0)
+        },
+        val onEditWorkspace: (java.util.UUID) -> Unit = {},
+        val onEnterPrivateMode: () -> Unit = {},
+        val onCreatePrivateWorkspace: () -> Unit = {},
+        val onOpenSearchTab: (java.util.UUID, java.util.UUID) -> Boolean = { _, _ -> true },
+        val onOpenHistoryUrl: (String) -> Boolean = { true },
     )
 
     constructor(
@@ -258,6 +266,44 @@ class TabsSheet(
     private var selectorOffset = 0
     @Volatile internal var workspaceTransitionRunning: Boolean = false
         private set
+    /** Rebinding clears transient Compose search/filter/selection state. */
+    private var rebindRevision by mutableIntStateOf(0)
+    /** Monotonic Ctrl+K/header search request consumed by the Compose surface. */
+    private var searchRequestRevision by mutableIntStateOf(0)
+    /** Pending initial/open request survives deferred creation and rebind. */
+    private var pendingSearchOpen by mutableStateOf(false)
+    private var handledCrossSearchChord = false
+
+    /**
+     * CAP-4: open and focus cross-workspace Tab Search. Safe to call before
+     * the Compose view attaches (the initial request is consumed on first
+     * composition) and while the overview is already open.
+     */
+    fun openCrossWorkspaceSearch() {
+        if (retired || closing) return
+        pendingSearchOpen = true
+        searchRequestRevision++
+    }
+
+    /** Dialog-window Ctrl/Cmd+K handling; consumes only chord events we handle. */
+    private fun handleCrossSearchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.keyCode != android.view.KeyEvent.KEYCODE_K ||
+            !(event.isCtrlPressed || event.isMetaPressed)) return false
+        return when (event.action) {
+            android.view.KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount != 0 || retired || closing) return false
+                handledCrossSearchChord = true
+                openCrossWorkspaceSearch()
+                true
+            }
+            android.view.KeyEvent.ACTION_UP -> {
+                if (!handledCrossSearchChord) return false
+                handledCrossSearchChord = false
+                true
+            }
+            else -> false
+        }
+    }
     private val tabs get() = presentation.tabs
     private val onTabSelected get() = presentation.onTabSelected
     private val onNewTabClicked get() = presentation.onNewTabClicked
@@ -304,6 +350,8 @@ class TabsSheet(
         heroProgressState.floatValue = 1f
         motionTabId = next.activeTabId?.let { runCatching { java.util.UUID.fromString(it) }.getOrNull() }
         coordinatorRevision++
+        rebindRevision++
+        if (!pendingSearchOpen) searchRequestRevision = 0
         return true
     }
 
@@ -311,6 +359,11 @@ class TabsSheet(
 
     override fun onCreateDialog(savedInstanceState: Bundle?): android.app.Dialog =
         object : com.google.android.material.bottomsheet.BottomSheetDialog(requireContext(), getTheme()) {
+            override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+                if (this@TabsSheet.handleCrossSearchKeyEvent(event)) return true
+                return super.dispatchKeyEvent(event)
+            }
+
             override fun cancel() {
                 // A completed drag already supplied its exit motion. Ordinary cancellation
                 // keeps the window until the Compose close has finished.
@@ -703,6 +756,7 @@ class TabsSheet(
                 val current = presentation
                 val motion = rememberOverviewMotionEnabled()
                 val focus = LocalFocusManager.current
+                val dockIndicatorMemory = remember { WorkspaceDockIndicatorMemory() }
                 val radius20Px = with(LocalDensity.current) {
                     PageCardGeometry.PREVIEW_CORNER_RADIUS_DP.dp.toPx()
                 }
@@ -879,7 +933,7 @@ class TabsSheet(
                                                     while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
                                                 }
                                             })) {
-                                        RenderOverview(binding, overviewHeroProgress)
+                                        RenderOverview(binding, overviewHeroProgress, dockIndicatorMemory)
                                     }
                                 }
                                 com.flowlynx.browser.toolbar.SafeUndoHost { undoHost = it }
@@ -898,7 +952,11 @@ class TabsSheet(
         }
 
     @Composable
-    private fun RenderOverview(binding: Presentation, heroProgress: () -> Float) {
+    private fun RenderOverview(
+        binding: Presentation,
+        heroProgress: () -> Float,
+        dockIndicatorMemory: WorkspaceDockIndicatorMemory,
+    ) {
         fun active() = !retired && isAdded && !isRemoving && dialog?.isShowing == true &&
             binding === presentation && !closing && binding.isCurrentOwner()
         fun withBoundTab(id: java.util.UUID, command: (Int) -> Unit) {
@@ -914,8 +972,11 @@ class TabsSheet(
         val registerCollapse = remember(binding) {
             { callback: (() -> Boolean)? -> if (binding === presentation) collapseWorkspaceList = callback }
         }
+        // Never leak Shared Pins while the active presentation is Private,
+        // including the outgoing standard layer during a workspace transition.
+        val activePresentationPrivate = isPresentationPrivate(presentation)
         CompactTabOverview(binding.tabs, binding.currentActiveId(), safeName, binding.workspaces, binding.workspaceId,
-            secure, binding.currentPins(),
+            secure, if (activePresentationPrivate) emptyList() else binding.currentPins(),
             onWorkspace = { if (active()) binding.onWorkspaceSelected(it) },
             onManage = { if (active()) binding.onManageWorkspaces(it) },
             onSelect = { id -> withBoundTab(id) {
@@ -966,6 +1027,26 @@ class TabsSheet(
             },
             isPrivate = isPresentationPrivate(binding),
             heroProgress = heroProgress,
+            historyProvider = binding.historyProvider,
+            onEditWorkspace = { id -> if (active()) binding.onEditWorkspace(id) },
+            onEnterPrivateMode = { if (active()) binding.onEnterPrivateMode() },
+            onCreatePrivateWorkspace = { if (active()) binding.onCreatePrivateWorkspace() },
+            onOpenSearchTab = { workspaceId, tabId ->
+                if (active()) {
+                    val accepted = binding.onOpenSearchTab(workspaceId, tabId)
+                    if (accepted && !closing && binding === presentation) dismiss()
+                }
+            },
+            onOpenHistoryUrl = { url ->
+                if (active()) {
+                    val accepted = binding.onOpenHistoryUrl(url)
+                    if (accepted && !closing && binding === presentation) dismiss()
+                }
+            },
+            searchRequestRevision = searchRequestRevision,
+            rebindRevision = rebindRevision,
+            indicatorMemory = dockIndicatorMemory,
+            onSearchRequestConsumed = { if (binding === presentation) pendingSearchOpen = false },
         )
     }
 

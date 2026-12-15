@@ -1294,7 +1294,7 @@ class CompactNavigationTest {
             title.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
             assertEquals(20, layouts.single().lineCount)
             assertFalse(layouts.single().hasVisualOverflow)
-            compose.onNodeWithText("Create workspace").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Create workspace").assertIsDisplayed()
             compose.onNodeWithContentDescription("Search tabs in current workspace").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("New tab").performScrollTo().assertIsDisplayed()
             main { activity.onMenuClick() }
@@ -1372,7 +1372,7 @@ class CompactNavigationTest {
             }
             search.performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("New tab").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("Create workspace").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Create workspace").assertIsDisplayed()
         } finally { activity?.let { main { it.finish() } }; tracker.reset() }
     }
 
@@ -1730,6 +1730,120 @@ class CompactNavigationTest {
                 assertFalse(it.supportFragmentManager.fragments.any { fragment -> fragment is com.flowlynx.browser.tabs.TabsSheet })
             }
         } finally { scenario.close() }
+    }
+
+    @Test fun ctrlKOpensSearchClosedHandlesOpenDialogMetaRepeatAndModalGuard() {
+        val activity = launch()
+        try {
+            val app = fixtureApp!!
+            main {
+                val ws = createWorkspace(app, "CtrlK fixture", "📂")
+                ws.tabs.add(Tab(title = "CtrlK target", currentUrl = "https://ctrlk.invalid/"))
+                toolbar(activity).cancelExpandedInput()
+            }
+            fun keyEvent(action: Int, meta: Int, repeat: Int = 0) = android.view.KeyEvent(
+                android.os.SystemClock.uptimeMillis(),
+                android.os.SystemClock.uptimeMillis(),
+                action,
+                android.view.KeyEvent.KEYCODE_K,
+                repeat,
+                meta,
+            )
+            fun dispatchFromActivity(meta: Int, repeat: Int = 0): Boolean {
+                var handled = false
+                main {
+                    handled = activity.dispatchKeyEvent(keyEvent(android.view.KeyEvent.ACTION_DOWN, meta, repeat))
+                    activity.dispatchKeyEvent(keyEvent(android.view.KeyEvent.ACTION_UP, meta, 0))
+                }
+                return handled
+            }
+            fun dispatchFromDialog(meta: Int, repeat: Int = 0): Boolean {
+                var handled = false
+                main {
+                    val sheet = activity.supportFragmentManager.findFragmentByTag("TabsSheet")
+                        as com.flowlynx.browser.tabs.TabsSheet
+                    val dialog = sheet.requireDialog()
+                    handled = dialog.dispatchKeyEvent(keyEvent(android.view.KeyEvent.ACTION_DOWN, meta, repeat))
+                    dialog.dispatchKeyEvent(keyEvent(android.view.KeyEvent.ACTION_UP, meta, 0))
+                }
+                return handled
+            }
+            val ctrl = android.view.KeyEvent.META_CTRL_ON or android.view.KeyEvent.META_CTRL_LEFT_ON
+            val metaOnly = android.view.KeyEvent.META_META_ON or android.view.KeyEvent.META_META_LEFT_ON
+
+            // Overview closed: Ctrl+K opens the overview and focuses Tab Search.
+            assertTrue(dispatchFromActivity(ctrl))
+            compose.waitUntil(10000) {
+                activity.supportFragmentManager.findFragmentByTag("TabsSheet") != null &&
+                    compose.onAllNodesWithTag("cross-workspace-search").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("cross-workspace-search").assertIsDisplayed().assertIsFocused()
+            compose.onNodeWithTag("cross-workspace-search").performTextInput("CtrlK target")
+            compose.onNodeWithContentDescription("Open tab CtrlK target in CtrlK fixture").assertExists()
+
+            // Close Tab Search but keep the overview sheet open, then dispatch
+            // the chord through the real dialog window.
+            compose.onNodeWithContentDescription("Close tab search").performClick()
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("cross-workspace-search").fetchSemanticsNodes().isEmpty()
+            }
+            main { assertNotNull(activity.supportFragmentManager.findFragmentByTag("TabsSheet")) }
+            assertTrue(dispatchFromDialog(ctrl))
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("cross-workspace-search").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("cross-workspace-search").assertIsFocused()
+
+            // Already-open search preserves the typed query and refocuses.
+            compose.onNodeWithTag("cross-workspace-search").performTextInput("CtrlK target")
+            assertTrue(dispatchFromDialog(ctrl))
+            compose.waitForIdle()
+            compose.onNodeWithTag("cross-workspace-search").assertIsFocused().assertTextContains("CtrlK target")
+
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("cross-workspace-search").fetchSemanticsNodes().isEmpty()
+            }
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            compose.waitUntil(5000) {
+                activity.supportFragmentManager.findFragmentByTag("TabsSheet") == null
+            }
+
+            // Repeat key-down is not handled and does not open/re-run search.
+            assertFalse(dispatchFromActivity(ctrl, repeat = 1))
+            compose.waitForIdle()
+            main { assertNull(activity.supportFragmentManager.findFragmentByTag("TabsSheet")) }
+
+            // Meta-only modifier is accepted.
+            assertTrue(dispatchFromActivity(metaOnly))
+            compose.waitUntil(10000) {
+                activity.supportFragmentManager.findFragmentByTag("TabsSheet") != null &&
+                    compose.onAllNodesWithTag("cross-workspace-search").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("cross-workspace-search").assertIsFocused()
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("cross-workspace-search").fetchSemanticsNodes().isEmpty()
+            }
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            compose.waitUntil(5000) {
+                activity.supportFragmentManager.findFragmentByTag("TabsSheet") == null
+            }
+
+            // Modal guard: Ctrl+K is ignored while another modal sheet is open.
+            main { toolbar(activity).cancelExpandedInput(); activity.onWorkspaceClick() }
+            compose.waitUntil(5000) {
+                activity.supportFragmentManager.findFragmentByTag("WorkspacesSheet") != null
+            }
+            assertFalse(dispatchFromActivity(ctrl))
+            compose.waitForIdle()
+            main {
+                assertNotNull(activity.supportFragmentManager.findFragmentByTag("WorkspacesSheet"))
+                assertNull(activity.supportFragmentManager.findFragmentByTag("TabsSheet"))
+                (activity.supportFragmentManager.findFragmentByTag("WorkspacesSheet") as? androidx.fragment.app.DialogFragment)?.dismissNow()
+            }
+            compose.waitForIdle()
+        } finally { main { activity.finish() } }
     }
 
     @Test fun privateNamedRowsAreSecureAndTransientSheetsAreAbsentFromSavedState() {

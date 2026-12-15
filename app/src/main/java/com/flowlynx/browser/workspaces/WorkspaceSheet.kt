@@ -48,18 +48,23 @@ class WorkspaceSheet(
     private val isCurrentOwner: () -> Boolean = { true },
     private val onDismissed: () -> Unit = {},
     private val onSaveWorkspace: ((java.util.UUID?, Boolean, String, String, String) -> Boolean)? = null,
+    private val startEditingId: UUID? = null,
+    private val startCreatingPrivate: Boolean = false,
  ) : BottomSheetDialogFragment() {
     private val selectedWorkspaceId = workspaces.getOrNull(activeWorkspaceIndex)?.id
     private fun activeWorkspace(): Workspace? =
         workspaces.firstOrNull { it.id == selectedWorkspaceId } ?: workspaces.getOrNull(activeWorkspaceIndex)
+    /** Direct-start edit/private-create uses that workspace's theme immediately. */
+    private fun entryWorkspace(): Workspace? =
+        startEditingId?.let { id -> workspaces.firstOrNull { it.id == id } } ?: activeWorkspace()
     private var retired = false
     private fun canMutate() = !retired && isAdded && !isRemoving && dialog?.isShowing == true && isCurrentOwner()
     // Secure before even the first private draft, including a manager with no private rows yet.
     override fun onCreateDialog(savedInstanceState: Bundle?) = super.onCreateDialog(savedInstanceState).also {
         it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         it.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        val active = activeWorkspace()
-        val activePrivate = active?.isPrivate == true
+        val active = entryWorkspace()
+        val activePrivate = startCreatingPrivate || active?.isPrivate == true
         val darkUi = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         val lightBars = !activePrivate && !darkUi
@@ -91,8 +96,11 @@ class WorkspaceSheet(
             isSaveFromParentEnabled = false
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                val active = activeWorkspace()
-                Flowlynx_Theme(workspaceTheme = active?.theme ?: WorkspaceTheme.THEME_SYSTEM, isPrivate = active?.isPrivate == true) {
+                val active = entryWorkspace()
+                Flowlynx_Theme(
+                    workspaceTheme = active?.theme ?: WorkspaceTheme.THEME_SYSTEM,
+                    isPrivate = startCreatingPrivate || active?.isPrivate == true,
+                ) {
                     SafeChromeOverlay(preferRight = false, avoidIme = false) { Manager() }
                 }
             }
@@ -101,14 +109,17 @@ class WorkspaceSheet(
     @Composable
     private fun Manager() {
         var revision by remember { mutableIntStateOf(0) }
-        var editing by remember { mutableStateOf(startCreating) }
-        var targetId by remember { mutableStateOf<UUID?>(null) }
-        var privateDraft by remember { mutableStateOf(false) }
+        val directStart = startCreating || startCreatingPrivate || startEditingId != null
+        val initialPrivate = startCreatingPrivate ||
+            (startEditingId != null && workspaces.firstOrNull { it.id == startEditingId }?.isPrivate == true)
+        var editing by remember { mutableStateOf(directStart) }
+        var targetId by remember { mutableStateOf<UUID?>(startEditingId) }
+        var privateDraft by remember { mutableStateOf(initialPrivate) }
         var confirm by remember { mutableStateOf<UUID?>(null) }
         var menu by remember { mutableStateOf<UUID?>(null) }
         var error by remember { mutableStateOf<String?>(null) }
         @Suppress("UNUSED_VARIABLE") val observed = revision
-        fun cancelEditor() { if (startCreating) dismiss() else editing = false }
+        fun cancelEditor() { if (directStart) dismiss() else editing = false }
         BackHandler(editing || confirm != null) { if (confirm != null) confirm = null else cancelEditor() }
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             if (editing) key(targetId, privateDraft) {

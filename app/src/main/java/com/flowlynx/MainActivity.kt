@@ -4668,7 +4668,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * Replaces any open overlay via [showSingleSheet]; dismiss
      * restores focus without changing selection or spawning sessions.
      */
-    override fun onTabsClick() {
+    override fun onTabsClick() = openTabsOverview(openSearch = false)
+
+    private fun openTabsOverview(openSearch: Boolean) {
         if (!browserActionsReady()) return
         // Remember the invoker for focus-return on dismiss. The toolbar badge
         // is the canonical invoker; dock UP swipes fall back to it as well.
@@ -4697,8 +4699,44 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 commandToken = Any(),
                 initialScrubProgress = null,
                 preserveScrub = false,
+                openSearch = openSearch,
             )
         }
+    }
+
+    private var handledCtrlKChord = false
+
+    /** CAP-4 Ctrl/Cmd+K opens/focuses cross-workspace search, opening the overview if closed. */
+    private fun requestCrossWorkspaceSearch(): Boolean {
+        if (!browserActionsReady() || compactModalDepth > 0) return false
+        val visible = visibleSheet()
+        val existing = visible as? TabsSheet
+        if (visible != null && existing == null) return false
+        if (existing != null && existing.dialog?.isShowing == true && !existing.isClosing) {
+            existing.openCrossWorkspaceSearch()
+            return true
+        }
+        if (supportFragmentManager.isStateSaved || isFinishing || isDestroyed) return false
+        openTabsOverview(openSearch = true)
+        return true
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.keyCode == android.view.KeyEvent.KEYCODE_K &&
+            (event.isCtrlPressed || event.isMetaPressed)) {
+            if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                if (event.repeatCount != 0) return super.dispatchKeyEvent(event)
+                val handled = requestCrossWorkspaceSearch()
+                handledCtrlKChord = handled
+                if (handled) return true
+                return super.dispatchKeyEvent(event)
+            }
+            if (event.action == android.view.KeyEvent.ACTION_UP && handledCtrlKChord) {
+                handledCtrlKChord = false
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     /** Shared tap/scrub overview presentation and single-window show/rebind path. */
@@ -4707,6 +4745,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         commandToken: Any,
         initialScrubProgress: Float? = null,
         preserveScrub: Boolean = false,
+        openSearch: Boolean = false,
     ): TabsSheet? {
         if (!browserActionsReady() || isFinishing || isDestroyed ||
             supportFragmentManager.isStateSaved) return null
@@ -4729,17 +4768,22 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         val presentation = buildOverviewPresentation(workspace, commandToken, secureEnforced, pageViewport)
         val existing = visibleSheet() as? TabsSheet
         if (existing != null && !supportFragmentManager.isStateSaved && existing.dialog?.isShowing == true) {
-            if (preserveScrub) return existing
+            if (preserveScrub) {
+                if (openSearch) existing.openCrossWorkspaceSearch()
+                return existing
+            }
             // One window, fresh callback ownership; posted work for the old binding retires.
             invalidatePendingSheetRequests()
             activeNavigationToken = commandToken
             if (existing.updatePresentation(presentation)) {
                 overviewBackdrop?.foreground = null
                 workspace.activeTabOrNull()?.let { refreshOverviewPreview(existing, it) }
+                if (openSearch) existing.openCrossWorkspaceSearch()
                 return existing
             }
         }
         val sheet = TabsSheet(presentation, initialScrubProgress)
+        if (openSearch) sheet.openCrossWorkspaceSearch()
         showSingleSheet(
             sheet,
             "TabsSheet",
@@ -4771,6 +4815,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         } catch (_: Exception) {
             null
         }
+        fun isLiveOwner(): Boolean = activeNavigationToken === commandToken && coordinator.ownsUi(this@MainActivity) &&
+            !savingTransientState && !supportFragmentManager.isStateSaved &&
+            lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
+            !isFinishing && !isDestroyed
         return TabsSheet.Presentation(
             tabs = workspace.tabs,
             pageViewport = pageViewport,
@@ -4929,6 +4977,68 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 updateSecureFlag()
                 if (!savingTransientState && !isFinishing && !isDestroyed && coordinator.pendingDismissCount() > 0) showUndoSnackbar()
             },
+            historyProvider = { tabId -> coordinator.historyEntriesFor(tabId) },
+            onEditWorkspace = edit@{ id ->
+                if (!isLiveOwner() || coordinator.activeWorkspace().id != workspace.id) return@edit
+                if (coordinator.workspaces.none { it.id == id }) return@edit
+                openWorkspaceManager(create = false, returnToOverview = true, startEditingId = id)
+            },
+            onEnterPrivateMode = enterPrivate@{
+                if (!isLiveOwner() || coordinator.activeWorkspace().id != workspace.id) return@enterPrivate
+                if (!updateSecureFlag(forceSecure = true)) return@enterPrivate
+                val existingPrivateIndex = if (coordinator.activeWorkspace().isPrivate) {
+                    coordinator.workspaceIndex
+                } else {
+                    coordinator.workspaces.indexOfFirst { it.isPrivate }
+                }
+                if (existingPrivateIndex >= 0) {
+                    if (existingPrivateIndex != coordinator.workspaceIndex) {
+                        coordinator.switchToWorkspace(existingPrivateIndex)
+                    }
+                } else if (runCatching { coordinator.createPrivateWorkspace() }.isFailure) {
+                    return@enterPrivate
+                }
+                attachActiveSession()
+                refreshToolbar()
+                updateSecureFlag()
+                onTabsClick()
+            },
+            onCreatePrivateWorkspace = createPrivate@{
+                if (!isLiveOwner() || coordinator.activeWorkspace().id != workspace.id) return@createPrivate
+                openWorkspaceManager(create = false, returnToOverview = true, startCreatingPrivate = true)
+            },
+            onOpenSearchTab = search@{ targetWorkspaceId, tabId ->
+                if (!isLiveOwner() || coordinator.activeWorkspace().id != workspace.id) return@search false
+                val targetIndex = coordinator.workspaces.indexOfFirst { it.id == targetWorkspaceId }
+                val target = coordinator.workspaces.getOrNull(targetIndex) ?: return@search false
+                val present = target.tabs.any {
+                    it.id == tabId && !it.pendingDelete && !it.pendingDismiss
+                }
+                if (!present) return@search false
+                if (target.isPrivate && !updateSecureFlag(forceSecure = true)) return@search false
+                if (targetIndex != coordinator.workspaceIndex) coordinator.switchToWorkspace(targetIndex)
+                val active = coordinator.activeWorkspace()
+                val index = active.tabs.indexOfFirst {
+                    it.id == tabId && !it.pendingDelete && !it.pendingDismiss
+                }
+                if (index < 0) return@search false
+                coordinator.switchToTab(index)
+                attachActiveSession()
+                refreshToolbar()
+                updateSecureFlag()
+                true
+            },
+            onOpenHistoryUrl = history@{ url ->
+                if (!isLiveOwner() || coordinator.activeWorkspace().id != workspace.id) return@history false
+                val safe = SafeNavigationUrl.revalidate(url)
+                    ?: SafeNavigationUrl.produce(url)
+                    ?: return@history false
+                abandonActiveOverviewScrub()
+                coordinator.navigate(safe)
+                attachActiveSession()
+                refreshToolbar()
+                true
+            },
         )
     }
 
@@ -5006,12 +5116,17 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
     override fun onWorkspaceClick() = openWorkspaceManager(false, false)
 
-    private fun openWorkspaceManager(create: Boolean, returnToOverview: Boolean) {
+    private fun openWorkspaceManager(
+        create: Boolean,
+        returnToOverview: Boolean,
+        startEditingId: java.util.UUID? = null,
+        startCreatingPrivate: Boolean = false,
+    ) {
         if (!browserActionsReady()) return
         // Mixed-sheet secure retention: any private row keeps FLAG_SECURE
         // while the sheet (with private previews/rows) is visible.
         val hasPrivateRow = coordinator.workspaces.any { it.isPrivate }
-        if (hasPrivateRow && !updateSecureFlag(forceSecure = true)) return
+        if ((hasPrivateRow || startCreatingPrivate) && !updateSecureFlag(forceSecure = true)) return
         lateinit var sheet: WorkspaceSheet
         val managerToken = Any()
         fun currentManager(): Boolean = activeNavigationToken === managerToken && browserActionsReady() &&
@@ -5021,6 +5136,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         sheet = WorkspaceSheet(
             isCurrentOwner = ::currentManager,
             startCreating = create,
+            startEditingId = startEditingId,
+            startCreatingPrivate = startCreatingPrivate,
             onDismissed = {
                 if (activeNavigationToken === managerToken) activeNavigationToken = null
                 updateSecureFlag()
