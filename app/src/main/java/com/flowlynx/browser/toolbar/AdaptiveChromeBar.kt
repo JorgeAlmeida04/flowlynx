@@ -1,5 +1,6 @@
 package com.flowlynx.browser.toolbar
 
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -101,6 +102,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import com.flowlynx.R
 import com.flowlynx.browser.storage.AppPreferences
+import com.flowlynx.browser.tabs.OverviewMotion
+import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
 import com.flowlynx.ui.theme.FlowlynxMonoStyle
 import com.flowlynx.ui.theme.LocalFlowlynxRadii
 import kotlin.math.abs
@@ -179,6 +182,9 @@ data class AdaptiveChromeCallbacks(
     val onPillScrubCancel: () -> Unit = {},
     val onWorkspaceSwipe: (Int) -> Unit = {},
     val onDockSwipeUp: () -> Unit = {},
+    val onDockScrubStart: () -> Boolean = { false },
+    val onDockScrubProgress: (Float) -> Unit = {},
+    val onDockScrubEnd: (Float, Float, Boolean) -> Unit = { _, _, _ -> },
     val onPreviousTab: () -> Unit = {},
     val onNextTab: () -> Unit = {},
     val onPreviousWorkspace: () -> Unit = {},
@@ -303,8 +309,9 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
     val radii = LocalFlowlynxRadii.current
     val density = LocalDensity.current
     val hostView = LocalView.current
+    val motionEnabled = rememberOverviewMotionEnabled()
+    val densityScale = density.density
     val scrubStepPx = with(density) { DockGestures.SCRUB_STEP_DP.dp.toPx() }
-    val swipeUpThresholdPx = with(density) { 48.dp.toPx() }
 
     val actionsEnabled = interactive && state.startupReady
     val domainText = UrlPill.domainLabelFor(state.url).ifEmpty { stringResource(R.string.url_hint) }
@@ -338,7 +345,8 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
         state.tabCount,
         interactive,
         scrubStepPx,
-        swipeUpThresholdPx,
+        motionEnabled,
+        densityScale,
     ) {
         val touchSlop = viewConfiguration.touchSlop
         awaitEachGesture {
@@ -377,6 +385,50 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
             var cancelled = false
             var lastDx = 0f
             var lastDy = 0f
+            var dockScrubActive = false
+            var dockScrubReported = false
+            var dockScrubProgress = 0f
+            val velocityWindowMs = 100L
+            val maxVelocitySamples = 8
+            val moveSamples = ArrayList<Pair<Long, Float>>()
+            moveSamples.add(down.uptimeMillis to 0f)
+            var releaseEventTime = -1L
+
+            fun recordMoveSample(upPx: Float, eventTime: Long) {
+                moveSamples.add(eventTime to upPx)
+                while (moveSamples.size > maxVelocitySamples) moveSamples.removeAt(0)
+                while (moveSamples.size > 1 && eventTime - moveSamples.first().first > velocityWindowMs) {
+                    moveSamples.removeAt(0)
+                }
+            }
+
+            fun releaseUpwardDpPerMs(finalUpPx: Float, eventTime: Long): Float {
+                moveSamples.add(eventTime to finalUpPx)
+                while (moveSamples.size > maxVelocitySamples) moveSamples.removeAt(0)
+                while (moveSamples.size > 1 && eventTime - moveSamples.first().first > velocityWindowMs) {
+                    moveSamples.removeAt(0)
+                }
+                if (moveSamples.size < 2) return 0f
+                val first = moveSamples.first()
+                val last = moveSamples.last()
+                val dt = last.first - first.first
+                if (dt <= 0L) return 0f
+                val velocityPxPerMs = (last.second - first.second) / dt
+                if (!velocityPxPerMs.isFinite()) return 0f
+                return velocityPxPerMs / densityScale
+            }
+
+            fun reportDockScrubProgress(upPx: Float) {
+                if (!dockScrubActive) return
+                val upDp = upPx / densityScale
+                if (!dockScrubReported && upDp <= OverviewMotion.SCRUB_START_DP) return
+                val next = OverviewMotion.progressForScrub(upDp)
+                if (!dockScrubReported || next != dockScrubProgress) {
+                    dockScrubReported = true
+                    dockScrubProgress = next
+                    cb.onDockScrubProgress(next)
+                }
+            }
 
             try {
                 while (true) {
@@ -389,6 +441,11 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                                 scrubActive = false
                                 scrubPreviewText = null
                                 cb.onPillScrubCancel()
+                            }
+                            if (dockScrubActive) {
+                                dockScrubActive = false
+                                val p = OverviewMotion.progressForScrub(-lastDy / densityScale)
+                                cb.onDockScrubEnd(p, 0f, true)
                             }
                         }
                         event.changes.forEach { it.consume() }
@@ -403,8 +460,10 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                     }
                     lastDx = primary.position.x - startPos.x
                     lastDy = primary.position.y - startPos.y
+                    if (primary.pressed) recordMoveSample(-lastDy, primary.uptimeMillis)
 
                     if (!primary.pressed) {
+                        releaseEventTime = primary.uptimeMillis
                         // Compose synthesizes ACTION_CANCEL as an already-consumed up event.
                         cancelled = primary.isConsumed
                         if (axis == DockGestures.Axis.VERTICAL || scrubActive || workspaceSwipeActive) {
@@ -420,6 +479,10 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                             when (axis) {
                                 DockGestures.Axis.VERTICAL -> {
                                     primary.consume()
+                                    if (motionEnabled && lastDy < 0f) {
+                                        dockScrubActive = cb.onDockScrubStart()
+                                        if (dockScrubActive) reportDockScrubProgress(-lastDy)
+                                    }
                                 }
                                 DockGestures.Axis.HORIZONTAL -> {
                                     if (region == DockGestures.GestureRegion.PILL &&
@@ -440,7 +503,10 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                         }
                     } else {
                         when {
-                            axis == DockGestures.Axis.VERTICAL -> primary.consume()
+                            axis == DockGestures.Axis.VERTICAL -> {
+                                primary.consume()
+                                if (dockScrubActive) reportDockScrubProgress(-lastDy)
+                            }
                             scrubActive -> {
                                 val nextSteps = DockGestures.stepsFromDisplacement(lastDx, scrubStepPx)
                                 if (nextSteps != scrubSteps) {
@@ -471,8 +537,19 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                     } else {
                         cb.onPillScrubCancel()
                     }
+                } else if (dockScrubActive) {
+                    dockScrubActive = false
+                    val finalUpPx = -lastDy
+                    val p = OverviewMotion.progressForScrub(finalUpPx / densityScale)
+                    val releaseTime = if (releaseEventTime >= 0L) releaseEventTime else SystemClock.uptimeMillis()
+                    val upwardDpPerMs = releaseUpwardDpPerMs(finalUpPx, releaseTime)
+                    // Below the 10dp scrub start threshold the grab only releases
+                    // its pending capture; never commit from velocity alone.
+                    cb.onDockScrubEnd(p, upwardDpPerMs, cancelled || multiTouch || !dockScrubReported)
                 } else if (!cancelled && !multiTouch) {
-                    if (axis == DockGestures.Axis.VERTICAL && -lastDy >= swipeUpThresholdPx) {
+                    if (axis == DockGestures.Axis.VERTICAL &&
+                        OverviewMotion.shouldOpenReducedMotion(-lastDy / densityScale)
+                    ) {
                         cb.onDockSwipeUp()
                     } else if (workspaceSwipeActive && abs(lastDx) >= touchSlop) {
                         val direction = DockGestures.directionFromDx(lastDx)

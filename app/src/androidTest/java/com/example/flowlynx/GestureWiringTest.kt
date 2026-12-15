@@ -1,7 +1,12 @@
 package com.example.flowlynx
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.appcompat.app.AppCompatActivity
@@ -15,11 +20,18 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.flowlynx.FlowlynxApp
 import com.flowlynx.MainActivity
 import com.flowlynx.R
+import com.flowlynx.browser.tabs.OverviewMotion
+import com.flowlynx.browser.tabs.TabPreviewCache
+import com.flowlynx.browser.tabs.TabsSheet
 import com.flowlynx.browser.toolbar.ChromeTestTags
 import com.flowlynx.browser.toolbar.DockGestures
 import com.flowlynx.browser.toolbar.ToolbarFragment
 import com.flowlynx.browser.toolbar.ToolbarListener
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -111,6 +123,18 @@ class GestureWiringTest {
             val pillNodes = compose.onAllNodesWithTag(ChromeTestTags.URL_PILL).fetchSemanticsNodes()
             ready && pillNodes.isNotEmpty() && pillNodes.first().boundsInWindow.width > 0f
         }
+    }
+
+    /** Scrub-test-local startup handling for fresh profiles that focus the URL editor. */
+    private fun waitForScrubDock(toolbar: ToolbarFragment) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        compose.waitUntil(30_000) {
+            (toolbar.activity?.application as? FlowlynxApp)?.isStartupReady == true
+        }
+        instrumentation.runOnMainSync {
+            if (toolbar.isUrlExpanded()) toolbar.cancelExpandedInput()
+        }
+        waitForDock(toolbar)
     }
 
     /** Collapse the editor (Back-cancel path) without ever finishing the host. */
@@ -560,6 +584,372 @@ class GestureWiringTest {
                 original?.let { id -> coordinator.workspaces.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let(coordinator::switchToWorkspace) }
                 fixture?.let { org.junit.Assert.assertTrue(coordinator.deleteWorkspace(it)) }
                 activity.finish()
+            }
+        }
+    }
+
+    @Test
+    fun phoneScrubShowsHeroMidDragAndCommitsOrCancelsWithoutChangingTheTab() {
+        val activity = launchMain()
+        val mainActivity = activity as MainActivity
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val app = coordinatorOf(activity)
+        val toolbar = requireNotNull(toolbarOf(activity))
+        var original: java.util.UUID? = null
+        var fixture: java.util.UUID? = null
+        val keys = listOf(Settings.Global.ANIMATOR_DURATION_SCALE, Settings.Global.TRANSITION_ANIMATION_SCALE)
+        val prior = keys.associateWith { Settings.Global.getFloat(activity.contentResolver, it, 1f) }
+        fun setScale(key: String, value: Float) {
+            ParcelFileDescriptor.AutoCloseInputStream(
+                instrumentation.uiAutomation.executeShellCommand("settings put global $key $value"),
+            ).use { it.readBytes() }
+        }
+        try {
+            keys.forEach { setScale(it, 1f) }
+            waitForScrubDock(toolbar)
+            ensureCollapsed(activity, toolbar)
+            lateinit var tab: com.flowlynx.browser.tabs.Tab
+            var fakeSession: org.mozilla.geckoview.GeckoSession? = null
+            instrumentation.runOnMainSync {
+                original = app.activeWorkspace().id
+                val ws = app.createWorkspace("Scrub hero fixture", "📂")
+                fixture = ws.id
+                tab = app.createTab().apply {
+                    title = "Scrub hero card"
+                    currentUrl = "https://fixture.example/scrub"
+                    previewDocumentReady = true
+                }
+                fakeSession = org.mozilla.geckoview.GeckoSession(
+                    org.mozilla.geckoview.GeckoSessionSettings.Builder()
+                        .contextId(ws.id.toString()).build(),
+                ).apply { open(app.runtime); setActive(false) }
+                tab.session = fakeSession
+                val bitmap = Bitmap.createBitmap(600, 1000, Bitmap.Config.ARGB_8888)
+                Canvas(bitmap).apply {
+                    drawColor(Color.rgb(205, 224, 206))
+                    drawRect(24f, 120f, 576f, 420f, android.graphics.Paint().apply { color = Color.rgb(60, 90, 70) })
+                }
+                assertTrue(TabPreviewCache.putOnDeactivate(tab.id, bitmap, false))
+                toolbar.configureLayout(isWide = false, right = false)
+                toolbar.cancelExpandedInput()
+                toolbar.revealControls()
+            }
+            instrumentation.waitForIdleSync()
+            compose.waitForIdle()
+            val d = activity.resources.displayMetrics.density
+            val pill = screenBoundsForTag(activity, ChromeTestTags.URL_PILL)
+            val cx = pill.center.x
+            val cy = pill.center.y
+            fun send(
+                action: Int,
+                upDp: Float,
+                downTime: Long,
+                eventTime: Long = SystemClock.uptimeMillis(),
+            ) {
+                val event = MotionEvent.obtain(downTime, eventTime, action, cx, cy - upDp * d, 0)
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                instrumentation.sendPointerSync(event)
+                event.recycle()
+            }
+            fun begin(): Long = SystemClock.uptimeMillis().also { send(MotionEvent.ACTION_DOWN, 0f, it) }
+            fun currentSheet(): TabsSheet? {
+                var host: TabsSheet? = null
+                instrumentation.runOnMainSync {
+                    host = activity.supportFragmentManager.findFragmentByTag("TabsSheet") as? TabsSheet
+                }
+                return host
+            }
+            fun waitSheet(): TabsSheet {
+                var host: TabsSheet? = null
+                val deadline = SystemClock.uptimeMillis() + 5000
+                while (host == null && SystemClock.uptimeMillis() < deadline) {
+                    compose.waitForIdle()
+                    host = currentSheet()
+                    if (host == null) SystemClock.sleep(20)
+                }
+                return requireNotNull(host) { "overview sheet must appear mid-drag" }
+            }
+            fun awaitSheetGone() {
+                val deadline = SystemClock.uptimeMillis() + 8000
+                var gone = false
+                while (!gone && SystemClock.uptimeMillis() < deadline) {
+                    compose.waitForIdle()
+                    instrumentation.runOnMainSync {
+                        val backdrop = activity.findViewById<android.view.ViewGroup>(com.flowlynx.R.id.root_horizontal)
+                            .findViewWithTag<android.view.View>("overview-backdrop")
+                        gone = activity.supportFragmentManager.findFragmentByTag("TabsSheet") == null &&
+                            (backdrop == null || backdrop.visibility == android.view.View.GONE)
+                    }
+                    if (!gone) SystemClock.sleep(20)
+                }
+                if (!gone) {
+                    var debug = ""
+                    instrumentation.runOnMainSync {
+                        val host = activity.supportFragmentManager.findFragmentByTag("TabsSheet") as? TabsSheet
+                        debug = "host=${host != null}, added=${host?.isAdded}, closing=${host?.isClosing}, scrub=${host?.isScrubControlled}, progress=${host?.heroProgress()}, alpha=${host?.contentAlphaValue}"
+                    }
+                    throw AssertionError("overview sheet must dismiss/return to page: $debug")
+                }
+            }
+            fun awaitNoSheet() {
+                compose.waitForIdle()
+                assertNull("released/aborted scrub must not reopen a sheet", currentSheet())
+            }
+            fun awaitSettled(host: TabsSheet, timeoutMs: Long = 8000) {
+                val deadline = SystemClock.uptimeMillis() + timeoutMs
+                var settled = false
+                while (!settled && SystemClock.uptimeMillis() < deadline) {
+                    compose.waitForIdle()
+                    instrumentation.runOnMainSync {
+                        settled = host.isAdded && !host.isClosing &&
+                            host.contentAlphaValue == 1f && !host.pageCardRunning
+                    }
+                    if (!settled) SystemClock.sleep(16)
+                }
+                assertTrue("overview must settle", settled)
+            }
+            fun assertTabUnchanged(session: org.mozilla.geckoview.GeckoSession?) {
+                instrumentation.runOnMainSync {
+                    assertSame(tab, app.activeTabOrNull())
+                    assertSame(session, tab.session)
+                    assertEquals(tab.id, app.activeTabOrNull()?.id)
+                }
+            }
+
+            // Slow 40dp upward drag: mid-drag sheet follows clamped p, release cancels.
+            val cancelDown = begin()
+            Thread.sleep(20)
+            for (step in 1..3) {
+                send(MotionEvent.ACTION_MOVE, 10f * step, cancelDown)
+                Thread.sleep(30)
+            }
+            instrumentation.waitForIdleSync()
+            compose.waitForIdle()
+            val cancelHost = waitSheet()
+            var midProgress = -1f
+            var midFrame: Rect? = null
+            instrumentation.runOnMainSync {
+                midProgress = cancelHost.heroProgress()
+                midFrame = cancelHost.pageCardFrame
+                assertTrue(mainActivity.hasActiveScrubForTest())
+                assertTrue(mainActivity.activeScrubProgressForTest() > 0f)
+            }
+            assertTrue("live scrub is externally controlled", cancelHost.isScrubControlled)
+            assertEquals(OverviewMotion.progressForScrub(30f), midProgress, .08f)
+            val frameDeadline = SystemClock.uptimeMillis() + 3000
+            while (midFrame == null && SystemClock.uptimeMillis() < frameDeadline) {
+                compose.waitForIdle()
+                instrumentation.runOnMainSync { midFrame = cancelHost.pageCardFrame }
+            }
+            assertNotNull("hero snapshot frame follows the finger", midFrame)
+            assertTrue("clamped mid-progress geometry is between card and page", cancelHost.heroProgress() in .01f.. .99f)
+            send(MotionEvent.ACTION_MOVE, 40f, cancelDown)
+            Thread.sleep(40)
+            send(MotionEvent.ACTION_UP, 40f, cancelDown)
+            instrumentation.waitForIdleSync()
+            awaitSheetGone()
+            instrumentation.runOnMainSync { assertFalse(mainActivity.hasActiveScrubForTest()) }
+            assertTabUnchanged(fakeSession)
+
+            // Mid-scrub navigation cleanup dismisses the sheet, clears the token, and
+            // a later release cannot reopen a stale/frozen overlay.
+            val navDown = begin()
+            Thread.sleep(16)
+            for (step in 1..3) {
+                send(MotionEvent.ACTION_MOVE, 15f * step, navDown)
+                Thread.sleep(16)
+            }
+            compose.waitForIdle()
+            val navHost = waitSheet()
+            assertTrue(navHost.isScrubControlled)
+            instrumentation.runOnMainSync {
+                assertTrue(mainActivity.hasActiveScrubForTest())
+                activity.onBackPressedDispatcher.onBackPressed()
+            }
+            awaitSheetGone()
+            instrumentation.runOnMainSync { assertFalse(mainActivity.hasActiveScrubForTest()) }
+            send(MotionEvent.ACTION_MOVE, 90f, navDown)
+            send(MotionEvent.ACTION_UP, 90f, navDown)
+            instrumentation.waitForIdleSync()
+            awaitNoSheet()
+            assertTabUnchanged(fakeSession)
+
+            // Fast 100dp drag crosses p > 0.26 and commits open at the settled card.
+            val commitDown = begin()
+            val sessionBeforeCommit = tab.session
+            Thread.sleep(16)
+            for (step in 1..5) {
+                send(MotionEvent.ACTION_MOVE, 20f * step, commitDown)
+                Thread.sleep(16)
+            }
+            compose.waitForIdle()
+            val commitHost = waitSheet()
+            var commitMid = 0f
+            instrumentation.runOnMainSync { commitMid = commitHost.heroProgress() }
+            assertTrue("commit drag tracks p 1:1", commitMid > .3f && commitMid < .9f)
+            send(MotionEvent.ACTION_UP, 100f, commitDown)
+            instrumentation.waitForIdleSync()
+            awaitSettled(commitHost)
+            instrumentation.runOnMainSync {
+                assertSame(tab, app.activeTabOrNull())
+                assertSame(sessionBeforeCommit, tab.session)
+                commitHost.dismissNow()
+            }
+            awaitSheetGone()
+
+            // Fast flick below p=0.26 commits by velocity (>0.45dp/ms).
+            val flickDown = SystemClock.uptimeMillis()
+            send(MotionEvent.ACTION_DOWN, 0f, flickDown, flickDown)
+            send(MotionEvent.ACTION_MOVE, 22f, flickDown, flickDown + 8)
+            send(MotionEvent.ACTION_MOVE, 44f, flickDown, flickDown + 16)
+            send(MotionEvent.ACTION_MOVE, 64f, flickDown, flickDown + 24)
+            send(MotionEvent.ACTION_UP, 64f, flickDown, flickDown + 32)
+            instrumentation.waitForIdleSync()
+            val flickHost = waitSheet()
+            awaitSettled(flickHost)
+            assertFalse(flickHost.isScrubControlled)
+            instrumentation.runOnMainSync { flickHost.dismissNow() }
+            awaitSheetGone()
+            assertTabUnchanged(sessionBeforeCommit)
+
+            // Same fast flick held still past the bounded velocity window decays to
+            // zero, so p<0.26 cancels instead of committing on a stale velocity.
+            val pauseDown = SystemClock.uptimeMillis()
+            send(MotionEvent.ACTION_DOWN, 0f, pauseDown, pauseDown)
+            send(MotionEvent.ACTION_MOVE, 22f, pauseDown, pauseDown + 8)
+            send(MotionEvent.ACTION_MOVE, 44f, pauseDown, pauseDown + 16)
+            send(MotionEvent.ACTION_MOVE, 64f, pauseDown, pauseDown + 24)
+            compose.waitForIdle()
+            val pauseHost = waitSheet()
+            assertTrue(pauseHost.isScrubControlled)
+            send(MotionEvent.ACTION_UP, 64f, pauseDown, pauseDown + 250)
+            instrumentation.waitForIdleSync()
+            awaitSheetGone()
+            assertTabUnchanged(sessionBeforeCommit)
+
+            // Reduced motion: no mid-drag scrub frames; below 48dp stays closed,
+            // just above 48dp opens directly at the final settled state.
+            setScale(Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+            SystemClock.sleep(150)
+            compose.waitForIdle()
+            val belowDown = begin()
+            Thread.sleep(20)
+            for (step in 1..4) {
+                send(MotionEvent.ACTION_MOVE, 10f * step, belowDown)
+                Thread.sleep(30)
+            }
+            instrumentation.waitForIdleSync()
+            compose.waitForIdle()
+            assertNull("reduced motion below threshold has no mid-drag scrub", currentSheet())
+            send(MotionEvent.ACTION_UP, 40f, belowDown)
+            instrumentation.waitForIdleSync()
+            awaitNoSheet()
+            instrumentation.runOnMainSync { assertFalse(mainActivity.hasActiveScrubForTest()) }
+
+            val reducedDown = begin()
+            Thread.sleep(20)
+            for (step in 1..5) {
+                send(MotionEvent.ACTION_MOVE, 10f * step, reducedDown)
+                Thread.sleep(30)
+            }
+            instrumentation.waitForIdleSync()
+            compose.waitForIdle()
+            assertNull("reduced motion has no mid-drag scrub even above 48dp", currentSheet())
+            send(MotionEvent.ACTION_UP, 50f, reducedDown)
+            instrumentation.waitForIdleSync()
+            val reducedHost = waitSheet()
+            awaitSettled(reducedHost, 5000)
+            instrumentation.runOnMainSync {
+                assertFalse("reduced motion jumps directly to the final overview", reducedHost.isScrubControlled)
+                assertNull(reducedHost.pageCardFrame)
+                assertFalse(reducedHost.pageCardRunning)
+                reducedHost.dismissNow()
+            }
+            awaitSheetGone()
+            assertTabUnchanged(sessionBeforeCommit)
+
+            // Controlled late capture: with an empty cache the scrub sheet starts
+            // without a hero frame and adopts the delivered capture while still
+            // under live scrub control.
+            setScale(Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+            SystemClock.sleep(150)
+            compose.waitForIdle()
+            var captureSuccess: ((Bitmap?) -> Unit)? = null
+            instrumentation.runOnMainSync {
+                TabPreviewCache.remove(tab.id)
+                assertFalse(TabPreviewCache.hasPreview(tab.id))
+                mainActivity.previewCaptureResult = { success, _ -> captureSuccess = success }
+                val gv = activity.findViewById<org.mozilla.geckoview.GeckoView>(com.flowlynx.R.id.my_geckoview)
+                gv.setSession(requireNotNull(fakeSession))
+                toolbar.configureLayout(isWide = false, right = false)
+                toolbar.cancelExpandedInput()
+                toolbar.revealControls()
+            }
+            instrumentation.waitForIdleSync()
+            compose.waitForIdle()
+            val captureDown = begin()
+            Thread.sleep(20)
+            for (step in 1..4) {
+                send(MotionEvent.ACTION_MOVE, 10f * step, captureDown)
+                Thread.sleep(30)
+            }
+            instrumentation.waitForIdleSync()
+            compose.waitForIdle()
+            val captureHost = waitSheet()
+            instrumentation.runOnMainSync {
+                assertTrue(captureHost.isScrubControlled)
+                assertNull("no cached preview means no hero frame yet", captureHost.pageCardFrame)
+                assertFalse(captureHost.pageCardRunning)
+            }
+            val capturedBitmap = Bitmap.createBitmap(600, 1000, Bitmap.Config.ARGB_8888).apply {
+                val canvas = Canvas(this)
+                canvas.drawColor(Color.rgb(220, 210, 190))
+                canvas.drawRect(24f, 120f, 576f, 420f, android.graphics.Paint().apply { color = Color.rgb(90, 60, 70) })
+            }
+            instrumentation.runOnMainSync {
+                val deliver = requireNotNull(captureSuccess) { "lock-time bounded capture must begin" }
+                deliver.invoke(capturedBitmap)
+            }
+            compose.waitUntil(5000) {
+                compose.waitForIdle()
+                var adopted = false
+                instrumentation.runOnMainSync {
+                    adopted = captureHost.isScrubControlled && captureHost.pageCardRunning &&
+                        captureHost.pageCardFrame != null
+                }
+                adopted
+            }
+            instrumentation.runOnMainSync {
+                assertTrue("late capture adopts under live scrub control", captureHost.isScrubControlled)
+                assertTrue(captureHost.pageCardRunning)
+                assertNotNull(captureHost.pageCardFrame)
+                assertTrue(captureHost.heroProgress() in .01f.. .99f)
+            }
+            send(MotionEvent.ACTION_UP, 40f, captureDown)
+            instrumentation.waitForIdleSync()
+            awaitSheetGone()
+            assertTabUnchanged(sessionBeforeCommit)
+        } finally {
+            try {
+                instrumentation.runOnMainSync {
+                    try {
+                        toolbar.listener = activity as ToolbarListener
+                        mainActivity.previewCaptureResult = null
+                        original?.let { id ->
+                            app.workspaces.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let(app::switchToWorkspace)
+                        }
+                        fixture?.let { id ->
+                            app.workspaces.firstOrNull { it.id == id }?.tabs?.forEach { tab ->
+                                runCatching { tab.session?.close() }
+                            }
+                            if (app.workspaces.any { it.id == id }) assertTrue(app.deleteWorkspace(id))
+                        }
+                    } finally {
+                        activity.finish()
+                    }
+                }
+            } finally {
+                keys.forEach { setScale(it, prior.getValue(it)) }
             }
         }
     }

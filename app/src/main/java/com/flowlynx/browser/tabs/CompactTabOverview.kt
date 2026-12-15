@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +27,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -41,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.flowlynx.R
 import com.flowlynx.browser.workspaces.Workspace
 import com.flowlynx.browser.workspaces.WorkspaceManager
+import com.flowlynx.ui.theme.LocalFlowlynxRadii
 import com.flowlynx.ui.theme.PrivateModeBadge
 import java.util.UUID
 
@@ -62,6 +65,7 @@ fun CompactTabOverview(
     onSelectorPositionChanged: (Int, Int) -> Unit = { _, _ -> },
     onPreviewBounds: (UUID, Rect?) -> Unit = { _, _ -> },
     isPrivate: Boolean = workspaces.any { it.id == workspaceId && it.isPrivate },
+    heroProgress: () -> Float = { 1f },
 ) {
     val focus = LocalFocusManager.current
     var query by remember { mutableStateOf("") }
@@ -113,6 +117,9 @@ fun CompactTabOverview(
     BackHandler(interactive && (expanded || selecting || more)) { collapse() }
     BoxWithConstraints(Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 16.dp)) {
         val density = LocalDensity.current
+        val neighborPartPx = with(density) { PageCardGeometry.NEIGHBOR_PART_DP.dp.toPx() }
+        val neighborLiftPx = with(density) { PageCardGeometry.NEIGHBOR_LIFT_DP.dp.toPx() }
+        val previewClipShape = RoundedCornerShape(LocalFlowlynxRadii.current.cardInnerPreview)
         var headerHeight by remember { mutableIntStateOf(0) }
         var footerHeight by remember { mutableIntStateOf(0) }
         val cardLayoutReady = headerHeight > 0 && footerHeight > 0
@@ -190,11 +197,18 @@ fun CompactTabOverview(
                 if (filtered.isEmpty()) Text(if (query.isBlank()) "No tabs in this workspace" else TabsSheet.FILTER_EMPTY_MESSAGE,
                     Modifier.align(Alignment.Center).padding(16.dp))
                 val cardWidth = (maxWidth * 0.90f).coerceAtMost(480.dp)
+                val activeCardIndex = filtered.indexOfFirst { it.id.toString() == activeId }
                 val cardState = remember(query) { LazyListState(if (query.isBlank()) filtered.indexOfFirst { it.id.toString() == activeId }.coerceAtLeast(0) else 0, 0) }
                 LazyRow(Modifier.fillMaxSize().testTag("compact-tab-cards"), state = cardState,
                     flingBehavior = rememberSnapFlingBehavior(cardState), horizontalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp)) {
-                    items(filtered, key = { it.id }) { tab ->
+                    itemsIndexed(filtered, key = { _, tab -> tab.id }) { cardIndex, tab ->
+                        val neighborDirection = when {
+                            activeCardIndex < 0 -> 0
+                            cardIndex < activeCardIndex -> -1
+                            cardIndex > activeCardIndex -> 1
+                            else -> 0
+                        }
                         val reportBounds by rememberUpdatedState(onPreviewBounds)
                         DisposableEffect(tab.id) { onDispose { reportBounds(tab.id, null) } }
                         val domain = TabsSheet.domainLabelForUrl(tab.currentUrl)
@@ -209,15 +223,38 @@ fun CompactTabOverview(
                             else -> TabsSheet.cardStatusText(tab.session != null, tab.recoveryQuality)
                         }
                         val isCurrent = tab.id.toString() == activeId
+                        val isActiveCard = isCurrent
                         val highlighted = if (selecting) tab.id in currentSelection else isCurrent
                         var menu by remember { mutableStateOf(false) }
                         LaunchedEffect(interactive) { if (!interactive) menu = false }
-                        Card(Modifier.testTag("tab-card-${tab.id}").width(cardWidth).fillParentMaxHeight().semantics { selected = highlighted },
+                        Card(Modifier.testTag("tab-card-${tab.id}").width(cardWidth).fillParentMaxHeight()
+                            .graphicsLayer {
+                                if (neighborDirection != 0) {
+                                    val p = heroProgress()
+                                    translationX = PageCardGeometry.neighborTranslationX(p, neighborDirection, neighborPartPx)
+                                    translationY = PageCardGeometry.neighborTranslationY(p, neighborLiftPx)
+                                    val scale = PageCardGeometry.neighborScale(p)
+                                    scaleX = scale
+                                    scaleY = scale
+                                    alpha = PageCardGeometry.neighborAlpha(p)
+                                } else {
+                                    translationX = 0f
+                                    translationY = 0f
+                                    scaleX = 1f
+                                    scaleY = 1f
+                                    alpha = 1f
+                                }
+                            }
+                            .semantics { selected = highlighted },
                             shape = RoundedCornerShape(24.dp),
                             border = BorderStroke(1.dp,
                                 if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)) {
                             val stackedHeader = cardWidth < 200.dp * LocalDensity.current.fontScale
-                            FlowRow(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                            FlowRow(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp)
+                                .graphicsLayer {
+                                    alpha = if (isActiveCard) PageCardGeometry.headerAlpha(heroProgress()) else 1f
+                                },
+                                itemVerticalAlignment = Alignment.CenterVertically) {
                                 Box((if (stackedHeader) Modifier.fillMaxWidth() else Modifier.weight(1f))
                                     .testTag("tab-identity-${tab.id}")) {
                                     Column(Modifier.fillMaxWidth().testTag("tab-title-${tab.id}").clickable {
@@ -259,6 +296,9 @@ fun CompactTabOverview(
                                 // card is taller than the final viewport and must not retire the morph.
                                 if (cardLayoutReady) onPreviewBounds(tab.id, full.takeIf { !visible.isEmpty &&
                                     visible.width >= full.width - 1f && visible.height >= full.height - 1f })
+                            }.graphicsLayer {
+                                shape = previewClipShape
+                                clip = true
                             }.testTag("tab-preview-${tab.id}").clickable {
                                 if (selecting) selection = if (tab.id in currentSelection) selection - tab.id else selection + tab.id else onSelect(tab.id)
                             }.semantics {

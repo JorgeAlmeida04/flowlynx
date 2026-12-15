@@ -62,6 +62,7 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
 import kotlin.coroutines.resume
+import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.tabs.TabSessionCoordinator
 import com.flowlynx.browser.tabs.TabPreviewCache
 import com.flowlynx.browser.tabs.TabsSheet
@@ -145,6 +146,40 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private var emptyCanvasView: ComposeView? = null
     private var overviewBackdrop: ComposeView? = null
     private var overviewReturnToken: Any? = null
+    /** Pending/live Phone swipe-up hero scrub identity; cleared on cancel/dismiss/navigation. */
+    private var activeScrubToken: Any? = null
+    private var activeScrubSheet: TabsSheet? = null
+    private var activeScrubWorkspaceId: java.util.UUID? = null
+    private var activeScrubProgress: Float = 0f
+
+    internal fun activeScrubProgressForTest(): Float = activeScrubProgress
+    internal fun hasActiveScrubForTest(): Boolean = activeScrubToken != null
+
+    private fun clearActiveScrubState() {
+        val hadScrub = activeScrubToken != null || activeScrubSheet != null ||
+            activeScrubWorkspaceId != null
+        activeScrubToken = null
+        activeScrubSheet = null
+        activeScrubWorkspaceId = null
+        activeScrubProgress = 0f
+        // Any posted show/rebind retry from the scrub must retire with it.
+        if (hadScrub) sheetRequestEpoch++
+    }
+
+    private fun abandonActiveOverviewScrub() {
+        val sheet = activeScrubSheet
+        if (activeScrubToken == null && sheet == null) return
+        clearActiveScrubState()
+        if (sheet != null && visibleSheet() === sheet && sheet.isAdded && !sheet.isRemoving &&
+            sheet.dialog?.isShowing == true) {
+            if (!sheet.isClosing) {
+                try { sheet.dismiss() } catch (_: Exception) { updateSecureFlag() }
+            }
+        } else {
+            // No visible scrub sheet owns the forced secure state anymore.
+            updateSecureFlag()
+        }
+    }
 
     /** Native dialog replacement can span frames; never expose the live page in that gap. */
     private fun showOverviewBackdrop(show: Boolean) {
@@ -256,7 +291,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     internal var beforeSheetCommit: (() -> Unit)? = null
     internal var sheetRetryPoster: (Runnable) -> Unit = { window.decorView.post(it); Unit }
 
-    private fun invalidatePendingSheetRequests(): Long {
+    private fun invalidatePendingSheetRequests(preserveScrub: Boolean = false): Long {
+        if (!preserveScrub) abandonActiveOverviewScrub()
         if (overviewReturnToken != null) {
             if (visibleSheet() is TabsSheet) {
                 overviewReturnToken = null
@@ -993,6 +1029,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     override fun onDestroy() {
+        clearActiveScrubState()
         retireFinishingPermissionHandoff()
         retainPermissionResultRouting()
         osPermissionLauncher.unregister()
@@ -1215,6 +1252,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
     private fun attachActiveSession() {
         if (!browserActionsReady()) return
+        abandonActiveOverviewScrub()
         // Spec 5.3: tab/workspace/selection changes end popup ownership.
         closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
         rememberWorkspaceSelectionRam()
@@ -1385,9 +1423,11 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         tag: String,
         onAbandoned: () -> Unit = {},
         navigationToken: Any? = null,
+        preserveScrub: Boolean = false,
         onCommitted: () -> Unit = {},
     ) {
-        if (overviewReturnToken != null) invalidatePendingSheetRequests()
+        if (!preserveScrub) abandonActiveOverviewScrub()
+        if (overviewReturnToken != null) invalidatePendingSheetRequests(preserveScrub = preserveScrub)
         val request = ++sheetRequestEpoch
         val ownerId = coordinator.activeWorkspace().id
         if (supportFragmentManager.isStateSaved || isFinishing || isDestroyed) {
@@ -1975,6 +2015,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             showSubmitError()
             return
         }
+        abandonActiveOverviewScrub()
         val activeBefore = coordinator.activeTabOrNull()
         val wasEmptyOrHome = emptyCanvasTitle != null ||
             activeBefore == null ||
@@ -2259,6 +2300,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
     override fun onBackClicked() {
         if (!browserActionsReady()) return
+        abandonActiveOverviewScrub()
         // Tap navigates once only when delegate-derived state allows; the
         // buttons stay disabled otherwise via updateNavigationEnabled.
         try {
@@ -2269,6 +2311,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
     override fun onForwardClicked() {
         if (!browserActionsReady()) return
+        abandonActiveOverviewScrub()
         try {
             if (coordinator.canGoForward) coordinator.goForward()
         } catch (_: Exception) {
@@ -2490,6 +2533,127 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             announceWorkspaceSwitch(target)
         } catch (_: Exception) {
         }
+    }
+
+    /**
+     * Phone upward dock drag lock: fence the gesture once, capture the live
+     * page snapshot under the same bounded capture as tap entry, and let
+     * progress callbacks show/animate the overview 1:1 mid-drag.
+     */
+    override fun onDockScrubStart(): Boolean {
+        if (!browserActionsReady() || isWideLayout()) return false
+        if (!OverviewMotion.enabled(this)) return false
+        if (isFinishing || isDestroyed || supportFragmentManager.isStateSaved) return false
+        if (visibleSheet() != null) return false
+        val workspace = try { coordinator.activeWorkspace() } catch (_: Exception) { return false }
+        val secureEnforced = try {
+            updateSecureFlag(forceSecure = coordinator.workspaces.any { it.isPrivate })
+        } catch (_: Exception) {
+            false
+        }
+        if (workspace.isPrivate && !secureEnforced) return false
+        tabsInvoker = com.flowlynx.browser.toolbar.ChromeFocusTarget.TABS
+        val token = Any()
+        invalidatePendingSheetRequests()
+        activeScrubToken = token
+        activeScrubSheet = null
+        activeScrubWorkspaceId = workspace.id
+        activeScrubProgress = 0f
+        val session = geckoView.session
+        if (session != null) {
+            lifecycleScope.launch {
+                kotlinx.coroutines.withTimeoutOrNull(250L) {
+                    kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
+                        capturePreviewForSession(session) {
+                            if (continuation.isActive) continuation.resumeWith(Result.success(Unit))
+                        }
+                    }
+                }
+                if (activeScrubToken !== token) return@launch
+                if (!browserActionsReady() || isFinishing || isDestroyed ||
+                    supportFragmentManager.isStateSaved ||
+                    coordinator.activeWorkspace().id != workspace.id ||
+                    geckoView.session !== session) return@launch
+                activeScrubSheet?.let { sheet ->
+                    if (visibleSheet() === sheet && sheet.dialog?.isShowing == true) sheet.refreshOwnedState()
+                }
+            }
+        }
+        return true
+    }
+
+    override fun onDockScrubProgress(progress: Float) {
+        val token = activeScrubToken ?: return
+        if (activeScrubToken !== token) return
+        if (!browserActionsReady() || isFinishing || isDestroyed) {
+            abandonActiveOverviewScrub()
+            return
+        }
+        val p = OverviewMotion.clampProgress(progress)
+        activeScrubProgress = p
+        val sheet = activeScrubSheet
+        if (sheet != null && visibleSheet() === sheet && sheet.dialog?.isShowing == true && !sheet.isClosing) {
+            sheet.setScrubProgress(p)
+            return
+        }
+        if (p <= 0f) return
+        val workspaceId = activeScrubWorkspaceId ?: return
+        if (coordinator.activeWorkspace().id != workspaceId || supportFragmentManager.isStateSaved) return
+        val commandToken = Any()
+        val shown = showOverviewSheet(
+            workspace = coordinator.activeWorkspace(),
+            commandToken = commandToken,
+            initialScrubProgress = p,
+            preserveScrub = true,
+        )
+        if (shown != null) {
+            activeScrubSheet = shown
+            shown.setScrubProgress(p)
+        }
+    }
+
+    override fun onDockScrubEnd(progress: Float, upwardVelocityDpPerMs: Float, cancelled: Boolean) {
+        if (activeScrubToken == null) return
+        val sheet = activeScrubSheet
+        val workspaceId = activeScrubWorkspaceId
+        val p = OverviewMotion.clampProgress(progress)
+        val commit = !cancelled && OverviewMotion.shouldCommitScrub(p, upwardVelocityDpPerMs)
+        clearActiveScrubState()
+        if (sheet != null && visibleSheet() === sheet && sheet.isAdded && !sheet.isRemoving &&
+            !sheet.isClosing && sheet.dialog?.isShowing == true) {
+            sheet.setScrubProgress(p)
+            if (commit) {
+                sheet.commitScrub()
+            } else {
+                try { sheet.dismiss() } catch (_: Exception) { updateSecureFlag() }
+            }
+            return
+        }
+        if (!commit) {
+            if (visibleSheet() !is TabsSheet) showOverviewBackdrop(false)
+            updateSecureFlag()
+            return
+        }
+        if (!browserActionsReady() || isFinishing || isDestroyed ||
+            supportFragmentManager.isStateSaved || workspaceId == null) {
+            updateSecureFlag()
+            return
+        }
+        if (coordinator.activeWorkspace().id != workspaceId) {
+            updateSecureFlag()
+            return
+        }
+        val shown = showOverviewSheet(
+            workspace = coordinator.activeWorkspace(),
+            commandToken = Any(),
+            initialScrubProgress = p,
+            preserveScrub = false,
+        ) ?: run {
+            updateSecureFlag()
+            return
+        }
+        shown.setScrubProgress(p)
+        shown.commitScrub()
     }
 
     /**
@@ -4528,204 +4692,244 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     geckoView.session !== session) return@launch
             }
             val workspace = coordinator.activeWorkspace()
-            val pins = coordinator.sharedPinEntries()
-            val initialMode = AppPreferences.TAB_SWITCHER_VISUAL_CARDS
-            val prefs = coordinator.appPreferences
-            val pageLocation = IntArray(2).also(geckoView::getLocationOnScreen)
-            val pageViewport = androidx.compose.ui.geometry.Rect(pageLocation[0].toFloat(), pageLocation[1].toFloat(),
-                (pageLocation[0] + geckoView.width).toFloat(), (pageLocation[1] + geckoView.height).toFloat())
-            val activeId = try {
-                coordinator.activeTabOrNull()?.id?.toString()
-            } catch (_: Exception) {
-                null
-            }
-            // Spec 4.3: FLAG_SECURE precedes any private preview rendering in
-            // the cards below; without it private cards and labels are excluded.
-            val secureEnforced = try {
-                updateSecureFlag(forceSecure = coordinator.workspaces.any { it.isPrivate })
-            } catch (_: Exception) {
-                false
-            }
-            if (workspace.isPrivate && !secureEnforced) return@launch
-            toolbarFragment.cancelExpandedInput()
-            val commandToken = Any()
-            val presentation = TabsSheet.Presentation(
-                tabs = workspace.tabs,
-                pageViewport = pageViewport,
-                onTabSelected = { index ->
-                    coordinator.switchToTab(index)
-                    attachActiveSession()
-                    refreshToolbar()
-                },
-                onNewTabClicked = {
-                    coordinator.createTab()
-                    attachActiveSession()
-                    refreshToolbar()
-                },
-                onTabClosed = { index ->
-                    val closingActive =
-                        index == coordinator.activeWorkspace().activeTabIndex
-                    val closingSession = coordinator.activeWorkspace().tabs.getOrNull(index)?.session
-                    coordinator.closeTab(index)
-                    if (closingActive && closingSession != null && geckoView.session === closingSession) {
-                        try {
-                            geckoView.releaseSession()
-                        } catch (_: Exception) {
-                        }
-                    }
-                    attachActiveSession()
-                    refreshToolbar()
-                    showUndoSnackbar()
-                },
-                onTabDuplicated = { index ->
-                    val id = workspace.tabs.getOrNull(index)?.id
-                    val visibleIndex = workspace.visibleTabs().indexOfFirst { it.id == id }
-                    if (visibleIndex >= 0) coordinator.duplicateTab(visibleIndex)
-                    attachActiveSession()
-                    refreshToolbar()
-                },
-                onTabMoved = { from, to ->
-                    coordinator.moveTab(from, to)
-                    refreshToolbar()
-                },
-                onCloseAllClicked = {
-                    val activeSession = coordinator.activeTabOrNull()?.session
-                    coordinator.closeAllTabs()
-                    // Detach the released foreground view; empty workspace keeps URL focus.
-                    if (activeSession != null) {
-                        try {
-                            if (geckoView.session === activeSession) geckoView.releaseSession()
-                        } catch (_: Exception) {
-                        }
-                    }
-                    attachActiveSession()
-                    refreshToolbar()
-                    showUndoSnackbar()
-                },
-                onPinTab = { index ->
-                    val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
-                    if (tab != null) {
-                        coordinator.pinTab(tab.id)
-                        attachActiveSession()
-                        refreshToolbar()
-                    }
-                },
-                onUnpinTab = { index ->
-                    // Unpin resolves the original tab even from a shared entry:
-                    // shared rows are separate, so the index is always owned here.
-                    val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
-                    if (tab != null) {
-                        coordinator.unpinTab(tab.id)
-                        refreshToolbar()
-                    }
-                },
-                onRetryTab = { index ->
-                    val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
-                    if (tab != null) {
-                        coordinator.retryDestination(tab.id)
-                        attachActiveSession()
-                        refreshToolbar()
-                    }
-                },
-                onMoveSingleRequest = { index ->
-                    val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
-                    if (tab != null) {
-                        showMovePicker(listOf(tab.id), moveLabelFor(tab))
-                    }
-                },
-                onMoveBatchRequest = { indices ->
-                    val ws = coordinator.activeWorkspace()
-                    val ids = indices.mapNotNull { ws.tabs.getOrNull(it)?.id }
-                    if (ids.isNotEmpty()) {
-                        val label = if (ids.size == 1) {
-                            moveLabelFor(ws.tabs.first { it.id == ids[0] })
-                        } else {
-                            "${ids.size} tabs"
-                        }
-                        showMovePicker(ids, label)
-                    }
-                },
-                pinnedEntries = pins,
-                onOpenPin = { tabId ->
-                    val uuid = try {
-                        java.util.UUID.fromString(tabId)
-                    } catch (_: Exception) {
-                        null
-                    }
-                    if (uuid != null) {
-                        coordinator.openSharedPin(uuid)
-                        attachActiveSession()
-                        refreshToolbar()
-                    }
-                },
-                isPrivateWorkspace = workspace.isPrivate,
-                initialSwitcherMode = initialMode,
-                activeTabId = activeId,
-                privatePreviewsSecure = secureEnforced,
-                workspaces = coordinator.workspaces,
-                workspaceId = workspace.id,
-                currentPins = { coordinator.sharedPinEntries() },
-                currentActiveId = { workspace.activeTabOrNull()?.id?.toString() },
-                workspaceName = workspace.name,
-                isCurrentOwner = { activeNavigationToken === commandToken && coordinator.ownsUi(this@MainActivity) &&
-                    !savingTransientState && !supportFragmentManager.isStateSaved &&
-                    lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) && !isFinishing && !isDestroyed &&
-                    coordinator.activeWorkspace().id == workspace.id && coordinator.workspaces.any { it === workspace } },
-                onWorkspaceSelected = { id ->
-                    val index = coordinator.workspaces.indexOfFirst { it.id == id }
-                    if (index >= 0) {
-                        coordinator.switchToWorkspace(index)
-                        attachActiveSession()
-                        refreshToolbar()
-                        onTabsClick()
-                    }
-                },
-                onManageWorkspaces = { create -> openWorkspaceManager(create, returnToOverview = true) },
-                onPageReturnStarted = {
-                    if (activeNavigationToken === commandToken && coordinator.ownsUi(this@MainActivity) &&
-                        !savingTransientState && !isFinishing && !isDestroyed && !supportFragmentManager.isStateSaved)
-                        prepareOverviewReturn(finalFrame = false)
-                },
-                onPageHandoff = {
-                    if (activeNavigationToken === commandToken && coordinator.ownsUi(this@MainActivity) &&
-                        !savingTransientState && !isFinishing && !isDestroyed && !supportFragmentManager.isStateSaved)
-                        prepareOverviewReturn()
-                },
-                onSwitcherModeChanged = { next ->
-                    // Global persistence only: mode tokens, never search
-                    // input, titles, URLs, or previews.
-                    lifecycleScope.launch {
-                        runCatching { prefs?.setTabSwitcherMode(next) }
-                    }
-                },
-                onDismissed = {
-                    val ownedNavigation = activeNavigationToken === commandToken
-                    if (ownedNavigation) activeNavigationToken = null
-                    if (ownedNavigation && !replacingNavigationSurface) finishOverviewReturn()
-                    focusTabsInvoker()
-                    updateSecureFlag()
-                    if (!savingTransientState && !isFinishing && !isDestroyed && coordinator.pendingDismissCount() > 0) showUndoSnackbar()
-                },
+            showOverviewSheet(
+                workspace = workspace,
+                commandToken = Any(),
+                initialScrubProgress = null,
+                preserveScrub = false,
             )
-            val existing = visibleSheet() as? TabsSheet
-            if (existing != null && !supportFragmentManager.isStateSaved && existing.dialog?.isShowing == true) {
-                // One window, fresh callback ownership; posted work for the old binding retires.
-                invalidatePendingSheetRequests()
-                activeNavigationToken = commandToken
-                if (existing.updatePresentation(presentation)) {
-                    overviewBackdrop?.foreground = null
-                    workspace.activeTabOrNull()?.let { refreshOverviewPreview(existing, it) }
-                    return@launch
-                }
-            }
-            val sheet = TabsSheet(presentation)
-            showSingleSheet(sheet, "TabsSheet", navigationToken = commandToken, onCommitted = {
-                sheet.view?.doOnPreDraw { view -> view.postOnAnimation {
-                    if (visibleSheet() === sheet) overviewBackdrop?.foreground = null
-                } }
-                workspace.activeTabOrNull()?.let { refreshOverviewPreview(sheet, it) }
-            })
         }
+    }
+
+    /** Shared tap/scrub overview presentation and single-window show/rebind path. */
+    private fun showOverviewSheet(
+        workspace: com.flowlynx.browser.workspaces.Workspace,
+        commandToken: Any,
+        initialScrubProgress: Float? = null,
+        preserveScrub: Boolean = false,
+    ): TabsSheet? {
+        if (!browserActionsReady() || isFinishing || isDestroyed ||
+            supportFragmentManager.isStateSaved) return null
+        // Spec 4.3: FLAG_SECURE precedes any private preview rendering in
+        // the cards below; without it private cards and labels are excluded.
+        val secureEnforced = try {
+            updateSecureFlag(forceSecure = coordinator.workspaces.any { it.isPrivate })
+        } catch (_: Exception) {
+            false
+        }
+        if (workspace.isPrivate && !secureEnforced) return null
+        val pageLocation = IntArray(2).also(geckoView::getLocationOnScreen)
+        val pageViewport = androidx.compose.ui.geometry.Rect(
+            pageLocation[0].toFloat(),
+            pageLocation[1].toFloat(),
+            (pageLocation[0] + geckoView.width).toFloat(),
+            (pageLocation[1] + geckoView.height).toFloat(),
+        )
+        toolbarFragment.cancelExpandedInput()
+        val presentation = buildOverviewPresentation(workspace, commandToken, secureEnforced, pageViewport)
+        val existing = visibleSheet() as? TabsSheet
+        if (existing != null && !supportFragmentManager.isStateSaved && existing.dialog?.isShowing == true) {
+            if (preserveScrub) return existing
+            // One window, fresh callback ownership; posted work for the old binding retires.
+            invalidatePendingSheetRequests()
+            activeNavigationToken = commandToken
+            if (existing.updatePresentation(presentation)) {
+                overviewBackdrop?.foreground = null
+                workspace.activeTabOrNull()?.let { refreshOverviewPreview(existing, it) }
+                return existing
+            }
+        }
+        val sheet = TabsSheet(presentation, initialScrubProgress)
+        showSingleSheet(
+            sheet,
+            "TabsSheet",
+            navigationToken = commandToken,
+            preserveScrub = preserveScrub,
+            onCommitted = {
+                sheet.view?.doOnPreDraw { view ->
+                    view.postOnAnimation {
+                        if (visibleSheet() === sheet) overviewBackdrop?.foreground = null
+                    }
+                }
+                workspace.activeTabOrNull()?.let { refreshOverviewPreview(sheet, it) }
+            },
+        )
+        return sheet.takeIf { it.isAdded && visibleSheet() === it }
+    }
+
+    private fun buildOverviewPresentation(
+        workspace: com.flowlynx.browser.workspaces.Workspace,
+        commandToken: Any,
+        secureEnforced: Boolean,
+        pageViewport: androidx.compose.ui.geometry.Rect,
+    ): TabsSheet.Presentation {
+        val pins = coordinator.sharedPinEntries()
+        val initialMode = AppPreferences.TAB_SWITCHER_VISUAL_CARDS
+        val prefs = coordinator.appPreferences
+        val activeId = try {
+            coordinator.activeTabOrNull()?.id?.toString()
+        } catch (_: Exception) {
+            null
+        }
+        return TabsSheet.Presentation(
+            tabs = workspace.tabs,
+            pageViewport = pageViewport,
+            onTabSelected = { index ->
+                coordinator.switchToTab(index)
+                attachActiveSession()
+                refreshToolbar()
+            },
+            onNewTabClicked = {
+                coordinator.createTab()
+                attachActiveSession()
+                refreshToolbar()
+            },
+            onTabClosed = { index ->
+                val closingActive =
+                    index == coordinator.activeWorkspace().activeTabIndex
+                val closingSession = coordinator.activeWorkspace().tabs.getOrNull(index)?.session
+                coordinator.closeTab(index)
+                if (closingActive && closingSession != null && geckoView.session === closingSession) {
+                    try {
+                        geckoView.releaseSession()
+                    } catch (_: Exception) {
+                    }
+                }
+                attachActiveSession()
+                refreshToolbar()
+                showUndoSnackbar()
+            },
+            onTabDuplicated = { index ->
+                val id = workspace.tabs.getOrNull(index)?.id
+                val visibleIndex = workspace.visibleTabs().indexOfFirst { it.id == id }
+                if (visibleIndex >= 0) coordinator.duplicateTab(visibleIndex)
+                attachActiveSession()
+                refreshToolbar()
+            },
+            onTabMoved = { from, to ->
+                coordinator.moveTab(from, to)
+                refreshToolbar()
+            },
+            onCloseAllClicked = {
+                val activeSession = coordinator.activeTabOrNull()?.session
+                coordinator.closeAllTabs()
+                // Detach the released foreground view; empty workspace keeps URL focus.
+                if (activeSession != null) {
+                    try {
+                        if (geckoView.session === activeSession) geckoView.releaseSession()
+                    } catch (_: Exception) {
+                    }
+                }
+                attachActiveSession()
+                refreshToolbar()
+                showUndoSnackbar()
+            },
+            onPinTab = { index ->
+                val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
+                if (tab != null) {
+                    coordinator.pinTab(tab.id)
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+            },
+            onUnpinTab = { index ->
+                // Unpin resolves the original tab even from a shared entry:
+                // shared rows are separate, so the index is always owned here.
+                val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
+                if (tab != null) {
+                    coordinator.unpinTab(tab.id)
+                    refreshToolbar()
+                }
+            },
+            onRetryTab = { index ->
+                val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
+                if (tab != null) {
+                    coordinator.retryDestination(tab.id)
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+            },
+            onMoveSingleRequest = { index ->
+                val tab = coordinator.activeWorkspace().tabs.getOrNull(index)
+                if (tab != null) {
+                    showMovePicker(listOf(tab.id), moveLabelFor(tab))
+                }
+            },
+            onMoveBatchRequest = { indices ->
+                val ws = coordinator.activeWorkspace()
+                val ids = indices.mapNotNull { ws.tabs.getOrNull(it)?.id }
+                if (ids.isNotEmpty()) {
+                    val label = if (ids.size == 1) {
+                        moveLabelFor(ws.tabs.first { it.id == ids[0] })
+                    } else {
+                        "${ids.size} tabs"
+                    }
+                    showMovePicker(ids, label)
+                }
+            },
+            pinnedEntries = pins,
+            onOpenPin = { tabId ->
+                val uuid = try {
+                    java.util.UUID.fromString(tabId)
+                } catch (_: Exception) {
+                    null
+                }
+                if (uuid != null) {
+                    coordinator.openSharedPin(uuid)
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+            },
+            isPrivateWorkspace = workspace.isPrivate,
+            initialSwitcherMode = initialMode,
+            activeTabId = activeId,
+            privatePreviewsSecure = secureEnforced,
+            workspaces = coordinator.workspaces,
+            workspaceId = workspace.id,
+            currentPins = { coordinator.sharedPinEntries() },
+            currentActiveId = { workspace.activeTabOrNull()?.id?.toString() },
+            workspaceName = workspace.name,
+            isCurrentOwner = { activeNavigationToken === commandToken && coordinator.ownsUi(this@MainActivity) &&
+                !savingTransientState && !supportFragmentManager.isStateSaved &&
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) && !isFinishing && !isDestroyed &&
+                coordinator.activeWorkspace().id == workspace.id && coordinator.workspaces.any { it === workspace } },
+            onWorkspaceSelected = { id ->
+                val index = coordinator.workspaces.indexOfFirst { it.id == id }
+                if (index >= 0) {
+                    coordinator.switchToWorkspace(index)
+                    attachActiveSession()
+                    refreshToolbar()
+                    onTabsClick()
+                }
+            },
+            onManageWorkspaces = { create -> openWorkspaceManager(create, returnToOverview = true) },
+            onPageReturnStarted = {
+                if (activeNavigationToken === commandToken && coordinator.ownsUi(this@MainActivity) &&
+                    !savingTransientState && !isFinishing && !isDestroyed && !supportFragmentManager.isStateSaved)
+                    prepareOverviewReturn(finalFrame = false)
+            },
+            onPageHandoff = {
+                if (activeNavigationToken === commandToken && coordinator.ownsUi(this@MainActivity) &&
+                    !savingTransientState && !isFinishing && !isDestroyed && !supportFragmentManager.isStateSaved)
+                    prepareOverviewReturn()
+            },
+            onSwitcherModeChanged = { next ->
+                // Global persistence only: mode tokens, never search
+                // input, titles, URLs, or previews.
+                lifecycleScope.launch {
+                    runCatching { prefs?.setTabSwitcherMode(next) }
+                }
+            },
+            onDismissed = {
+                if (activeScrubSheet != null) clearActiveScrubState()
+                val ownedNavigation = activeNavigationToken === commandToken
+                if (ownedNavigation) activeNavigationToken = null
+                if (ownedNavigation && !replacingNavigationSurface) finishOverviewReturn()
+                focusTabsInvoker()
+                updateSecureFlag()
+                if (!savingTransientState && !isFinishing && !isDestroyed && coordinator.pendingDismissCount() > 0) showUndoSnackbar()
+            },
+        )
     }
 
     /** Focus returns to the badge invoker on switcher dismiss. */

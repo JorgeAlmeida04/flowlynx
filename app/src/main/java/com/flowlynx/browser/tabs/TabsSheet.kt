@@ -10,6 +10,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.runtime.*
@@ -18,6 +19,8 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -26,6 +29,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalFocusManager
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 
 import androidx.compose.runtime.getValue
@@ -60,7 +64,10 @@ import java.util.Locale
  * Selection is transient, keyed by stable tab UUIDs, never persisted.
  * Shared pins open the original owner tab; they are never batch candidates.
  */
-class TabsSheet(initialPresentation: Presentation) : BottomSheetDialogFragment() {
+class TabsSheet(
+    initialPresentation: Presentation,
+    initialScrubProgress: Float? = null,
+) : BottomSheetDialogFragment() {
     data class Presentation(
         val tabs: List<Tab>,
         val pageViewport: Rect? = null,
@@ -199,6 +206,35 @@ class TabsSheet(initialPresentation: Presentation) : BottomSheetDialogFragment()
     private var motionTarget by mutableStateOf<Rect?>(null)
     private var canvasOrigin by mutableStateOf(Offset.Zero)
     private var windowOrigin by mutableStateOf(Offset.Zero)
+    private val heroProgressState = mutableFloatStateOf(
+        initialScrubProgress?.let(OverviewMotion::clampProgress) ?: 0f,
+    )
+    private var scrubControlled by mutableStateOf(initialScrubProgress != null)
+    /** Explicit overlay lifetime: spring overshoot must never hide/show the snapshot. */
+    private var heroOverlayActive by mutableStateOf(false)
+
+    internal fun heroProgress(): Float = OverviewMotion.clampProgress(heroProgressState.floatValue)
+    internal fun rawHeroProgress(): Float = heroProgressState.floatValue
+    internal val isScrubControlled: Boolean get() = scrubControlled
+
+    /** Live 1:1 scrub progress from the Phone dock gesture. */
+    internal fun setScrubProgress(progress: Float) {
+        if (closing || retired) return
+        if (context?.let(OverviewMotion::enabled) == false) {
+            heroProgressState.floatValue = 0f
+            heroOverlayActive = false
+            return
+        }
+        scrubControlled = true
+        heroProgressState.floatValue = OverviewMotion.clampProgress(progress)
+        if (!heroOverlayActive && motionBitmap != null && motionTarget != null) heroOverlayActive = true
+    }
+
+    /** Release committed: spring the existing progress to the settled card. */
+    internal fun commitScrub() {
+        if (closing || retired) return
+        scrubControlled = false
+    }
     private fun snapshotFor(id: java.util.UUID): android.graphics.Bitmap? {
         val tab = presentation.tabs.firstOrNull { it.id == id && !it.pendingDelete && !it.pendingDismiss } ?: return null
         if (tab.session == null || !tab.previewDocumentReady || tab.certBlocked || tab.isCrashed || tab.restoreFailed || tab.loadFailed) return null
@@ -214,10 +250,9 @@ class TabsSheet(initialPresentation: Presentation) : BottomSheetDialogFragment()
         private set
     internal var pageCardRunning: Boolean = false
         private set
-    private val reveal = Animatable(0f)
     private val contentScale = Animatable(.96f)
     internal val contentScaleValue get() = contentScale.value
-    internal val contentAlphaValue get() = reveal.value
+    internal val contentAlphaValue get() = heroProgress()
     private var retired = false
     private var selectorIndex = 0
     private var selectorOffset = 0
@@ -264,6 +299,9 @@ class TabsSheet(initialPresentation: Presentation) : BottomSheetDialogFragment()
         syncDialogSystemBars(target = next)
         motionBitmap = null
         motionTarget = null
+        heroOverlayActive = false
+        scrubControlled = false
+        heroProgressState.floatValue = 1f
         motionTabId = next.activeTabId?.let { runCatching { java.util.UUID.fromString(it) }.getOrNull() }
         coordinatorRevision++
         return true
@@ -665,35 +703,116 @@ class TabsSheet(initialPresentation: Presentation) : BottomSheetDialogFragment()
                 val current = presentation
                 val motion = rememberOverviewMotionEnabled()
                 val focus = LocalFocusManager.current
-                val between by remember { derivedStateOf { reveal.value < 1f } }
-                val atPage by remember { derivedStateOf { reveal.value == 0f } }
+                val radius20Px = with(LocalDensity.current) {
+                    PageCardGeometry.PREVIEW_CORNER_RADIUS_DP.dp.toPx()
+                }
                 LaunchedEffect(current.workspaceId) { focus.clearFocus(force = true) }
-                LaunchedEffect(closing, motion, current.workspaceId) {
-                    if (!closing && reveal.value == 0f && motion && current.pageViewport != null) {
-                        motionBitmap = motionTabId?.let(::snapshotFor)
+                // Scrub can be shown before its bounded capture lands; adopt the
+                // snapshot as soon as both the bitmap and card geometry exist.
+                LaunchedEffect(scrubControlled, motion, current.workspaceId) {
+                    if (!scrubControlled || !motion || closing) return@LaunchedEffect
+                    if (current.pageViewport == null) return@LaunchedEffect
+                    snapshotFlow {
+                        Triple(TabPreviewCache.revision, previewBoundsRevision, motionTabId)
+                    }.collect {
+                        if (retired || closing || !scrubControlled) return@collect
                         val id = motionTabId
-                        if (motionBitmap != null && id != null) {
-                            snapshotFlow {
-                                previewBoundsRevision; coordinatorRevision
-                                id in previewLayouts || motionTabId != id ||
-                                    current.tabs.none { it.id == id && !it.pendingDelete && !it.pendingDismiss }
-                            }.first { it }
-                            motionTarget = previewBounds[id]
-                            if (motionTarget == null || snapshotFor(id) == null) motionBitmap = null
+                        val bitmap = id?.let(::snapshotFor)
+                        val bounds = id?.let { previewBounds[it] }
+                        if (bitmap == null || bounds == null) {
+                            if (motionBitmap != null) motionBitmap = null
+                            if (motionTarget != null) motionTarget = null
+                            if (heroOverlayActive) heroOverlayActive = false
+                            return@collect
+                        }
+                        // No late adoption once the scrub is already settled at the card.
+                        if (heroProgress() >= 1f) return@collect
+                        if (motionBitmap !== bitmap) motionBitmap = bitmap
+                        if (motionTarget != bounds) motionTarget = bounds
+                        if (!heroOverlayActive) heroOverlayActive = true
+                    }
+                }
+                LaunchedEffect(closing, motion, current.workspaceId, scrubControlled) {
+                    val viewport = current.pageViewport
+                    val id = motionTabId
+                    if (scrubControlled) {
+                        contentScale.snapTo(1f)
+                        if (!motion) {
+                            // Reduced-motion observer reset: leave scrub control and
+                            // settle cleanly on the normal instant final-state path.
+                            scrubControlled = false
+                            heroOverlayActive = false
+                            motionBitmap = null
+                            motionTarget = null
+                            heroProgressState.floatValue = if (closing) 0f else 1f
+                            if (!closing) clearPageBackground()
+                        }
+                        return@LaunchedEffect
+                    }
+                    if (motion && !closing && viewport != null && id != null) {
+                        if (heroProgressState.floatValue <= 0f) {
+                            motionBitmap = motionTabId?.let(::snapshotFor)
+                            if (motionBitmap != null) {
+                                snapshotFlow {
+                                    previewBoundsRevision; coordinatorRevision
+                                    id in previewLayouts || motionTabId != id ||
+                                        current.tabs.none { it.id == id && !it.pendingDelete && !it.pendingDismiss }
+                                }.first { it }
+                                motionTarget = previewBounds[id]
+                                if (motionTarget == null || snapshotFor(id) == null) {
+                                    motionBitmap = null
+                                    motionTarget = null
+                                }
+                            }
+                        } else if (motionBitmap == null && heroProgress() < 1f) {
+                            // Commit from a scrub may land just before a late capture.
+                            val late = snapshotFor(id)
+                            if (late != null && previewBounds[id] != null) {
+                                motionBitmap = late
+                                motionTarget = previewBounds[id]
+                            }
+                        }
+                        heroOverlayActive = motionBitmap != null && motionTarget != null
+                        if (heroOverlayActive && heroProgress() < 1f) {
                             // Present the source and warm its texture before starting the clock.
                             withFrameNanos { }
                             withFrameNanos { }
                         }
                     }
+                    if (!motion) heroOverlayActive = false
                     val target = if (closing) 0f else 1f
                     val scaleTarget = if (closing) 1.035f else 1f
-                    if (motion) coroutineScope {
-                        val duration = if (motionBitmap != null) 300 else if (closing) OverviewMotion.EXIT_MS else OverviewMotion.ENTER_MS
-                        launch { reveal.animateTo(target, tween(duration, easing = FastOutSlowInEasing)) }
-                        launch { contentScale.animateTo(scaleTarget, tween(duration, easing = FastOutSlowInEasing)) }
-                    } else { reveal.snapTo(target); contentScale.snapTo(1f) }
-                    if (closing && isAdded && !parentFragmentManager.isStateSaved) finishAnimatedDismiss()
-                    else if (!closing) { motionBitmap = null; motionTarget = null; clearPageBackground() }
+                    if (motion) {
+                        val morph = motionBitmap != null && motionTarget != null && viewport != null
+                        coroutineScope {
+                            launch {
+                                animate(
+                                    initialValue = heroProgressState.floatValue,
+                                    targetValue = target,
+                                    animationSpec = OverviewMotion.spatialSpring(),
+                                ) { value, _ -> heroProgressState.floatValue = value }
+                            }
+                            launch {
+                                if (morph) contentScale.snapTo(1f)
+                                else {
+                                    val duration = if (closing) OverviewMotion.EXIT_MS else OverviewMotion.ENTER_MS
+                                    contentScale.animateTo(scaleTarget, tween(duration, easing = FastOutSlowInEasing))
+                                }
+                            }
+                        }
+                    } else {
+                        heroProgressState.floatValue = target
+                        contentScale.snapTo(1f)
+                    }
+                    if (closing) {
+                        heroOverlayActive = false
+                        if (isAdded && !parentFragmentManager.isStateSaved) finishAnimatedDismiss()
+                    } else {
+                        heroOverlayActive = false
+                        motionBitmap = null
+                        motionTarget = null
+                        clearPageBackground()
+                    }
                 }
                 com.flowlynx.ui.theme.Flowlynx_Theme(
                     isPrivate = isPresentationPrivate(current),
@@ -703,9 +822,16 @@ class TabsSheet(initialPresentation: Presentation) : BottomSheetDialogFragment()
                     @Suppress("UNUSED_VARIABLE") val geometryRevision = if (bitmap != null) previewBoundsRevision else 0
                     val target = if (bitmap != null) motionTarget else null
                     val source = current.pageViewport?.translate(-windowOrigin - canvasOrigin)
-                    val morph = motion && bitmap != null && source != null && !source.isEmpty &&
-                        (target != null || atPage)
-                    val overlayVisible = morph && (closing || between)
+                    val morph = motion && bitmap != null && source != null && !source.isEmpty && target != null
+                    val overlayVisible = morph && heroOverlayActive
+                    // Hero header/neighbor choreography is compact/Phone snapshot only;
+                    // wide side sheets and missing-preview fallback keep identity layout.
+                    val overviewHeroProgress: () -> Float =
+                        if (morph && !isWideLayout(resources.configuration.screenWidthDp)) {
+                            { heroProgress() }
+                        } else {
+                            { 1f }
+                        }
                     SideEffect { pageCardRunning = overlayVisible; if (!overlayVisible) pageCardFrame = null }
                     val background by animateColorAsState(androidx.compose.material3.MaterialTheme.colorScheme.surface,
                         tween(if (motion) OverviewMotion.WORKSPACE_MS else 0), label = "Overview background")
@@ -725,10 +851,13 @@ class TabsSheet(initialPresentation: Presentation) : BottomSheetDialogFragment()
                                         compositingStrategy = CompositingStrategy.Offscreen
                                         // Render the incoming layer under the opaque source before
                                         // starting its clock; alpha zero would skip GPU preparation.
+                                        val p = heroProgress()
                                         alpha = if (motion) {
-                                            if (bitmap != null && !closing && atPage) .01f else reveal.value
+                                            if (overlayVisible && p == 0f) .01f else p
                                         } else if (closing) 0f else 1f
-                                        val scale = if (motion && !morph) contentScale.value else 1f
+                                        val scale = if (motion && !morph) {
+                                            if (scrubControlled) 0.96f + 0.04f * p else contentScale.value
+                                        } else 1f
                                         scaleX = scale; scaleY = scale
                                     },
                                     contentKey = { it },
@@ -750,16 +879,18 @@ class TabsSheet(initialPresentation: Presentation) : BottomSheetDialogFragment()
                                                     while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
                                                 }
                                             })) {
-                                        RenderOverview(binding)
+                                        RenderOverview(binding, overviewHeroProgress)
                                     }
                                 }
                                 com.flowlynx.browser.toolbar.SafeUndoHost { undoHost = it }
                             }
                         }
-                        if (overlayVisible && bitmap != null && source != null) PageCardSnapshot(bitmap, {
+                        if (overlayVisible) PageCardSnapshot(bitmap!!, {
                             val page = current.pageViewport!!.translate(-windowOrigin - canvasOrigin)
                             val destination = motionTarget?.translate(-canvasOrigin) ?: page
-                            PageCardGeometry.frame(page, destination, reveal.value).also { if (!retired) pageCardFrame = it }
+                            PageCardGeometry.frame(page, destination, heroProgress()).also { if (!retired) pageCardFrame = it }
+                        }, cornerRadius = {
+                            PageCardGeometry.cornerRadius(heroProgress(), radius20Px)
                         })
                     }
                 }
@@ -767,7 +898,7 @@ class TabsSheet(initialPresentation: Presentation) : BottomSheetDialogFragment()
         }
 
     @Composable
-    private fun RenderOverview(binding: Presentation) {
+    private fun RenderOverview(binding: Presentation, heroProgress: () -> Float) {
         fun active() = !retired && isAdded && !isRemoving && dialog?.isShowing == true &&
             binding === presentation && !closing && binding.isCurrentOwner()
         fun withBoundTab(id: java.util.UUID, command: (Int) -> Unit) {
@@ -834,6 +965,7 @@ class TabsSheet(initialPresentation: Presentation) : BottomSheetDialogFragment()
                 if (binding === presentation) { selectorIndex = index; selectorOffset = offset }
             },
             isPrivate = isPresentationPrivate(binding),
+            heroProgress = heroProgress,
         )
     }
 
@@ -841,13 +973,22 @@ class TabsSheet(initialPresentation: Presentation) : BottomSheetDialogFragment()
         if (closing) return
         if (!isAdded || view == null) { super.dismiss(); return }
         if (context?.let(OverviewMotion::enabled) != true) {
+            scrubControlled = false
+            heroOverlayActive = false
             presentation.onPageReturnStarted(); presentation.onPageHandoff(); super.dismiss(); return
         }
-        if (reveal.value >= 1f && motionBitmap == null) {
+        if (heroProgress() >= 1f && motionBitmap == null) {
             motionTabId = presentation.currentActiveId()?.let { runCatching { java.util.UUID.fromString(it) }.getOrNull() }
-            motionBitmap = motionTabId?.let(::snapshotFor)
-            motionTarget = motionTabId?.let { previewBounds[it] }
         }
+        if (motionBitmap == null) motionBitmap = motionTabId?.let(::snapshotFor)
+        if (motionTarget == null) motionTarget = motionTabId?.let { previewBounds[it] }
+        if (motionTarget == null || motionTabId?.let(::snapshotFor) == null) {
+            motionBitmap = null
+            motionTarget = null
+        }
+        heroOverlayActive = motionBitmap != null && motionTarget != null &&
+            presentation.pageViewport != null
+        scrubControlled = false
         presentation.onPageReturnStarted()
         closing = true
     }
@@ -901,6 +1042,8 @@ class TabsSheet(initialPresentation: Presentation) : BottomSheetDialogFragment()
 
     override fun onDestroyView() {
         retired = true
+        scrubControlled = false
+        heroOverlayActive = false
         motionBitmap = null
         motionTarget = null
         previewBounds.clear()

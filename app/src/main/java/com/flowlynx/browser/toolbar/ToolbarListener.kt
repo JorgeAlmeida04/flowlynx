@@ -46,6 +46,16 @@ interface ToolbarListener {
     /** Dock/badge upward swipe: open the existing tab-selection surface. */
     fun onDockSwipeUp() {}
 
+    /**
+     * Phone upward dock scrub (CAP-3): lock starts bounded capture; progress is
+     * the clamped 0..1 hero value; end carries upward velocity in dp/ms and
+     * cancellation so the host can spring commit or return to the page.
+     * Returning false from start falls back to release-only [onDockSwipeUp].
+     */
+    fun onDockScrubStart(): Boolean = false
+    fun onDockScrubProgress(progress: Float) {}
+    fun onDockScrubEnd(progress: Float, upwardVelocityDpPerMs: Float, cancelled: Boolean) {}
+
     /** TalkBack/keyboard single-action equivalents of the drags. */
     fun onPreviousTab() {}
     fun onNextTab() {}

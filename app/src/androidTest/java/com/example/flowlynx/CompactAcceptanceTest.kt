@@ -1281,6 +1281,109 @@ class CompactAcceptanceTest {
         }
     }
 
+    @Test fun missingPreviewOverviewFallsBackToFadeScaleWithoutHeroSnapshot() {
+        val activity = launch(); val app = activity.application as FlowlynxApp
+        val keys = listOf("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
+        val prior = keys.associateWith { android.provider.Settings.Global.getFloat(activity.contentResolver, it, 1f) }
+        fun setScales(values: Map<String, Float>) {
+            values.forEach { (key, value) ->
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                    instrumentation.uiAutomation.executeShellCommand("settings put global $key $value"),
+                ).use { it.readBytes() }
+            }
+        }
+        try {
+            setScales(keys.associateWith { 1f })
+            lateinit var tab: Tab
+            main {
+                fixtureIds.add(app.createWorkspace("No preview fallback $fixtureSuffix", "○").id)
+                tab = app.createTab()
+                (activity.supportFragmentManager.findFragmentById(com.flowlynx.R.id.toolbar_fragment)
+                    as com.flowlynx.browser.toolbar.ToolbarFragment).cancelExpandedInput()
+                activity.onTabsClick()
+            }
+            compose.waitUntil(10000) {
+                var ready = false
+                main { ready = activity.supportFragmentManager.findFragmentByTag("TabsSheet") is TabsSheet }
+                ready
+            }
+            val host = sheet(activity)
+            main {
+                assertFalse("missing preview is never an externally controlled scrub", host.isScrubControlled)
+                assertNull("no preview means no hero snapshot frame", host.pageCardFrame)
+                assertFalse("no preview means no hero snapshot overlay", host.pageCardRunning)
+            }
+            compose.waitUntil(10000) { host.contentAlphaValue == 1f && !host.pageCardRunning }
+            main {
+                assertFalse("settled fallback clears scrub control", host.isScrubControlled)
+                assertNull(host.pageCardFrame)
+                assertSame(tab, app.activeTabOrNull())
+                host.dismissNow()
+            }
+            compose.waitUntil(5000) {
+                var gone = false
+                main { gone = activity.supportFragmentManager.findFragmentByTag("TabsSheet") == null }
+                gone
+            }
+        } finally {
+            compose.waitForIdle()
+            try { cleanup(activity, fixtureIds) } finally { setScales(prior) }
+        }
+    }
+
+    @Test fun wideSideSheetKeepsNonHeroFadeScaleEvenWithHealthyPreview() {
+        val activity = launch(); val app = activity.application as FlowlynxApp
+        val widthDp = activity.resources.configuration.screenWidthDp
+        lateinit var tab: Tab
+        var session: org.mozilla.geckoview.GeckoSession? = null
+        try {
+            org.junit.Assume.assumeTrue("Wide side-sheet fallback requires a wide window", widthDp >= 600)
+            main {
+                val ws = app.createWorkspace("Wide hero fallback $fixtureSuffix", "○"); fixtureIds.add(ws.id)
+                tab = app.createTab().apply {
+                    title = "Wide fallback card"; currentUrl = "https://fixture.example/wide"; previewDocumentReady = true
+                }
+                session = org.mozilla.geckoview.GeckoSession(
+                    org.mozilla.geckoview.GeckoSessionSettings.Builder().contextId(ws.id.toString()).build(),
+                ).apply { open(app.runtime); setActive(false) }
+                tab.session = session
+                val bitmap = android.graphics.Bitmap.createBitmap(600, 1000, android.graphics.Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(android.graphics.Color.rgb(205, 224, 206))
+                assertTrue(com.flowlynx.browser.tabs.TabPreviewCache.putOnDeactivate(tab.id, bitmap, false))
+                (activity.supportFragmentManager.findFragmentById(com.flowlynx.R.id.toolbar_fragment)
+                    as com.flowlynx.browser.toolbar.ToolbarFragment).cancelExpandedInput()
+                activity.onTabsClick()
+            }
+            compose.waitUntil(10000) {
+                var ready = false
+                main { ready = activity.supportFragmentManager.findFragmentByTag("TabsSheet") is TabsSheet }
+                ready
+            }
+            val host = sheet(activity)
+            compose.waitUntil(10000) { host.contentAlphaValue == 1f && !host.pageCardRunning }
+            main {
+                assertTrue("fixture must be a wide side sheet", TabsSheet.isWideLayout(widthDp))
+                assertFalse("wide side sheet is non-hero fade/scale fallback", host.isScrubControlled)
+                assertNull("wide side sheet must not draw a full-page hero snapshot", host.pageCardFrame)
+                assertFalse("wide side sheet must not run hero overlay", host.pageCardRunning)
+                assertEquals(1f, host.contentAlphaValue, 0f)
+                assertFalse("wide fallback settles without scrub control", host.isScrubControlled)
+                assertSame(tab, app.activeTabOrNull())
+                assertSame(session, tab.session)
+                host.dismissNow()
+            }
+            compose.waitUntil(5000) {
+                var gone = false
+                main { gone = activity.supportFragmentManager.findFragmentByTag("TabsSheet") == null }
+                gone
+            }
+        } finally {
+            try { session?.close() } catch (_: Exception) { }
+            compose.waitForIdle()
+            cleanup(activity, fixtureIds)
+        }
+    }
+
     @Test fun overviewCancellationDuringEntryIsContinuousAndHonorsLiveReducedMotion() {
         val activity = launch(); val app = activity.application as FlowlynxApp
         val keys = listOf("window_animation_scale", "transition_animation_scale", "animator_duration_scale")

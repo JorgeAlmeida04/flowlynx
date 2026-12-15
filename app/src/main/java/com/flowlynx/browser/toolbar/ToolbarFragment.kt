@@ -223,6 +223,11 @@ class ToolbarFragment : Fragment() {
                                 onPillScrubCancel = { actionListener?.onPillScrubCancel() },
                                 onWorkspaceSwipe = { direction -> actionListener?.onWorkspaceSwipe(direction) },
                                 onDockSwipeUp = { actionListener?.onDockSwipeUp() },
+                                onDockScrubStart = { actionListener?.onDockScrubStart() ?: false },
+                                onDockScrubProgress = { progress -> actionListener?.onDockScrubProgress(progress) },
+                                onDockScrubEnd = { progress, velocity, cancelled ->
+                                    actionListener?.onDockScrubEnd(progress, velocity, cancelled)
+                                },
                                 onPreviousTab = { actionListener?.onPreviousTab() },
                                 onNextTab = { actionListener?.onNextTab() },
                                 onPreviousWorkspace = { actionListener?.onPreviousWorkspace() },

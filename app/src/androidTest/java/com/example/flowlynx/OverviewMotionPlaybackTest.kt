@@ -94,17 +94,29 @@ class OverviewMotionPlaybackTest {
                 lateinit var host: TabsSheet
                 await("Overview opened") { var ready = false; main { (activity.supportFragmentManager.findFragmentByTag("TabsSheet") as? TabsSheet)?.let { host = it; ready = true } }; ready }
                 val incoming = mutableListOf<androidx.compose.ui.geometry.Rect>()
-                val deadline = SystemClock.uptimeMillis() + 2000
+                val rawProgressSamples = mutableListOf<Float>()
+                val deadline = SystemClock.uptimeMillis() + 3000
                 while (SystemClock.uptimeMillis() < deadline) {
                     var settled = false
-                    main { host.pageCardFrame?.let(incoming::add); settled = host.contentAlphaValue == 1f }
+                    main {
+                        host.pageCardFrame?.let(incoming::add)
+                        rawProgressSamples.add(host.rawHeroProgress())
+                        settled = !host.pageCardRunning && host.pageCardFrame == null &&
+                            host.contentAlphaValue == 1f
+                    }
                     if (settled) break
-                    SystemClock.sleep(8)
+                    SystemClock.sleep(4)
                 }
                 var debug = ""
                 main { debug = "cache=${com.flowlynx.browser.tabs.TabPreviewCache.hasPreview(tab.id)}, bounds=${TabsSheet::class.java.getDeclaredField("previewBounds").apply { isAccessible = true }.get(host)}, alpha=${host.contentAlphaValue}, widthDp=${activity.resources.configuration.screenWidthDp}, ready=${tab.previewDocumentReady}, session=${tab.session != null}" }
                 assertTrue("Page shrinks through multiple geometry frames: $incoming; $debug", incoming.size >= 2)
                 assertTrue("Entry moves from page width toward card width: $incoming", incoming.first().width > incoming.last().width + 10f)
+                assertTrue("Hero progress advances over multiple real spring frames: $rawProgressSamples", rawProgressSamples.distinct().size >= 2)
+                assertTrue("Spatial spring overshoots past settled progress", rawProgressSamples.any { it > 1.001f })
+                main {
+                    assertEquals("Final clamped progress settles at exactly 1", 1f, host.heroProgress(), 0f)
+                    assertEquals("Spring settles at raw progress 1", 1f, host.rawHeroProgress(), .001f)
+                }
                 main {
                     val bitmap = requireNotNull(com.flowlynx.browser.tabs.TabPreviewCache.get(tab.id))
                     assertTrue("Preview retains text detail", maxOf(bitmap.width, bitmap.height) > 512)
@@ -132,14 +144,17 @@ class OverviewMotionPlaybackTest {
                 SystemClock.sleep(500) // Stop recording before fixture teardown changes the page.
             }
         } finally {
-            main {
-                (activity.supportFragmentManager.findFragmentByTag("TabsSheet") as? TabsSheet)?.dismissNow()
-                app.workspaces.indexOfFirst { it.id == original }.takeIf { it >= 0 }?.let(app::switchToWorkspace)
-                fixture?.let(app::deleteWorkspace)
-                activity.finish()
+            try {
+                main {
+                    (activity.supportFragmentManager.findFragmentByTag("TabsSheet") as? TabsSheet)?.dismissNow()
+                    app.workspaces.indexOfFirst { it.id == original }.takeIf { it >= 0 }?.let(app::switchToWorkspace)
+                    fixture?.let(app::deleteWorkspace)
+                    activity.finish()
+                }
+            } finally {
+                keys.forEach { scale(it, prior.getValue(it)) }
+                server.close(); responder.join(1000)
             }
-            keys.forEach { scale(it, prior.getValue(it)) }
-            server.close(); responder.join(1000)
         }
     }
 
