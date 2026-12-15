@@ -4,12 +4,15 @@ import com.flowlynx.browser.storage.SafeNavigationUrl
 
 /** Exact allowlist for the pinned Gecko SessionState, never a raw snapshot store. */
 object SessionCheckpointSanitizer {
-    const val CHECKPOINT_VERSION = 2
+    const val CHECKPOINT_VERSION = 3
     const val SUPPORTED_ENGINE_BUILD = "147.0.20260212191108"
 
     data class SanitizedCheckpoint(
         val sanitizedState: String,
         val safeFallbackUrl: String,
+        val recoveryUrl: String,
+        /** RAM-only identity of the engine document before destination reduction. */
+        val sourceDocumentUrl: String,
         val domainLabel: String,
         val historySize: Int,
         val currentIndex: Int,
@@ -44,13 +47,15 @@ object SessionCheckpointSanitizer {
         val history = engineHistory(root) ?: return Result.ReloadOnly("unknown-schema")
         val safeEntries = history.entries.mapIndexedNotNull { offset, raw ->
             val entry = raw as? Map<*, *> ?: return@mapIndexedNotNull null
-            val safe = SafeNavigationUrl.produce(entry["url"] as? String) ?: return@mapIndexedNotNull null
+            val safe = RecoveryDestinationPolicy.produce(entry["url"] as? String) ?: return@mapIndexedNotNull null
             offset to linkedMapOf<String, Any?>("url" to safe)
         }
         // Position belongs to the original current document, never the next eligible row.
         val current = safeEntries.indexOfFirst { it.first == history.currentOffset }
         if (current < 0) return Result.ReloadOnly("unsafe-current-entry")
-        val fallback = safeEntries[current].second["url"] as String
+        val recoveryUrl = safeEntries[current].second["url"] as String
+        val fallback = SafeNavigationUrl.produce(recoveryUrl) ?: return Result.ReloadOnly("unsafe-current-entry")
+        val sourceDocumentUrl = (history.entries[history.currentOffset] as Map<*, *>)["url"] as String
         val output = linkedMapOf<String, Any?>(
             "history" to linkedMapOf("entries" to safeEntries.map { it.second }, "index" to current + 1),
         )
@@ -77,7 +82,7 @@ object SessionCheckpointSanitizer {
                 "displaySize" to linkedMapOf("width" to width, "height" to height))
         }
         if (position.isNotEmpty()) output["scrolldata"] = position
-        return Result.Allowed(SanitizedCheckpoint(RecoveryJson.stringify(output), fallback,
+        return Result.Allowed(SanitizedCheckpoint(RecoveryJson.stringify(output), fallback, recoveryUrl, sourceDocumentUrl,
             SafeNavigationUrl.domainLabel(fallback), safeEntries.size, current))
     }
 

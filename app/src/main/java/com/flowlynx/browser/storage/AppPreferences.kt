@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -42,6 +43,18 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         val DEFAULT_SEARCH_ENGINE_URL = stringPreferencesKey("default_search_engine_url")
         val DESKTOP_SITE_DEFAULT = booleanPreferencesKey("desktop_site_default")
         val MAX_ACTIVE_SESSIONS = intPreferencesKey("max_active_sessions")
+        val HANDLE_SIDE = stringPreferencesKey("compact_handle_side")
+        val HANDLE_HEIGHT = floatPreferencesKey("compact_handle_height")
+        val AUTO_MORPH_BUBBLE = booleanPreferencesKey("auto_morph_bubble")
+        val BUBBLE_MAGNETIC_SNAP = booleanPreferencesKey("bubble_magnetic_snap")
+
+        const val DEFAULT_AUTO_MORPH_BUBBLE = true
+        const val DEFAULT_BUBBLE_MAGNETIC_SNAP = true
+
+        fun sanitizeHandleHeight(value: Float): Float = if (value.isFinite()) value.coerceIn(0f, 1f) else 0.6f
+        fun resolveAutoMorphBubble(stored: Boolean?): Boolean = stored ?: DEFAULT_AUTO_MORPH_BUBBLE
+        fun resolveBubbleMagneticSnap(stored: Boolean?): Boolean = stored ?: DEFAULT_BUBBLE_MAGNETIC_SNAP
+
         val SIDE_RAIL_POSITION = stringPreferencesKey("side_rail_position")
 
         const val SIDE_RAIL_LEFT = "LEFT"
@@ -307,6 +320,33 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
     val maxActiveSessions: Flow<Int> =
         dataStore.data.map { it[MAX_ACTIVE_SESSIONS] ?: DEFAULT_MAX_ACTIVE_SESSIONS }
+
+    val handlePosition: Flow<Pair<String, Float>> = dataStore.data.map {
+        (sanitizeSideRailPosition(it[HANDLE_SIDE]) ?: SIDE_RAIL_RIGHT) to
+            sanitizeHandleHeight(it[HANDLE_HEIGHT] ?: 0.6f)
+    }
+
+    val autoMorphBubble: Flow<Boolean> =
+        dataStore.data.map { resolveAutoMorphBubble(it[AUTO_MORPH_BUBBLE]) }
+
+    val bubbleMagneticSnap: Flow<Boolean> =
+        dataStore.data.map { resolveBubbleMagneticSnap(it[BUBBLE_MAGNETIC_SNAP]) }
+
+    suspend fun setHandlePosition(side: String, height: Float) {
+        val safeSide = sanitizeSideRailPosition(side) ?: return
+        editPreferences {
+            it[HANDLE_SIDE] = safeSide
+            it[HANDLE_HEIGHT] = sanitizeHandleHeight(height)
+        }
+    }
+
+    suspend fun setAutoMorphBubble(enabled: Boolean) = editPreferences {
+        it[AUTO_MORPH_BUBBLE] = enabled
+    }
+
+    suspend fun setBubbleMagneticSnap(enabled: Boolean) = editPreferences {
+        it[BUBBLE_MAGNETIC_SNAP] = enabled
+    }
 
     val sideRailPosition: Flow<String?> =
         dataStore.data.map { it[SIDE_RAIL_POSITION] }

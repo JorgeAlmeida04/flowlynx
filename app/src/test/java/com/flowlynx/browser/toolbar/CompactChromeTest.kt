@@ -1,0 +1,261 @@
+package com.flowlynx.browser.toolbar
+
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import com.flowlynx.browser.tabs.Tab
+import com.flowlynx.browser.tabs.TabPreviewCache
+import com.flowlynx.browser.workspaces.Workspace
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.UUID
+
+class CompactChromeTest {
+    @Test fun hideRequires48DpAndUpwardNeverReveals() {
+        val state = CompactChromeState()
+        state.scroll(0, 2f, false)
+        state.scroll(60, 2f, false)
+        assertFalse(state.hidden)
+        state.scroll(96, 2f, false)
+        assertTrue(state.hidden)
+        state.scroll(0, 2f, false)
+        assertTrue(state.hidden)
+    }
+    @Test fun manualRevealResetsTravelAndProtectedFlowsNeverHide() {
+        val state = CompactChromeState()
+        state.scroll(0, 1f, false); state.scroll(48, 1f, false)
+        state.reveal()
+        state.scroll(95, 1f, false)
+        assertFalse(state.hidden)
+        state.scroll(96, 1f, false); assertTrue(state.hidden)
+        state.reveal()
+        state.scroll(500, 1f, true); state.scroll(600, 1f, true)
+        assertFalse(state.hidden)
+        state.scroll(647, 1f, false); assertFalse(state.hidden)
+    }
+    @Test fun rebindDropsOldScrollBaselineWithoutRevealing() {
+        val state = CompactChromeState()
+        state.scroll(0, 1f, false); state.scroll(48, 1f, false)
+        state.resetScroll(); state.scroll(10000, 1f, false)
+        assertTrue(state.hidden)
+        state.reveal(); state.resetScroll(); state.scroll(10000, 1f, false)
+        assertFalse(state.hidden)
+    }
+    @Test fun handleClampsOnlyGlobalGeometryAndSnapsToPhysicalEdge() {
+        assertEquals("LEFT", CompactHandle.side(49f, 100f))
+        assertEquals("RIGHT", CompactHandle.side(50f, 100f))
+        assertEquals(0f, CompactHandle.top(-1f, 200f))
+        assertEquals(200f, CompactHandle.top(2f, 200f))
+        assertEquals(0f, CompactHandle.top(.6f, -20f))
+        assertEquals(.6f, CompactHandle.height(Float.NaN))
+    }
+    @Test fun safePaneAvoidsHorizontalAndVerticalHinges() {
+        val vertical = ChromeFold(390, 0, 410, 900, true)
+        assertEquals(ChromePane(0, 0, 390, 900), chromeSafePane(800, 900, listOf(vertical), false))
+        assertEquals(ChromePane(410, 0, 800, 900), chromeSafePane(800, 900, listOf(vertical), true))
+        val horizontal = ChromeFold(0, 400, 800, 430, false)
+        assertEquals(ChromePane(0, 430, 800, 900), chromeSafePane(800, 900, listOf(horizontal), false))
+    }
+    @Test fun retiredNativeCapturesStayChargedUntilCallbackSettles() {
+        val requests = TabPreviewCache.CaptureRequests()
+        val id = UUID.randomUUID()
+        for (invalidate in listOf<() -> Unit>({ requests.invalidate(id) }, { requests.clear() })) {
+            val token = requireNotNull(requests.begin(id))
+            invalidate()
+            assertFalse(requests.isCurrent(id, token))
+            repeat(1000) { assertNull(requests.begin(UUID.randomUUID())) }
+            assertEquals(1, requests.inFlightCount())
+            assertFalse(requests.complete(id, token))
+            assertEquals(0, requests.inFlightCount())
+        }
+        val fresh = requireNotNull(requests.begin(id))
+        repeat(1000) { assertNull(requests.begin(id)) }
+        assertTrue(requests.complete(id, fresh))
+        assertFalse(requests.complete(id, fresh))
+    }
+    @Test fun narrowPreferredFoldPaneUsesOppositeUsablePane() {
+        assertEquals(ChromePane(40, 0, 800, 900), chromeSafePane(800, 900, listOf(ChromeFold(20, 0, 40, 900, true)), false))
+        assertEquals(ChromePane(0, 0, 760, 900), chromeSafePane(800, 900, listOf(ChromeFold(760, 0, 780, 900, true)), true))
+        assertEquals(ChromePane(0, 0, 800, 840), chromeSafePane(800, 900, listOf(ChromeFold(0, 840, 800, 880, false)), true))
+        assertEquals(ChromePane(0, 40, 800, 100), chromeSafePane(800, 100, listOf(ChromeFold(0, 20, 800, 40, false)), false))
+    }
+    @Test fun foldSelectionUsesCompleteGroupAndScrollFallbackNeverSpansHinge() {
+        assertEquals(ChromePane(20, 0, 800, 900), chromeSafePane(800, 900,
+            listOf(ChromeFold(-10, 0, 20, 900, true)), false))
+        assertEquals(ChromePane(0, 20, 800, 900), chromeSafePane(800, 900,
+            listOf(ChromeFold(0, -10, 800, 20, false)), false))
+        val horizontal = ChromeFold(0, 600, 800, 790, false)
+        assertEquals(ChromePane(0, 0, 800, 600), chromeSafePane(800, 900, listOf(horizontal), false,
+            fitsControls = { w, h -> w >= 200 && h >= 300 }))
+        val vertical = ChromeFold(140, 0, 160, 900, true)
+        assertEquals(ChromePane(160, 0, 800, 900), chromeSafePane(800, 900, listOf(vertical), false,
+            fitsControls = { w, h -> w >= 240 && h >= 64 }))
+        assertEquals(ChromePane(0, 0, 800, 600), chromeSafePane(800, 900, listOf(horizontal), false,
+            fitsControls = { _, _ -> false }))
+    }
+    @Test fun handleWriterPersistsOnlyGeometryAndRetainsLegacyMode() = kotlinx.coroutines.runBlocking {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
+        val dir = java.nio.file.Files.createTempDirectory("compact-handle-prefs").toFile()
+        try {
+            val store = androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope = scope) {
+                java.io.File(dir, "test.preferences_pb")
+            }
+            val preferences = com.flowlynx.browser.storage.AppPreferences(store)
+            preferences.setTabSwitcherMode("COMPACT_LIST")
+            preferences.setHandlePosition("LEFT", 2f)
+            assertEquals("LEFT" to 1f, preferences.handlePosition.first())
+            preferences.setHandlePosition("INVALID", .2f)
+            assertEquals("LEFT" to 1f, preferences.handlePosition.first())
+            assertEquals(setOf("tab_switcher_mode", "compact_handle_side", "compact_handle_height"),
+                store.data.first().asMap().keys.map { it.name }.toSet())
+            assertEquals("COMPACT_LIST", preferences.resolvedTabSwitcherMode())
+        } finally { scope.cancel(); dir.deleteRecursively() }
+    }
+    @Test fun ownedCountsExcludeDismissalsAndDoNotCountForeignPins() {
+        val suspended = Tab()
+        val pin = Tab(isSharedPinned = true)
+        val ws = Workspace("A long workspace name", "A", mutableListOf(suspended, pin, Tab(pendingDelete = true), Tab(pendingDismiss = true)))
+        val foreign = Workspace("Foreign", "B", mutableListOf(Tab(isSharedPinned = true)))
+        assertEquals(2, ws.visibleCount()); assertEquals(1, foreign.visibleCount())
+        assertEquals(0, Workspace("Empty", "E").visibleCount())
+    }
+
+    @Test fun autoMorphGatingBlocksScrollAndNavigationCollapseWhenDisabled() {
+        val state = CompactChromeState()
+        assertTrue(state.autoMorphEnabled)
+        state.autoMorphEnabled = false
+        state.scroll(0, 1f, false)
+        state.scroll(120, 1f, false)
+        assertFalse(state.hidden)
+        state.collapseForNavigation(protected = false)
+        assertFalse(state.hidden)
+
+        state.autoMorphEnabled = true
+        state.collapseForNavigation(protected = true)
+        assertFalse(state.hidden)
+        state.collapseForNavigation(protected = false)
+        assertTrue(state.hidden)
+        state.reveal()
+        assertFalse(state.hidden)
+    }
+
+    @Test fun bubbleArrowRotationPointsInwardOnPhoneAndWide() {
+        // Phone: lower region points up (0°), upper region points down (180°).
+        assertEquals(0f, BubbleGeometry.arrowRotationDegrees(false, 300f, 500f, 56f, 400f, 800f), 0.001f)
+        assertEquals(180f, BubbleGeometry.arrowRotationDegrees(false, 300f, 100f, 56f, 400f, 800f), 0.001f)
+        // Wide: right half points left (-90°), left half points right (+90°).
+        assertEquals(-90f, BubbleGeometry.arrowRotationDegrees(true, 700f, 400f, 56f, 800f, 900f), 0.001f)
+        assertEquals(90f, BubbleGeometry.arrowRotationDegrees(true, 20f, 400f, 56f, 800f, 900f), 0.001f)
+    }
+
+    @Test fun bubbleDragReleaseClampsToSafePaneAndHonorsMagneticSnapSetting() {
+        val paneW = 400f
+        val paneH = 800f
+        val size = 56f
+        val inset = 12f
+
+        // Magnetic snap enabled: snaps X to nearest 12px inset while clamping Y.
+        val snapLeft = BubbleGeometry.resolveReleasePosition(120f, -50f, size, paneW, paneH, inset, magneticSnap = true)
+        assertEquals(12f, snapLeft.xPx, 0.001f)
+        assertEquals(12f, snapLeft.yPx, 0.001f)
+
+        val snapRight = BubbleGeometry.resolveReleasePosition(260f, 950f, size, paneW, paneH, inset, magneticSnap = true)
+        assertEquals(paneW - size - inset, snapRight.xPx, 0.001f)
+        assertEquals(paneH - size - inset, snapRight.yPx, 0.001f)
+
+        // Magnetic snap disabled: keeps clamped X without snapping to an edge.
+        val freeMid = BubbleGeometry.resolveReleasePosition(160f, 300f, size, paneW, paneH, inset, magneticSnap = false)
+        assertEquals(160f, freeMid.xPx, 0.001f)
+        assertEquals(300f, freeMid.yPx, 0.001f)
+
+        // Non-finite coordinates fall back safely inside inset bounds.
+        val nonFinite = BubbleGeometry.clampPosition(Float.NaN, Float.POSITIVE_INFINITY, size, paneW, paneH, inset)
+        assertEquals(12f, nonFinite.xPx, 0.001f)
+        assertEquals(12f, nonFinite.yPx, 0.001f)
+    }
+
+    @Test fun bubbleMorphVectorTargetsExactCenterAndBubbleOverBarScale() {
+        val phoneVector = BubbleGeometry.morphVector(
+            barLeftPx = 12f,
+            barTopPx = 726f,
+            barWidthPx = 366f,
+            barHeightPx = 62f,
+            bubbleXPx = 322f,
+            bubbleYPx = 400f,
+            bubbleSizePx = 56f,
+        )
+        assertEquals((322f + 28f) - (12f + 183f), phoneVector.dxPx, 0.001f)
+        assertEquals((400f + 28f) - (726f + 31f), phoneVector.dyPx, 0.001f)
+        assertEquals(56f / 366f, phoneVector.scaleX, 0.0001f)
+        assertEquals(56f / 62f, phoneVector.scaleY, 0.0001f)
+
+        val railVector = BubbleGeometry.morphVector(
+            barLeftPx = 14f,
+            barTopPx = 200f,
+            barWidthPx = 72f,
+            barHeightPx = 400f,
+            bubbleXPx = 12f,
+            bubbleYPx = 500f,
+            bubbleSizePx = 56f,
+        )
+        assertEquals(56f / 72f, railVector.scaleX, 0.0001f)
+        assertEquals(56f / 400f, railVector.scaleY, 0.0001f)
+    }
+
+    @Test fun bubbleGestureExclusionRectIsBoundedToVisibleBubbleAndCappedAt200Dp() {
+        val normal = BubbleGeometry.exclusionRectPx(bubbleXPx = 12f, bubbleYPx = 240f, bubbleSizePx = 112f, density = 2f)
+        assertEquals(112, normal.width)
+        assertEquals(112, normal.height)
+        assertTrue(normal.height <= (200f * 2f).toInt())
+
+        val oversized = BubbleGeometry.exclusionRectPx(bubbleXPx = -10f, bubbleYPx = -5f, bubbleSizePx = 700f, density = 2f)
+        assertEquals(0, oversized.left)
+        assertEquals(0, oversized.top)
+        assertEquals(400, oversized.height)
+    }
+
+    @Test fun wideOmniboxPopoutWidthAndBubbleRailSideFollowSpec() {
+        assertEquals(296f, BubbleGeometry.omniboxPopoutWidthDp(400f), 0.001f)
+        assertEquals(350f, BubbleGeometry.omniboxPopoutWidthDp(800f), 0.001f)
+        assertEquals("LEFT", BubbleGeometry.railSideForBubble(12f, 56f, 800f))
+        assertEquals("RIGHT", BubbleGeometry.railSideForBubble(732f, 56f, 800f))
+        assertEquals(62f, BubbleGeometry.PHONE_PILL_HEIGHT_DP, 0.001f)
+        assertEquals(72f, BubbleGeometry.WIDE_RAIL_WIDTH_DP, 0.001f)
+        assertEquals(56f, BubbleGeometry.BUBBLE_SIZE_DP, 0.001f)
+        assertEquals(0.78f, BubbleGeometry.SPATIAL_SPRING_DAMPING, 0.001f)
+        assertEquals(31f, com.flowlynx.ui.theme.FlowlynxRadii.Default.phonePill.value, 0.001f)
+        assertEquals(36f, com.flowlynx.ui.theme.FlowlynxRadii.Default.wideRail.value, 0.001f)
+        assertEquals(22f, com.flowlynx.ui.theme.FlowlynxRadii.Default.bubble.value, 0.001f)
+    }
+
+    @Test fun bubblePreferencesDefaultTrueAndPersistCleanly() = kotlinx.coroutines.runBlocking {
+        assertTrue(com.flowlynx.browser.storage.AppPreferences.resolveAutoMorphBubble(null))
+        assertTrue(com.flowlynx.browser.storage.AppPreferences.resolveBubbleMagneticSnap(null))
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
+        val dir = java.nio.file.Files.createTempDirectory("bubble-prefs").toFile()
+        try {
+            val store = androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope = scope) {
+                java.io.File(dir, "test.preferences_pb")
+            }
+            val preferences = com.flowlynx.browser.storage.AppPreferences(store)
+            assertTrue(preferences.autoMorphBubble.first())
+            assertTrue(preferences.bubbleMagneticSnap.first())
+
+            preferences.setAutoMorphBubble(false)
+            preferences.setBubbleMagneticSnap(false)
+            assertFalse(preferences.autoMorphBubble.first())
+            assertFalse(preferences.bubbleMagneticSnap.first())
+            assertEquals(
+                setOf("auto_morph_bubble", "bubble_magnetic_snap"),
+                store.data.first().asMap().keys.map { it.name }.toSet(),
+            )
+
+            preferences.setAutoMorphBubble(true)
+            preferences.setBubbleMagneticSnap(true)
+            assertTrue(preferences.autoMorphBubble.first())
+            assertTrue(preferences.bubbleMagneticSnap.first())
+        } finally {
+            scope.cancel()
+            dir.deleteRecursively()
+        }
+    }
+}

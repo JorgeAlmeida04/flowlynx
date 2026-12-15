@@ -1,0 +1,222 @@
+{
+  "fixtures": [
+    {
+      "input": "HTTPS://WWW.GOOGLE.COM:443/search?q=compose+tabs",
+      "expected": "https://www.google.com/search?q=compose%20tabs"
+    },
+    {
+      "input": "https://duckduckgo.com?q=caf%C3%A9",
+      "expected": "https://duckduckgo.com/?q=caf%C3%A9"
+    },
+    {
+      "input": "https://www.startpage.com/sp/search?query=%F0%9F%98%80",
+      "expected": "https://www.startpage.com/sp/search?query=%F0%9F%98%80"
+    },
+    {
+      "input": "https://www.google.com/search?q=100%25%20tabs",
+      "expected": "https://www.google.com/search?q=100%25%20tabs"
+    },
+    {
+      "input": "https://www.google.com/search?q=%252F",
+      "expected": "https://www.google.com/search?q=%252F"
+    },
+    {
+      "input": "https://www.google.com/search?q=😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "expected": "https://www.google.com/search?q=%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80%F0%9F%98%80"
+    },
+    {
+      "input": "https://www.google.com/search?q=compose&start=10",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=compose#route",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=compose&q=tabs",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=compose;page=2",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=+",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?%71=compose",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?Q=compose",
+      "expected": null
+    },
+    {
+      "input": "https://google.com/search?q=compose",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com./search?q=compose",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com:444/search?q=compose",
+      "expected": null
+    },
+    {
+      "input": "http://www.google.com/search?q=compose",
+      "expected": null
+    },
+    {
+      "input": "https://custom.example/search?q=compose",
+      "expected": null
+    },
+    {
+      "input": "https://user:pass@www.google.com/search?q=compose",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=%C0%AF",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=%ED%A0%80",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=%E2%82",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=%ZZ",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=%00term",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=%0Aterm",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=term%7F",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=term%E2%80%8B",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=https%3A%2F%2Fexample.test",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=person%40example.test",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=Bearer%C2%A0syntheticcredential",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=Basic%E2%80%83syntheticcredential",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=password%C2%A0%3D%C2%A0synthetic",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=access_token%3Dsynthetic",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=-----BEGIN%20PRIVATE%20KEY-----",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=abc.def.ghi",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=%7B%22password%22%3A%22synthetic%22%7D",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=%27api-key%27%20%3D%20%27synthetic%27",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=%7B%22access_token%22%20%3A%20%22synthetic%22%7D",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=%22passwd%22%3Dsynthetic",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=%E4%BE%8B%E3%81%88.%E3%83%86%E3%82%B9%E3%83%88",
+      "expected": null
+    },
+    {
+      "input": "https://www.google.com/search?q=%D0%BF%D0%BE%D1%87%D1%82%D0%B0.%D0%BF%D1%80%D0%B8%D0%BC%D0%B5%D1%80",
+      "expected": null
+    }
+  ],
+  "coldMatches": [
+    {
+      "current": "https://www.google.com:443/search",
+      "checkpoint": "https://www.google.com/search?q=compose",
+      "matches": true
+    },
+    {
+      "current": "https://www.google.com/search?q=tabs",
+      "checkpoint": "https://www.google.com/search?q=compose",
+      "matches": false
+    }
+  ],
+  "invalidations": [
+    {
+      "previous": "https://www.google.com/search?q=compose",
+      "current": "about:blank",
+      "invalidate": true
+    },
+    {
+      "previous": "about:blank",
+      "current": "https://www.google.com/search",
+      "invalidate": true
+    },
+    {
+      "previous": "https://example.test/a",
+      "current": "https://example.test/b",
+      "invalidate": false
+    },
+    {
+      "previous": "https://www.google.com:443/search?q=ordinary+synthetic",
+      "current": "https://www.google.com/search?q=ordinary%20synthetic",
+      "invalidate": false
+    }
+  ]
+}

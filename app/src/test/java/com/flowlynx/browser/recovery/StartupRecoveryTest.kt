@@ -433,6 +433,20 @@ class StartupRecoveryTest {
         assertFalse(StartupRecovery.shouldDeleteCheckpointFile("README", known))
     }
 
+    @Test fun approvedSearchCheckpointAndExcludedWarmAddressUseDifferentBranches() {
+        val approved = "https://www.google.com/search?q=compose%20tabs"
+        assertEquals(StartupRecovery.WorkspaceSwitchRestore.CheckpointRestore,
+            StartupRecovery.decideWorkspaceSwitch(true, false, false, true, false, approved, "https://www.google.com/search"))
+        val excluded = "$approved#route"
+        assertEquals(StartupRecovery.WorkspaceSwitchRestore.Reload(excluded),
+            StartupRecovery.decideWorkspaceSwitch(true, false, false, true, false, excluded, "https://www.google.com/search"))
+        assertEquals(StartupRecovery.WorkspaceSwitchRestore.Resident,
+            StartupRecovery.decideWorkspaceSwitch(true, true, false, true, false, excluded, "https://www.google.com/search"))
+        val row = StartupRecovery.hydrateTab(UUID.randomUUID().toString(), approved, true)!!
+        assertEquals("https://www.google.com/search", row.currentUrl)
+        assertEquals("https://www.google.com/search", row.fallbackUrl)
+    }
+
     // --- Foreground decision: single session, background suspended, card vs reload ---
 
     private fun decide(

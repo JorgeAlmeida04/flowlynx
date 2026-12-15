@@ -1,5 +1,35 @@
 package com.flowlynx.browser.tabs
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.platform.LocalFocusManager
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.res.ColorStateList
@@ -30,34 +60,244 @@ import java.util.Locale
  * Selection is transient, keyed by stable tab UUIDs, never persisted.
  * Shared pins open the original owner tab; they are never batch candidates.
  */
-class TabsSheet(
-    private val tabs: List<Tab>, // We pass the list of tabs in!
-    private val onTabSelected: (Int) -> Unit, // A callback for when a tab is clicked
-    private val onNewTabClicked: () -> Unit, // A callback for the "New Tab" button
-    private val onTabClosed: (Int) -> Unit,
-    private val onTabDuplicated: (Int) -> Unit = {},
-    private val onTabMoved: (Int, Int) -> Unit = { _, _ -> },
-    private val onCloseAllClicked: () -> Unit = {},
-    private val onPinTab: (Int) -> Unit = {},
-    private val onUnpinTab: (Int) -> Unit = {},
-    private val onRetryTab: (Int) -> Unit = {},
-    private val onMoveSingleRequest: (Int) -> Unit = {},
-    private val onMoveBatchRequest: (List<Int>) -> Unit = {},
-    private val pinnedEntries: List<WorkspaceManager.SharedPinEntry> = emptyList(),
-    private val onOpenPin: (String) -> Unit = {},
-    private val isPrivateWorkspace: Boolean = false,
-    initialSwitcherMode: String = AppPreferences.DEFAULT_TAB_SWITCHER_MODE,
-    private val activeTabId: String? = null,
-    private val onSwitcherModeChanged: (String) -> Unit = {},
-    private val onDismissed: () -> Unit = {},
-    /**
-     * Spec 4.3 FLAG_SECURE gate: the host enforces `FLAG_SECURE` before
-     * showing private previews (MainActivity calls `updateSecureFlag()`
-     * before the sheet opens and passes true). When false, private cards
-     * always render the domain-plus-fallback icon even if a bitmap exists.
-     */
-    private val privatePreviewsSecure: Boolean = true,
-) : BottomSheetDialogFragment() {
+class TabsSheet(initialPresentation: Presentation) : BottomSheetDialogFragment() {
+    data class Presentation(
+        val tabs: List<Tab>,
+        val pageViewport: Rect? = null,
+        val onTabSelected: (Int) -> Unit,
+        val onNewTabClicked: () -> Unit,
+        val onTabClosed: (Int) -> Unit,
+        val onTabDuplicated: (Int) -> Unit = {},
+        val onTabMoved: (Int, Int) -> Unit = { _, _ -> },
+        val onCloseAllClicked: () -> Unit = {},
+        val onPinTab: (Int) -> Unit = {},
+        val onUnpinTab: (Int) -> Unit = {},
+        val onRetryTab: (Int) -> Unit = {},
+        val onMoveSingleRequest: (Int) -> Unit = {},
+        val onMoveBatchRequest: (List<Int>) -> Unit = {},
+        val pinnedEntries: List<WorkspaceManager.SharedPinEntry> = emptyList(),
+        val onOpenPin: (String) -> Unit = {},
+        val isPrivateWorkspace: Boolean = false,
+        val initialSwitcherMode: String = AppPreferences.DEFAULT_TAB_SWITCHER_MODE,
+        val activeTabId: String? = null,
+        val onSwitcherModeChanged: (String) -> Unit = {},
+        val onDismissed: () -> Unit = {},
+        val privatePreviewsSecure: Boolean = true,
+        val workspaces: List<com.flowlynx.browser.workspaces.Workspace> = emptyList(),
+        val workspaceId: java.util.UUID? = null,
+        val currentPins: () -> List<WorkspaceManager.SharedPinEntry> = { pinnedEntries },
+        val currentActiveId: () -> String? = { activeTabId },
+        val workspaceName: String = "Tabs",
+        val isCurrentOwner: () -> Boolean = { true },
+        val onWorkspaceSelected: (java.util.UUID) -> Unit = {},
+        val onManageWorkspaces: (Boolean) -> Unit = {},
+        val onPageHandoff: () -> Unit = {},
+        val onPageReturnStarted: () -> Unit = {},
+    )
+
+    constructor(
+        tabs: List<Tab>,
+        onTabSelected: (Int) -> Unit,
+        onNewTabClicked: () -> Unit,
+        onTabClosed: (Int) -> Unit,
+        onTabDuplicated: (Int) -> Unit = {},
+        onTabMoved: (Int, Int) -> Unit = { _, _ -> },
+        onCloseAllClicked: () -> Unit = {},
+        onPinTab: (Int) -> Unit = {},
+        onUnpinTab: (Int) -> Unit = {},
+        onRetryTab: (Int) -> Unit = {},
+        onMoveSingleRequest: (Int) -> Unit = {},
+        onMoveBatchRequest: (List<Int>) -> Unit = {},
+        pinnedEntries: List<WorkspaceManager.SharedPinEntry> = emptyList(),
+        onOpenPin: (String) -> Unit = {},
+        isPrivateWorkspace: Boolean = false,
+        initialSwitcherMode: String = AppPreferences.DEFAULT_TAB_SWITCHER_MODE,
+        activeTabId: String? = null,
+        onSwitcherModeChanged: (String) -> Unit = {},
+        onDismissed: () -> Unit = {},
+        privatePreviewsSecure: Boolean = true,
+        workspaces: List<com.flowlynx.browser.workspaces.Workspace> = emptyList(),
+        workspaceId: java.util.UUID? = null,
+        currentPins: () -> List<WorkspaceManager.SharedPinEntry> = { pinnedEntries },
+        currentActiveId: () -> String? = { activeTabId },
+        workspaceName: String = "Tabs",
+        isCurrentOwner: () -> Boolean = { true },
+        onWorkspaceSelected: (java.util.UUID) -> Unit = {},
+        onManageWorkspaces: (Boolean) -> Unit = {},
+    ) : this(Presentation(
+        tabs = tabs,
+        onTabSelected = onTabSelected,
+        onNewTabClicked = onNewTabClicked,
+        onTabClosed = onTabClosed,
+        onTabDuplicated = onTabDuplicated,
+        onTabMoved = onTabMoved,
+        onCloseAllClicked = onCloseAllClicked,
+        onPinTab = onPinTab,
+        onUnpinTab = onUnpinTab,
+        onRetryTab = onRetryTab,
+        onMoveSingleRequest = onMoveSingleRequest,
+        onMoveBatchRequest = onMoveBatchRequest,
+        pinnedEntries = pinnedEntries,
+        onOpenPin = onOpenPin,
+        isPrivateWorkspace = isPrivateWorkspace,
+        initialSwitcherMode = initialSwitcherMode,
+        activeTabId = activeTabId,
+        onSwitcherModeChanged = onSwitcherModeChanged,
+        onDismissed = onDismissed,
+        privatePreviewsSecure = privatePreviewsSecure,
+        workspaces = workspaces,
+        workspaceId = workspaceId,
+        currentPins = currentPins,
+        currentActiveId = currentActiveId,
+        workspaceName = workspaceName,
+        isCurrentOwner = isCurrentOwner,
+        onWorkspaceSelected = onWorkspaceSelected,
+        onManageWorkspaces = onManageWorkspaces,
+    ))
+
+    private var presentation by androidx.compose.runtime.mutableStateOf(initialPresentation)
+    private var closing by mutableStateOf(false)
+    internal val isClosing get() = closing
+    private val previewBounds = mutableMapOf<java.util.UUID, Rect>()
+    private var previewBoundsRevision by mutableIntStateOf(0)
+    private val previewLayouts = mutableSetOf<java.util.UUID>()
+    private fun isSystemDarkUi(): Boolean = context?.resources?.configuration?.uiMode
+        ?.and(android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+        android.content.res.Configuration.UI_MODE_NIGHT_YES
+
+    private fun isPresentationPrivate(target: Presentation = presentation): Boolean =
+        target.isPrivateWorkspace || target.workspaces.any { it.id == target.workspaceId && it.isPrivate }
+
+    private fun themeForPresentation(target: Presentation = presentation): String =
+        target.workspaces.firstOrNull { it.id == target.workspaceId }?.theme
+            ?: com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM
+
+    private fun baseColor(target: Presentation = presentation): Int =
+        com.flowlynx.ui.theme.surfaceColorForTheme(
+            theme = themeForPresentation(target),
+            isPrivate = isPresentationPrivate(target),
+            darkTheme = isSystemDarkUi(),
+        )
+
+    private fun syncDialogSystemBars(win: android.view.Window? = dialog?.window, target: Presentation = presentation) {
+        val window = win ?: return
+        val lightBars = !isPresentationPrivate(target) && !isSystemDarkUi()
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = lightBars
+            isAppearanceLightNavigationBars = lightBars
+        }
+    }
+
+    private fun clearPageBackground(
+        target: Presentation = presentation,
+        win: android.view.Window? = dialog?.window,
+    ) {
+        win?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(baseColor(target)))
+    }
+    private var motionTabId by mutableStateOf(initialPresentation.activeTabId?.let { runCatching { java.util.UUID.fromString(it) }.getOrNull() })
+    private var motionBitmap by mutableStateOf<android.graphics.Bitmap?>(null)
+    private var motionTarget by mutableStateOf<Rect?>(null)
+    private var canvasOrigin by mutableStateOf(Offset.Zero)
+    private var windowOrigin by mutableStateOf(Offset.Zero)
+    private fun snapshotFor(id: java.util.UUID): android.graphics.Bitmap? {
+        val tab = presentation.tabs.firstOrNull { it.id == id && !it.pendingDelete && !it.pendingDismiss } ?: return null
+        if (tab.session == null || !tab.previewDocumentReady || tab.certBlocked || tab.isCrashed || tab.restoreFailed || tab.loadFailed) return null
+        if (tab.isPrivate || presentation.isPrivateWorkspace) {
+            val flags = dialog?.window?.attributes?.flags ?: return null
+            if (!presentation.privatePreviewsSecure || flags and android.view.WindowManager.LayoutParams.FLAG_SECURE == 0) return null
+        }
+        // A narrow side-sheet cannot contain the browser's full viewport.
+        if (context?.resources?.configuration?.screenWidthDp?.let(::isWideLayout) != false) return null
+        return TabPreviewCache.get(id)
+    }
+    internal var pageCardFrame: Rect? = null
+        private set
+    internal var pageCardRunning: Boolean = false
+        private set
+    private val reveal = Animatable(0f)
+    private val contentScale = Animatable(.96f)
+    internal val contentScaleValue get() = contentScale.value
+    internal val contentAlphaValue get() = reveal.value
+    private var retired = false
+    private var selectorIndex = 0
+    private var selectorOffset = 0
+    @Volatile internal var workspaceTransitionRunning: Boolean = false
+        private set
+    private val tabs get() = presentation.tabs
+    private val onTabSelected get() = presentation.onTabSelected
+    private val onNewTabClicked get() = presentation.onNewTabClicked
+    private val onTabClosed get() = presentation.onTabClosed
+    private val onTabDuplicated get() = presentation.onTabDuplicated
+    private val onTabMoved get() = presentation.onTabMoved
+    private val onCloseAllClicked get() = presentation.onCloseAllClicked
+    private val onPinTab get() = presentation.onPinTab
+    private val onUnpinTab get() = presentation.onUnpinTab
+    private val onRetryTab get() = presentation.onRetryTab
+    private val onMoveSingleRequest get() = presentation.onMoveSingleRequest
+    private val onMoveBatchRequest get() = presentation.onMoveBatchRequest
+    private val pinnedEntries get() = presentation.pinnedEntries
+    private val onOpenPin get() = presentation.onOpenPin
+    private val isPrivateWorkspace get() = presentation.isPrivateWorkspace
+    private val activeTabId get() = presentation.activeTabId
+    private val onSwitcherModeChanged get() = presentation.onSwitcherModeChanged
+    private val onDismissed get() = presentation.onDismissed
+    private val privatePreviewsSecure get() = presentation.privatePreviewsSecure
+    private val workspaces get() = presentation.workspaces
+    val workspaceId get() = presentation.workspaceId
+    private val currentPins get() = presentation.currentPins
+    private val currentActiveId get() = presentation.currentActiveId
+    private val workspaceName get() = presentation.workspaceName
+    private val isCurrentOwner get() = presentation.isCurrentOwner
+    private val onWorkspaceSelected get() = presentation.onWorkspaceSelected
+    private val onManageWorkspaces get() = presentation.onManageWorkspaces
+
+    /** Rebind one native overview window; old callback owners retire before publication. */
+    fun updatePresentation(next: Presentation): Boolean {
+        if (retired || closing || !isAdded || isRemoving || dialog?.isShowing != true || parentFragmentManager.isStateSaved) return false
+        if (next.privatePreviewsSecure && (next.isPrivateWorkspace || next.workspaces.any { it.isPrivate } || next.tabs.any { it.isPrivate }))
+            dialog?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        selectedIds.clear(); selectionMode = false; filterQuery = ""
+        previewBounds.clear()
+        previewLayouts.clear()
+        presentation = next
+        clearPageBackground(next)
+        syncDialogSystemBars(target = next)
+        motionBitmap = null
+        motionTarget = null
+        motionTabId = next.activeTabId?.let { runCatching { java.util.UUID.fromString(it) }.getOrNull() }
+        coordinatorRevision++
+        return true
+    }
+
+    override fun getTheme(): Int = com.flowlynx.R.style.ThemeOverlay_Flowlynx_TabOverview
+
+    override fun onCreateDialog(savedInstanceState: Bundle?): android.app.Dialog =
+        object : com.google.android.material.bottomsheet.BottomSheetDialog(requireContext(), getTheme()) {
+            override fun cancel() {
+                // A completed drag already supplied its exit motion. Ordinary cancellation
+                // keeps the window until the Compose close has finished.
+                if (this@TabsSheet.isAdded && this@TabsSheet.view != null &&
+                    behavior.state != com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_HIDDEN &&
+                    OverviewMotion.enabled(context)) this@TabsSheet.dismiss()
+                else super.cancel()
+            }
+        }.also {
+            // Expand before the first native layout; setting this after show can
+            // start a second, independent slide underneath the page/card motion.
+            it.behavior.skipCollapsed = true
+            it.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+            // This native dialog resizes its content for IME; Compose must not
+            // subtract the same IME inset again inside that resized viewport.
+            it.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            (it as? androidx.activity.ComponentDialog)?.onBackPressedDispatcher?.addCallback(this,
+                object : androidx.activity.OnBackPressedCallback(true) {
+                    override fun handleOnBackPressed() { dismiss() }
+                })
+            if (privatePreviewsSecure && (isPrivateWorkspace || workspaces.any { ws -> ws.isPrivate } || tabs.any { tab -> tab.isPrivate }))
+                it.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            clearPageBackground(presentation, it.window)
+            syncDialogSystemBars(it.window, presentation)
+        }
 
     /**
      * Spec 4.1 dual-mode state: global Compact List / Visual Cards choice,
@@ -65,7 +305,7 @@ class TabsSheet(
      * ([selectedIds], [selectionMode]) are never cleared by a mode toggle.
      */
     private var switcherMode: String =
-        AppPreferences.sanitizeTabSwitcherMode(initialSwitcherMode)
+        AppPreferences.sanitizeTabSwitcherMode(initialPresentation.initialSwitcherMode)
 
     companion object {
         /** Cross-fade budget: <=100 ms, 0 ms under reduced motion. */
@@ -405,22 +645,244 @@ class TabsSheet(
     private var anchoredScrollY: Int = 0
 
     @SuppressLint("ResourceType")
-    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View? {
-        density = resources.displayMetrics.density
-        val root = LinearLayout(requireContext()).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dpToPx(16), dpToPx(16), dpToPx(16), dpToPx(16))
+    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View =
+        androidx.compose.ui.platform.ComposeView(requireContext()).apply {
+            isSaveEnabled = false
+            if (presentation.pageViewport != null) {
+                motionBitmap = motionTabId?.let(::snapshotFor)
+                motionBitmap?.let { bitmap ->
+                    dialog?.window?.setBackgroundDrawable(PageSnapshotDrawable(bitmap, {
+                        val origin = IntArray(2)
+                        dialog?.window?.decorView?.getLocationOnScreen(origin)
+                        presentation.pageViewport!!.translate(-Offset(origin[0].toFloat(), origin[1].toFloat()))
+                    }, baseColor()))
+                } ?: clearPageBackground(presentation)
+            } else {
+                clearPageBackground(presentation)
+            }
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val current = presentation
+                val motion = rememberOverviewMotionEnabled()
+                val focus = LocalFocusManager.current
+                val between by remember { derivedStateOf { reveal.value < 1f } }
+                val atPage by remember { derivedStateOf { reveal.value == 0f } }
+                LaunchedEffect(current.workspaceId) { focus.clearFocus(force = true) }
+                LaunchedEffect(closing, motion, current.workspaceId) {
+                    if (!closing && reveal.value == 0f && motion && current.pageViewport != null) {
+                        motionBitmap = motionTabId?.let(::snapshotFor)
+                        val id = motionTabId
+                        if (motionBitmap != null && id != null) {
+                            snapshotFlow {
+                                previewBoundsRevision; coordinatorRevision
+                                id in previewLayouts || motionTabId != id ||
+                                    current.tabs.none { it.id == id && !it.pendingDelete && !it.pendingDismiss }
+                            }.first { it }
+                            motionTarget = previewBounds[id]
+                            if (motionTarget == null || snapshotFor(id) == null) motionBitmap = null
+                            // Present the source and warm its texture before starting the clock.
+                            withFrameNanos { }
+                            withFrameNanos { }
+                        }
+                    }
+                    val target = if (closing) 0f else 1f
+                    val scaleTarget = if (closing) 1.035f else 1f
+                    if (motion) coroutineScope {
+                        val duration = if (motionBitmap != null) 300 else if (closing) OverviewMotion.EXIT_MS else OverviewMotion.ENTER_MS
+                        launch { reveal.animateTo(target, tween(duration, easing = FastOutSlowInEasing)) }
+                        launch { contentScale.animateTo(scaleTarget, tween(duration, easing = FastOutSlowInEasing)) }
+                    } else { reveal.snapTo(target); contentScale.snapTo(1f) }
+                    if (closing && isAdded && !parentFragmentManager.isStateSaved) finishAnimatedDismiss()
+                    else if (!closing) { motionBitmap = null; motionTarget = null; clearPageBackground() }
+                }
+                com.flowlynx.ui.theme.Flowlynx_Theme(
+                    isPrivate = isPresentationPrivate(current),
+                    workspaceTheme = themeForPresentation(current),
+                ) {
+                    val bitmap = motionBitmap?.takeUnless { it.isRecycled }
+                    @Suppress("UNUSED_VARIABLE") val geometryRevision = if (bitmap != null) previewBoundsRevision else 0
+                    val target = if (bitmap != null) motionTarget else null
+                    val source = current.pageViewport?.translate(-windowOrigin - canvasOrigin)
+                    val morph = motion && bitmap != null && source != null && !source.isEmpty &&
+                        (target != null || atPage)
+                    val overlayVisible = morph && (closing || between)
+                    SideEffect { pageCardRunning = overlayVisible; if (!overlayVisible) pageCardFrame = null }
+                    val background by animateColorAsState(androidx.compose.material3.MaterialTheme.colorScheme.surface,
+                        tween(if (motion) OverviewMotion.WORKSPACE_MS else 0), label = "Overview background")
+                    androidx.compose.material3.Surface(androidx.compose.ui.Modifier.fillMaxSize().onGloballyPositioned {
+                        canvasOrigin = it.positionInWindow()
+                        val location = IntArray(2)
+                        dialog?.window?.decorView?.getLocationOnScreen(location)
+                        windowOrigin = Offset(location[0].toFloat(), location[1].toFloat())
+                    }, color = background) {
+                        com.flowlynx.browser.toolbar.SafeChromeOverlay(preferRight = false, avoidIme = false) {
+                            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().clipToBounds()) {
+                                val transition = updateTransition(current.workspaceId, label = "Overview workspace")
+                                val running = transition.isRunning
+                                SideEffect { workspaceTransitionRunning = running }
+                                transition.AnimatedContent(
+                                    modifier = androidx.compose.ui.Modifier.fillMaxSize().graphicsLayer {
+                                        compositingStrategy = CompositingStrategy.Offscreen
+                                        // Render the incoming layer under the opaque source before
+                                        // starting its clock; alpha zero would skip GPU preparation.
+                                        alpha = if (motion) {
+                                            if (bitmap != null && !closing && atPage) .01f else reveal.value
+                                        } else if (closing) 0f else 1f
+                                        val scale = if (motion && !morph) contentScale.value else 1f
+                                        scaleX = scale; scaleY = scale
+                                    },
+                                    contentKey = { it },
+                                    transitionSpec = {
+                                        (fadeIn(tween(if (motion) OverviewMotion.WORKSPACE_MS else 0, easing = FastOutSlowInEasing)) +
+                                            scaleIn(tween(if (motion) OverviewMotion.WORKSPACE_MS else 0, easing = FastOutSlowInEasing), initialScale = .975f)) togetherWith
+                                            (fadeOut(tween(if (motion) OverviewMotion.WORKSPACE_MS else 0, easing = FastOutSlowInEasing)) +
+                                                scaleOut(tween(if (motion) OverviewMotion.WORKSPACE_MS else 0), targetScale = 1.015f))
+                                    },
+                                ) { workspace ->
+                                    var previous by remember(workspace) { mutableStateOf(current) }
+                                    SideEffect { if (workspace == current.workspaceId) previous = current }
+                                    val binding = if (workspace == current.workspaceId) current else previous
+                                    val active = binding === presentation && !closing
+                                    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
+                                        .then(if (active) androidx.compose.ui.Modifier else androidx.compose.ui.Modifier
+                                            .clearAndSetSemantics { }.pointerInput(Unit) {
+                                                awaitPointerEventScope {
+                                                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                                                }
+                                            })) {
+                                        RenderOverview(binding)
+                                    }
+                                }
+                                com.flowlynx.browser.toolbar.SafeUndoHost { undoHost = it }
+                            }
+                        }
+                        if (overlayVisible && bitmap != null && source != null) PageCardSnapshot(bitmap, {
+                            val page = current.pageViewport!!.translate(-windowOrigin - canvasOrigin)
+                            val destination = motionTarget?.translate(-canvasOrigin) ?: page
+                            PageCardGeometry.frame(page, destination, reveal.value).also { if (!retired) pageCardFrame = it }
+                        })
+                    }
+                }
+            }
         }
-        rootLayout = root
-        populate()
-        return root
+
+    @Composable
+    private fun RenderOverview(binding: Presentation) {
+        fun active() = !retired && isAdded && !isRemoving && dialog?.isShowing == true &&
+            binding === presentation && !closing && binding.isCurrentOwner()
+        fun withBoundTab(id: java.util.UUID, command: (Int) -> Unit) {
+            if (!active()) return
+            val index = binding.tabs.indexOfFirst { it.id == id && !it.pendingDelete && !it.pendingDismiss }
+            if (index >= 0) command(index)
+        }
+        val secure = binding.privatePreviewsSecure && dialog?.window?.attributes?.flags?.let {
+            it and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0
+        } == true
+        val safeName = if (!secure && (binding.isPrivateWorkspace || binding.workspaces.any { it.id == binding.workspaceId && it.isPrivate }))
+            "Private workspace" else binding.workspaceName
+        val registerCollapse = remember(binding) {
+            { callback: (() -> Boolean)? -> if (binding === presentation) collapseWorkspaceList = callback }
+        }
+        CompactTabOverview(binding.tabs, binding.currentActiveId(), safeName, binding.workspaces, binding.workspaceId,
+            secure, binding.currentPins(),
+            onWorkspace = { if (active()) binding.onWorkspaceSelected(it) },
+            onManage = { if (active()) binding.onManageWorkspaces(it) },
+            onSelect = { id -> withBoundTab(id) {
+                motionTabId = id
+                motionBitmap = snapshotFor(id)
+                motionTarget = previewBounds[id]
+                binding.onTabSelected(it)
+                dismiss()
+            } },
+            onClose = { id -> withBoundTab(id, binding.onTabClosed) },
+            onNew = { if (active()) { dismissNow(); binding.onNewTabClicked() } },
+            onDuplicate = { id -> withBoundTab(id, binding.onTabDuplicated) },
+            onPin = { id, pin -> withBoundTab(id, if (pin) binding.onPinTab else binding.onUnpinTab) },
+            onRetry = { id -> withBoundTab(id, binding.onRetryTab) },
+            onReorder = { id, direction ->
+                if (active()) {
+                    val visible = binding.tabs.filterNot { it.pendingDelete || it.pendingDismiss }
+                    val from = visible.indexOfFirst { it.id == id }; val to = from + direction
+                    if (from in visible.indices && to in visible.indices) binding.onTabMoved(from, to)
+                }
+            },
+            onMove = { ids ->
+                if (active()) {
+                    val indices = ids.mapNotNull { id -> binding.tabs.indexOfFirst { it.id == id && !it.pendingDelete && !it.pendingDismiss }.takeIf { it >= 0 } }
+                    if (indices.size == 1) binding.onMoveSingleRequest(indices[0]) else if (indices.isNotEmpty()) binding.onMoveBatchRequest(indices)
+                }
+            },
+            onCloseAll = { if (active()) binding.onCloseAllClicked() },
+            onOpenPin = { if (active()) { binding.onOpenPin(it); dismiss() } },
+            onCollapseRegistration = registerCollapse,
+            coordinatorRevision = coordinatorRevision,
+            interactive = binding === presentation && !closing,
+            selectorPosition = selectorIndex to selectorOffset,
+            onPreviewBounds = { id, bounds ->
+                if (binding === presentation && !closing) {
+                    val next = bounds?.takeUnless { it.isEmpty }
+                    val firstLayout = previewLayouts.add(id)
+                    if (previewBounds[id] != next || firstLayout) {
+                        if (next == null) previewBounds.remove(id) else previewBounds[id] = next
+                        // Normal paging only records geometry. Recompose the overlay
+                        // during a morph; never feed layout writes back into a scroll.
+                        if (firstLayout || motionBitmap != null && id == motionTabId) previewBoundsRevision++
+                    }
+                }
+            },
+            onSelectorPositionChanged = { index, offset ->
+                if (binding === presentation) { selectorIndex = index; selectorOffset = offset }
+            },
+            isPrivate = isPresentationPrivate(binding),
+        )
+    }
+
+    override fun dismiss() {
+        if (closing) return
+        if (!isAdded || view == null) { super.dismiss(); return }
+        if (context?.let(OverviewMotion::enabled) != true) {
+            presentation.onPageReturnStarted(); presentation.onPageHandoff(); super.dismiss(); return
+        }
+        if (reveal.value >= 1f && motionBitmap == null) {
+            motionTabId = presentation.currentActiveId()?.let { runCatching { java.util.UUID.fromString(it) }.getOrNull() }
+            motionBitmap = motionTabId?.let(::snapshotFor)
+            motionTarget = motionTabId?.let { previewBounds[it] }
+        }
+        presentation.onPageReturnStarted()
+        closing = true
+    }
+
+    private fun finishAnimatedDismiss() { presentation.onPageHandoff(); super.dismiss() }
+
+    internal var undoHost: android.widget.FrameLayout? = null
+        private set
+
+    private var coordinatorRevision by androidx.compose.runtime.mutableIntStateOf(0)
+    fun refreshOwnedState() { coordinatorRevision++ }
+
+    private var collapseWorkspaceList: (() -> Boolean)? = null
+    fun collapseWorkspaceList(): Boolean = collapseWorkspaceList?.invoke() == true
+
+    private fun withTab(id: java.util.UUID, command: (Int) -> Unit) {
+        if (!isCurrentOwner()) return
+        val index = tabs.indexOfFirst { it.id == id && !it.pendingDelete && !it.pendingDismiss }
+        if (index >= 0) command(index)
     }
 
     private fun dpToPx(dp: Int): Int = (dp * density).toInt()
 
     override fun onStart() {
         super.onStart()
+        dialog?.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.let { sheet ->
+            sheet.layoutParams = sheet.layoutParams.apply { height = ViewGroup.LayoutParams.MATCH_PARENT }
+        }
         applyAdaptivePresentation()
+        if (privatePreviewsSecure && (isPrivateWorkspace || workspaces.any { it.isPrivate } || tabs.any { it.isPrivate }))
+            dialog?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        (dialog as? com.google.android.material.bottomsheet.BottomSheetDialog)?.behavior?.apply {
+            state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+            skipCollapsed = true
+        }
     }
 
     override fun onDismiss(dialog: android.content.DialogInterface) {
@@ -438,11 +900,21 @@ class TabsSheet(
     }
 
     override fun onDestroyView() {
+        retired = true
+        motionBitmap = null
+        motionTarget = null
+        previewBounds.clear()
+        previewLayouts.clear()
+        if (dialog?.window?.decorView?.foreground !is PageSnapshotDrawable) clearPageBackground()
+        pageCardFrame = null
+        pageCardRunning = false
+        workspaceTransitionRunning = false
         try {
             rootLayout?.animate()?.cancel()
         } catch (_: Exception) {
         }
         rootLayout = null
+        undoHost = null
         rowsScroller = null
         cardsScroller = null
         super.onDestroyView()
@@ -458,7 +930,7 @@ class TabsSheet(
             val widthDp = resources.configuration.screenWidthDp
             if (!isWideLayout(widthDp)) return
             val window = dialog?.window ?: return
-            val widthPx = (400 * density).toInt().coerceAtLeast(dpToPx(320))
+            val widthPx = (400 * resources.displayMetrics.density).toInt()
             window.setLayout(widthPx, ViewGroup.LayoutParams.MATCH_PARENT)
             window.setGravity(Gravity.END)
         } catch (_: Exception) {

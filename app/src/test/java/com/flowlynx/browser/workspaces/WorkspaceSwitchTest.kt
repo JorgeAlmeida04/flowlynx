@@ -105,14 +105,14 @@ class WorkspaceSwitchTest {
             isPrivate = false,
         )
         assertTrue(result is SessionCheckpointSanitizer.Result.ReloadOnly)
-        // Switch with corrupt (no checkpoint) + safe URL reloads stripped URL.
+        // A current RAM address keeps its search/route even without a checkpoint.
         val reload = StartupRecovery.decideWorkspaceSwitch(
             hasTab = true, hasSession = false, isPrivate = false,
             hasCheckpointFile = false, hasLiveStateCopy = false,
             currentUrl = "https://example.com/a?x=1#frag", fallbackUrl = "",
         )
         assertEquals(
-            StartupRecovery.WorkspaceSwitchRestore.Reload("https://example.com/a"),
+            StartupRecovery.WorkspaceSwitchRestore.Reload("https://example.com/a?x=1#frag"),
             reload,
         )
         // No safe URL anywhere -> empty, never a fabricated load.
@@ -125,6 +125,51 @@ class WorkspaceSwitchTest {
     }
 
     // --- Resident no-reload + ordering ---
+
+    @Test
+    fun suspendedSearchResults_keepLiveQueryAndFragmentInEitherPrivacyClass() {
+        val url = "https://duckduckgo.com/?q=wikipedia&ia=web#results"
+        for (private in listOf(false, true)) {
+            assertEquals(
+                StartupRecovery.WorkspaceSwitchRestore.Reload(url),
+                StartupRecovery.decideWorkspaceSwitch(
+                    hasTab = true, hasSession = false, isPrivate = private,
+                    hasCheckpointFile = false, hasLiveStateCopy = false,
+                    currentUrl = url, fallbackUrl = "https://duckduckgo.com",
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun liveSearchAddressTakesPrecedenceOverQueryFreeCheckpoint() {
+        val url = "https://duckduckgo.com/?q=wikipedia&ia=web#results"
+        assertEquals(
+            StartupRecovery.WorkspaceSwitchRestore.Reload(url),
+            StartupRecovery.decideWorkspaceSwitch(
+                hasTab = true, hasSession = false, isPrivate = false,
+                hasCheckpointFile = true, hasLiveStateCopy = true,
+                currentUrl = url, fallbackUrl = "https://duckduckgo.com",
+            ),
+        )
+        // Encoded delimiters are path bytes, not a query or fragment.
+        assertFalse(StartupRecovery.requiresLiveAddressReload("https://example.com/a%3Fb%23c"))
+        assertFalse(StartupRecovery.requiresLiveAddressReload("https://user:pass@example.com/?q=secret"))
+    }
+
+    @Test
+    fun suspendedReload_revalidatesDurableFallbackAndRejectsCredentialUrls() {
+        for (url in listOf("", "https://user:pass@example.com/?q=secret", "javascript:alert(1)")) {
+            assertEquals(
+                StartupRecovery.WorkspaceSwitchRestore.Reload("https://example.com/search"),
+                StartupRecovery.decideWorkspaceSwitch(
+                    hasTab = true, hasSession = false, isPrivate = false,
+                    hasCheckpointFile = false, hasLiveStateCopy = false,
+                    currentUrl = url, fallbackUrl = "https://example.com/search?discard=value#discard",
+                ),
+            )
+        }
+    }
 
     @Test
     fun residentTarget_attachesWithoutReload() {

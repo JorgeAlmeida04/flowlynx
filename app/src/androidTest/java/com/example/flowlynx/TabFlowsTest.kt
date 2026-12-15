@@ -30,6 +30,47 @@ class TabFlowsTest {
         instrumentation.runOnMainSync(action)
     }
 
+    private var originalWorkspace: java.util.UUID? = null
+    private var originalOwners = emptySet<java.util.UUID>()
+    private var scenario: androidx.test.core.app.ActivityScenario<com.flowlynx.MainActivity>? = null
+    private fun drainStorage() = runBlocking {
+        var tail: kotlinx.coroutines.Job? = null
+        onMain { tail = FlowlynxApp::class.java.getDeclaredField("pendingDismissStorageTail")
+            .apply { isAccessible = true }.get(app) as? kotlinx.coroutines.Job }
+        tail?.join()
+        app.tabCoordinator.serialized { }
+    }
+    @org.junit.Before fun isolateFixture() {
+        scenario = androidx.test.core.app.ActivityScenario.launch(com.flowlynx.MainActivity::class.java)
+        assertTrue("Production startup must finish", awaitCondition(30000) { app.isStartupReady })
+        drainStorage()
+        onMain {
+            app.ensureDefaultWorkspace()
+            originalWorkspace = app.activeWorkspace().id
+            originalOwners = app.workspaces.map { it.id }.toSet()
+            app.createWorkspace("Tab flow fixture", "🧪")
+        }
+    }
+    @org.junit.After fun restoreFixture() {
+        try {
+            if (originalWorkspace == null) return
+            onMain {
+                app.commitPendingDismissals()
+                originalWorkspace?.let { id -> app.workspaces.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let(app::switchToWorkspace) }
+                app.workspaces.filter { it.id !in originalOwners }.map { it.id }.asReversed().forEach {
+                    assertTrue("delete owned fixture", app.deleteWorkspace(it))
+                }
+            }
+            // The gate can become idle before the queued successor snapshots start.
+            // Finish this fixture's actual storage chain before another test replaces
+            // its repository or begins a bounded persistence assertion.
+            drainStorage()
+        } finally {
+            scenario?.close()
+            drainStorage()
+        }
+    }
+
     private class RecordingCallbacks : FlowlynxApp.UiCallbacks {
         @Volatile var focusRequests = 0
         val blockedReasons = mutableListOf<String>()
@@ -80,11 +121,11 @@ class TabFlowsTest {
         onMain { app.ensureDefaultWorkspace() }
         val startWs = intArrayOf(0)
         onMain { startWs[0] = app.workspaceIndex }
-        onMain { app.createWorkspace("CloseProbe", "\uD83E\uDDEA") }
+        onMain { app.createWorkspace("CloseProbe", "\uD83E\uDDEA"); app.createTab(); assertEquals(1, app.visibleTabCount()) }
         val wsId = arrayOfNulls<String>(1)
         onMain { wsId[0] = app.activeWorkspace().id.toString() }
 
-        onMain { app.closeTab(0) }
+        onMain { app.closeTab(0); assertEquals(1, app.pendingDismissCount()); app.commitPendingDismissals() }
         val state = intArrayOf(-1, -1, -1)
         onMain {
             state[0] = app.activeWorkspace().tabs.size
@@ -213,6 +254,7 @@ class TabFlowsTest {
             idA[0] = ws.tabs[ws.tabs.size - 2].id.toString()
             idB[0] = ws.tabs[ws.tabs.size - 1].id.toString()
         }
+        drainStorage() // Finish fixture construction before the snapshot under test.
         onMain { app.persistMetadataSnapshot() }
 
         val repo = app.metadataRepository
@@ -261,13 +303,14 @@ class TabFlowsTest {
         onMain { app.ensureDefaultWorkspace() }
         val startWs = intArrayOf(0)
         onMain { startWs[0] = app.workspaceIndex }
-        onMain { app.createWorkspace("StressProbe", "\uD83E\uDDEA") }
+        onMain { app.createWorkspace("StressProbe", "\uD83E\uDDEA"); app.createTab(); assertEquals(1, app.visibleTabCount()) }
 
         repeat(50) {
             onMain {
                 app.createTab()
                 app.navigate("example.com")
                 app.closeTab(app.activeWorkspace().activeTabIndex)
+                app.commitPendingDismissals()
             }
         }
 

@@ -25,6 +25,14 @@ class CoordinatorHandoffTest {
         instrumentation.runOnMainSync(action)
     }
 
+    private fun drainStorage() = kotlinx.coroutines.runBlocking {
+        var tail: kotlinx.coroutines.Job? = null
+        onMain { tail = FlowlynxApp::class.java.getDeclaredField("pendingDismissStorageTail")
+            .apply { isAccessible = true }.get(app) as? kotlinx.coroutines.Job }
+        tail?.join()
+        app.tabCoordinator.serialized { }
+    }
+
     @Test
     fun defaultWorkspace_seedHandoffLeavesUsableState() {
         onMain { app.ensureDefaultWorkspace() }
@@ -91,39 +99,34 @@ class CoordinatorHandoffTest {
 
     @Test
     fun workspaceLifecycle_createSwitchHandoffWithStaleClamp() {
-        onMain { app.ensureDefaultWorkspace() }
-        val before = intArrayOf(0)
-        onMain { before[0] = app.workspaces.size }
-
-        onMain { app.createWorkspace() }
-        val created = intArrayOf(0, -1)
-        onMain {
-            created[0] = app.workspaces.size
-            created[1] = app.workspaceIndex
+        var original: java.util.UUID? = null
+        var createdId: java.util.UUID? = null
+        try {
+            onMain {
+                app.ensureDefaultWorkspace()
+                original = app.activeWorkspace().id
+                val before = app.workspaces.size
+                val created = app.createWorkspace()
+                createdId = created.id
+                assertEquals(0, created.visibleCount())
+                app.createTab()
+                assertEquals(1, created.visibleCount())
+                assertEquals(before + 1, app.workspaces.size)
+                assertEquals(app.workspaces.lastIndex, app.workspaceIndex)
+                app.switchToWorkspace(app.workspaces.indexOfFirst { it.id == original })
+                assertEquals(original, app.activeWorkspace().id)
+                created.activeTabIndex = 999
+                app.switchToWorkspace(app.workspaces.indexOf(created))
+                assertEquals(created.id, app.activeWorkspace().id)
+                assertTrue(created.activeTabIndex in created.tabs.indices)
+            }
+        } finally {
+            onMain {
+                original?.let { id -> app.workspaces.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let(app::switchToWorkspace) }
+                createdId?.let { assertTrue(app.deleteWorkspace(it)) }
+            }
+            drainStorage()
         }
-        assertEquals(before[0] + 1, created[0])
-        assertEquals(created[0] - 1, created[1])
-
-        onMain { app.switchToWorkspace(0) }
-        val back = intArrayOf(-1)
-        onMain { back[0] = app.workspaceIndex }
-        assertEquals(0, back[0])
-
-        onMain {
-            app.workspaces[created[0] - 1].activeTabIndex = 999
-            app.switchToWorkspace(created[0] - 1)
-        }
-        val clamped = intArrayOf(-1, 0)
-        onMain {
-            clamped[0] = app.workspaceIndex
-            val tabs = app.activeWorkspace().tabs
-            clamped[1] = tabs.size
-            assertTrue(app.activeWorkspace().activeTabIndex in tabs.indices)
-        }
-        assertEquals(created[0] - 1, clamped[0])
-        assertTrue(clamped[1] >= 1)
-
-        onMain { app.switchToWorkspace(0) }
     }
 
     @Test

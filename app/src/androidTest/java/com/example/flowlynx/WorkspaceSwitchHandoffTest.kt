@@ -34,11 +34,16 @@ class WorkspaceSwitchHandoffTest {
         instrumentation.runOnMainSync(action)
     }
 
+    private fun drainStorage() = kotlinx.coroutines.runBlocking {
+        onMainGet { FlowlynxApp::class.java.getDeclaredField("pendingDismissStorageTail")
+            .apply { isAccessible = true }.get(app) as? kotlinx.coroutines.Job }?.join()
+        app.tabCoordinator.serialized { }
+    }
+
     private fun <T> onMainGet(block: () -> T): T {
         val out = arrayOfNulls<Any>(1)
         instrumentation.runOnMainSync {
-            @Suppress("UNCHECKED_CAST")
-            out[0] = block() as Any
+            out[0] = block()
         }
         @Suppress("UNCHECKED_CAST")
         return out[0] as T
@@ -87,92 +92,92 @@ class WorkspaceSwitchHandoffTest {
         return null
     }
 
-    @Test
-    fun switchAcrossResidentReloadEmpty_targets() {
-        onMain { app.ensureDefaultWorkspace() }
-        val startWs = onMainGet { app.workspaceIndex }
-
-        // Probe A: resident target via real navigation (navigate handoff style).
-        onMain { app.createWorkspace("SwitchResident", "\uD83E\uDDEA") }
-        val wsResidentId = onMainGet { app.activeWorkspace().id }
-        val wsResident = onMainGet { app.workspaceIndex }
-        onMain { app.navigate("example.com") }
-        assertTrue(
-            "resident session was not created",
-            awaitCondition { onMainGet { app.activeTabOrNull()?.session } != null },
-        )
-        assertEquals("https://example.com", onMainGet { app.activeTabOrNull()?.currentUrl })
-        val residentTabId = onMainGet { app.activeTabOrNull()!!.id }
-        val residentSession = onMainGet { app.activeTabOrNull()?.session }
-
-        // Probe B: reload target (suspended tab with only a safe URL).
-        onMain { app.createWorkspace("SwitchReload", "\uD83D\uDD01") }
-        val wsReloadId = onMainGet { app.activeWorkspace().id }
-        val wsReload = onMainGet { app.workspaceIndex }
-        onMain {
-            val tab = app.activeTabOrNull()!!
-            tab.currentUrl = "https://example.com/switch-reload"
-            tab.recoveryQuality = RecoveryQuality.RELOAD_ONLY
-            tab.recoveryFallbackUrl = "https://example.com/switch-reload"
-        }
-
-        // Probe C: empty target (zero sessions, URL entry usable).
-        onMain { app.createWorkspace("SwitchEmpty", "\uD83D\uDCED") }
-        val wsEmptyId = onMainGet { app.activeWorkspace().id }
-        val wsEmpty = onMainGet { app.workspaceIndex }
-
-        val previous = app.uiCallbacks
-        val recorder = SwitchRecorder()
-        onMain { app.uiCallbacks = recorder }
-        try {
-            // --- Empty switch: zero sessions, empty card + URL focus. ---
-            onMain { app.switchToWorkspace(wsEmpty) }
-            assertEquals(wsEmpty, onMainGet { app.workspaceIndex })
-            assertNull(onMainGet { app.activeTabOrNull()?.session })
-            assertEquals("", onMainGet { app.activeTabOrNull()?.currentUrl })
-            assertTrue(recorder.emptyShown == true)
-            assertTrue(recorder.focusRequests > 0)
-            assertTrue(onMainGet { app.lastWorkspaceSwitchElapsedMillis } >= 0)
-            assertTrue(
-                onMainGet { app.lastWorkspaceSwitchOutcome } == "workspace-switch:within-150ms" ||
-                    onMainGet { app.lastWorkspaceSwitchOutcome } == "workspace-switch:exceeded-150ms",
-            )
-
-            // --- Reload switch: session created, safe URL kept, honest text. ---
-            onMain { app.switchToWorkspace(wsReload) }
-            assertEquals(wsReload, onMainGet { app.workspaceIndex })
-            assertTrue(onMainGet { app.activeTabOrNull()?.session } != null)
-            assertEquals(
-                "https://example.com/switch-reload",
-                onMainGet { app.activeTabOrNull()?.currentUrl },
-            )
-            assertTrue(recorder.loadingTexts.contains("Reloading page…"))
-            assertTrue(recorder.emptyShown == false)
-            assertTrue(onMainGet { app.lastWorkspaceSwitchElapsedMillis } >= 0)
-
-            // --- Resident switch: same session instance, no reload, live URL kept. ---
-            onMain { app.switchToWorkspace(wsResident) }
-            assertEquals(wsResident, onMainGet { app.workspaceIndex })
-            assertTrue(onMainGet { app.activeTabOrNull()?.session } === residentSession)
-            assertEquals("https://example.com", onMainGet { app.activeTabOrNull()?.currentUrl })
-            assertTrue(recorder.emptyShown == false)
-
-            // --- Round trip: old-session release never closes resident sessions,
-            // --- and the empty target never gains one.
-            onMain { app.switchToWorkspace(wsEmpty) }
-            onMain { app.switchToWorkspace(wsResident) }
-            assertTrue(onMainGet { app.activeTabOrNull()?.session } === residentSession)
-            assertTrue(onMainGet { findTab(residentTabId)?.session } === residentSession)
-            onMain { app.switchToWorkspace(wsEmpty) }
-            assertNull(onMainGet { app.activeTabOrNull()?.session })
-        } finally {
-            onMain { app.uiCallbacks = previous }
-            onMain {
-                runCatching { app.switchToWorkspace(startWs) }
-                runCatching { app.deleteWorkspace(wsResidentId) }
-                runCatching { app.deleteWorkspace(wsReloadId) }
-                runCatching { app.deleteWorkspace(wsEmptyId) }
+    private class Pages : AutoCloseable {
+        private val server = java.net.ServerSocket(0)
+        val base = "http://127.0.0.1:${server.localPort}"
+        private val worker = kotlin.concurrent.thread(isDaemon = true) {
+            while (!server.isClosed) {
+                try { server.accept().use { socket ->
+                    val reader = socket.getInputStream().bufferedReader()
+                    reader.readLine()
+                    while (!reader.readLine().isNullOrEmpty()) { }
+                    val body = "<html><title>Switch fixture ready</title><body>Fixture</body></html>".toByteArray()
+                    socket.getOutputStream().apply {
+                        write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        write(body); flush()
+                    }
+                } } catch (_: Exception) { if (server.isClosed) break }
             }
         }
+        override fun close() { server.close(); worker.join(1000) }
+    }
+
+    @Test
+    fun switchAcrossResidentReloadEmpty_targets() {
+        Pages().use { pages -> androidx.test.core.app.ActivityScenario.launch(com.flowlynx.MainActivity::class.java).use {
+            assertTrue("Startup must finish", awaitCondition(30000) { app.isStartupReady })
+            val original = onMainGet { app.activeWorkspace().id }
+            val created = mutableListOf<UUID>()
+            val previous = app.uiCallbacks
+            try {
+                onMain { app.createWorkspace("SwitchResident", "🧪").also { created.add(it.id) } }
+                val residentIndex = onMainGet { app.workspaceIndex }
+                onMain { app.createTab(); app.navigate("${pages.base}/resident") }
+                assertTrue("resident session was not created", awaitCondition { onMainGet { app.activeTabOrNull()?.session != null } })
+                assertTrue("Real resident document must commit", awaitCondition { onMainGet { app.activeTabOrNull()?.title == "Switch fixture ready" } })
+                val residentId = onMainGet { app.activeTabOrNull()!!.id }
+                val residentSession = onMainGet { app.activeTabOrNull()!!.session }
+                onMain { app.createWorkspace("SwitchReload", "🔁").also { created.add(it.id) } }
+                val reloadIndex = onMainGet { app.workspaceIndex }
+                onMain {
+                    val tab = app.createTab()
+                    tab.currentUrl = "${pages.base}/reload"
+                    tab.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+                    tab.recoveryFallbackUrl = tab.currentUrl
+                }
+                onMain { app.createWorkspace("SwitchEmpty", "📭").also { created.add(it.id) } }
+                val emptyIndex = onMainGet { app.workspaceIndex }
+                val recorder = SwitchRecorder()
+                // Creation selects the empty workspace; exercise a real handoff
+                // into it rather than a same-owner no-op.
+                onMain { app.switchToWorkspace(residentIndex); app.uiCallbacks = recorder }
+                onMain { app.switchToWorkspace(emptyIndex) }
+                assertEquals(emptyIndex, onMainGet { app.workspaceIndex })
+                assertNull(onMainGet { app.activeTabOrNull() })
+                assertEquals(0, onMainGet { app.activeWorkspace().visibleCount() })
+                assertTrue(recorder.emptyShown == true)
+                assertTrue(recorder.focusRequests > 0)
+                assertTrue(onMainGet { app.lastWorkspaceSwitchElapsedMillis } >= 0)
+                assertTrue(onMainGet { app.lastWorkspaceSwitchOutcome } in listOf("workspace-switch:within-150ms", "workspace-switch:exceeded-150ms"))
+                onMain { app.switchToWorkspace(reloadIndex) }
+                assertEquals(reloadIndex, onMainGet { app.workspaceIndex })
+                assertTrue(onMainGet { app.activeTabOrNull()?.session != null })
+                assertEquals("${pages.base}/reload", onMainGet { app.activeTabOrNull()!!.currentUrl })
+                assertTrue(recorder.loadingTexts.contains("Reloading page…"))
+                assertTrue(recorder.emptyShown == false)
+                assertTrue(onMainGet { app.lastWorkspaceSwitchElapsedMillis } >= 0)
+                onMain { app.switchToWorkspace(residentIndex) }
+                assertEquals(residentIndex, onMainGet { app.workspaceIndex })
+                assertTrue(onMainGet { app.activeTabOrNull()?.session } === residentSession)
+                assertEquals("${pages.base}/resident", onMainGet { app.activeTabOrNull()!!.currentUrl })
+                assertTrue(recorder.emptyShown == false)
+                onMain { app.switchToWorkspace(emptyIndex); app.switchToWorkspace(residentIndex) }
+                assertTrue(onMainGet { app.activeTabOrNull()?.session } === residentSession)
+                assertTrue(onMainGet { findTab(residentId)?.session } === residentSession)
+                onMain { app.switchToWorkspace(emptyIndex) }
+                assertNull(onMainGet { app.activeTabOrNull() })
+                assertEquals(0, onMainGet { app.activeWorkspace().visibleCount() })
+            } finally {
+                onMain {
+                    app.uiCallbacks = previous
+                    app.switchToWorkspace(app.workspaces.indexOfFirst { it.id == original })
+                }
+                drainStorage()
+                created.asReversed().forEach { id ->
+                    onMain { assertTrue("Switch fixture deletion", app.deleteWorkspace(id)) }
+                    drainStorage()
+                }
+            }
+        } }
     }
 }

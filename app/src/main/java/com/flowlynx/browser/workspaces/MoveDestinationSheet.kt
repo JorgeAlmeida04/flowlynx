@@ -30,6 +30,7 @@ class MoveDestinationSheet(
     private val titlePrefix: String = "Move",
     private val confirmLabel: String = "Move",
     private val cancelLabel: String = "Cancel",
+    private val isCurrentOwner: () -> Boolean = { true },
 ) : BottomSheetDialogFragment() {
 
     data class DestinationRow(
@@ -77,6 +78,28 @@ class MoveDestinationSheet(
             }
     }
 
+    // Destinations may include private workspace names even for a standard source.
+    // Enforce security on this dialog's own window before its rows compose.
+    override fun onCreateDialog(savedInstanceState: Bundle?): android.app.Dialog =
+        super.onCreateDialog(savedInstanceState).also {
+            it.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
+
+    private var responded = false
+
+    private fun cancelChoice() {
+        if (responded || !isCurrentOwner()) return
+        responded = true
+        onCancel()
+    }
+
+    // Dialog cancellation is user Back/scrim/drag. Programmatic retirement uses
+    // dismiss/remove and does not call onCancel, retaining an unchosen delivery.
+    override fun onCancel(dialog: android.content.DialogInterface) {
+        cancelChoice()
+        super.onCancel(dialog)
+    }
+
     private var selectedId: String? = null
     private var rootLayout: LinearLayout? = null
     private var density: Float = 1f
@@ -93,6 +116,23 @@ class MoveDestinationSheet(
         scroll.addView(root)
         populate()
         return scroll
+    }
+
+    override fun onDestroyView() {
+        // Retained command callbacks may outlive this picker. Release its eager
+        // row tree at retirement rather than retaining all destination controls.
+        rootLayout?.removeAllViews()
+        rootLayout = null
+        super.onDestroyView()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        dialog?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        (dialog as? com.google.android.material.bottomsheet.BottomSheetDialog)?.behavior?.apply {
+            state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+            skipCollapsed = true
+        }
     }
 
     private fun dpToPx(dp: Int): Int = (dp * density).toInt()
@@ -217,7 +257,7 @@ class MoveDestinationSheet(
                 setMargins(0, 0, dpToPx(8), 0)
             }
             setOnClickListener {
-                onCancel()
+                cancelChoice()
                 dismiss()
             }
         }
@@ -230,7 +270,9 @@ class MoveDestinationSheet(
             isEnabled = selectedId != null &&
                 destinations.any { it.workspaceId == selectedId && it.blockReason == null }
             setOnClickListener {
+                if (responded || !isCurrentOwner()) return@setOnClickListener
                 val id = selectedId ?: return@setOnClickListener
+                responded = true
                 onConfirm(id)
                 dismiss()
             }

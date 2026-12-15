@@ -1,3 +1,12 @@
+import com.android.build.api.instrumentation.FramesComputationMode
+import com.android.build.api.instrumentation.InstrumentationScope
+import com.android.build.api.instrumentation.AsmClassVisitorFactory
+import com.android.build.api.instrumentation.InstrumentationParameters
+import com.android.build.api.instrumentation.ClassContext
+import com.android.build.api.instrumentation.ClassData
+import com.flowlynx.build.StripGeckoDebugLogs
+import org.objectweb.asm.ClassVisitor
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -6,6 +15,35 @@ plugins {
 
 val geckoviewChannel =  "stable"
 val geckoviewVersion = "147.0.20260212191108"
+
+abstract class GeckoDebugLogFactory : AsmClassVisitorFactory<InstrumentationParameters.None> {
+    override fun isInstrumentable(classData: ClassData) = StripGeckoDebugLogs.targets(classData.className)
+    override fun createClassVisitor(classContext: ClassContext, nextClassVisitor: ClassVisitor): ClassVisitor =
+        StripGeckoDebugLogs.visitor(nextClassVisitor)
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        variant.instrumentation.transformClassesWith(
+            GeckoDebugLogFactory::class.java, InstrumentationScope.ALL,
+        ) {}
+        variant.instrumentation.setAsmFramesComputationMode(FramesComputationMode.COPY_FRAMES)
+    }
+}
+
+val verifyPackagedGeckoLogs by tasks.registering(Exec::class) {
+    group = "verification"
+    description = "Verify packaged Gecko dependency classes emit no Android verbose/debug logs."
+    dependsOn("assembleDebug", "assembleRelease")
+    commandLine(
+        "python3", rootProject.file("buildSrc/verify_packaged_gecko_logs.py").absolutePath,
+        "--sdk", androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath,
+        "--output", layout.buildDirectory.file("reports/gecko-logging.json").get().asFile.absolutePath,
+        layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile.absolutePath,
+        layout.buildDirectory.file("outputs/apk/release/app-release-unsigned.apk").get().asFile.absolutePath,
+    )
+}
+tasks.named("check") { dependsOn(verifyPackagedGeckoLogs) }
 
 android {
     namespace = "com.flowlynx"
@@ -41,11 +79,13 @@ android {
     buildFeatures {
         compose = true
     }
+    sourceSets.getByName("androidTest").resources.srcDir("src/test/resources")
 }
 
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
+    implementation("androidx.window:window:1.5.0")
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.ui)

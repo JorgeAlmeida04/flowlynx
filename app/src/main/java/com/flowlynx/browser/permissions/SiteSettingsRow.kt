@@ -1,25 +1,17 @@
 package com.flowlynx.browser.permissions
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
-/**
- * Spec 6.3 Site Settings rows: one row per capability with truthful state
- * (Allowed / Blocked / Ask) plus Allow / Block / Reset actions. The dialog
- * owns persistence via [onDecision]: null resets to Ask. Labels only, never
- * origins or URLs.
- */
+/** A complete capability label and one current-choice control; policy is not device cessation. */
 @Composable
 fun SiteSettingsRow(
     securityLabel: String,
@@ -28,56 +20,31 @@ fun SiteSettingsRow(
     modifier: Modifier = Modifier,
     actionsEnabled: Boolean = true,
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(16.dp),
-    ) {
-        Text(
-            text = securityLabel,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(securityLabel, style = MaterialTheme.typography.bodyMedium)
         for (capability in SitePermissions.Capability.entries) {
-            val current = states[capability]
-            val status = when (current) {
-                SitePermissions.Decision.ALLOW -> "Allowed"
-                SitePermissions.Decision.BLOCK -> "Blocked"
+            var choosing by remember { mutableStateOf(false) }
+            val label = SitePermissions.labelFor(capability).replaceFirstChar { it.uppercase() }
+            val status = when (states[capability]) {
+                SitePermissions.Decision.ALLOW -> "Allow"
+                SitePermissions.Decision.BLOCK -> "Block"
                 null -> "Ask"
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = SitePermissions.labelFor(capability).replaceFirstChar { it.uppercase() },
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        text = status,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                TextButton(
-                    onClick = { onDecision(capability, SitePermissions.Decision.ALLOW) },
-                    enabled = actionsEnabled,
-                ) {
-                    Text(text = "Allow")
-                }
-                TextButton(
-                    onClick = { onDecision(capability, SitePermissions.Decision.BLOCK) },
-                    enabled = actionsEnabled,
-                ) {
-                    Text(text = "Block")
-                }
-                TextButton(
-                    onClick = { onDecision(capability, null) },
-                    enabled = actionsEnabled,
-                ) {
-                    Text(text = "Reset")
+            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                FlowRow(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(label, Modifier.fillMaxWidth().padding(vertical = 8.dp), style = MaterialTheme.typography.bodyLarge)
+                    Box {
+                        OutlinedButton(onClick = { choosing = true }, enabled = actionsEnabled,
+                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "$label: $status. Change permission" }) { Text("$status ▾") }
+                        DropdownMenu(expanded = choosing && actionsEnabled, onDismissRequest = { choosing = false }) {
+                            listOf("Ask" to null, "Allow" to SitePermissions.Decision.ALLOW, "Block" to SitePermissions.Decision.BLOCK).forEach { (choice, decision) ->
+                                DropdownMenuItem(text = { Text(choice) }, onClick = { choosing = false; onDecision(capability, decision) })
+                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text("Reset permission") }, onClick = { choosing = false; onDecision(capability, null) })
+                        }
+                    }
                 }
             }
         }

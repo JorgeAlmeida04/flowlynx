@@ -1,5 +1,7 @@
 package com.flowlynx.browser.tabs
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.graphics.Bitmap
 import android.util.LruCache
 import java.util.Collections
@@ -18,19 +20,46 @@ import java.util.UUID
  * `MainActivity.onCreate`), so the byte budget is always preconfigured
  * before the first capture. Private entries are tracked in [privateIds] so
  * [evictAllPrivate] and hard-close [remove] calls drop their references
- * immediately; evicted/replaced bitmaps are recycled on the spot.
+ * immediately; composed images release their immutable references on disposal.
  *
  * The nested [PreviewBudget] plus the pure sizing/status helpers carry no
  * Android calls so the byte-budget eviction math and card-status mapping
  * stay JVM-unit-testable.
  */
 object TabPreviewCache {
+    var revision by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
+
+    /** Native allocations remain charged until completion, even after invalidation.
+     * Duplicate/burst requests coalesce into the existing single global flight.
+     */
+    class CaptureRequests(private val maxInFlight: Int = 1) {
+        private data class Request(val id: UUID, var valid: Boolean = true)
+        private var sequence = 0L
+        private val pending = mutableMapOf<Long, Request>()
+        @Synchronized fun begin(id: UUID): Long? {
+            if (pending.size >= maxInFlight || pending.values.any { it.id == id }) return null
+            return (++sequence).also { pending[it] = Request(id) }
+        }
+        @Synchronized fun isCurrent(id: UUID, token: Long): Boolean = pending[token]?.let { it.id == id && it.valid } == true
+        @Synchronized fun complete(id: UUID, token: Long): Boolean {
+            val request = pending[token] ?: return false
+            if (request.id != id) return false
+            pending.remove(token)
+            return request.valid
+        }
+        @Synchronized fun invalidate(id: UUID) { pending.values.filter { it.id == id }.forEach { it.valid = false } }
+        @Synchronized fun clear() { pending.values.forEach { it.valid = false } }
+        @Synchronized fun inFlightCount(): Int = pending.size
+    }
+    val captureRequests = CaptureRequests()
+
 
     /** Fixed RAM budget for all cached previews (standard + private). */
     const val MAX_PREVIEW_BUDGET_BYTES: Int = 12 * 1024 * 1024
 
     /** Captures are downscaled so the longest edge fits this (px). */
-    const val PREVIEW_MAX_DIM_PX: Int = 512
+    const val PREVIEW_MAX_DIM_PX: Int = 1600
 
     /** ARGB_8888 bytes per pixel used for budget math. */
     const val PREVIEW_BYTES_PER_PX: Int = 4
@@ -194,10 +223,9 @@ object TabPreviewCache {
                             } catch (_: Exception) {
                             }
                         }
-                        try {
-                            if (oldValue !== newValue) oldValue?.recycle()
-                        } catch (_: Exception) {
-                        }
+                        // A composed card may still own this immutable bitmap for a frame.
+                        // Drop cache ownership; let GC reclaim it after the UI releases it.
+                        revision++
                     }
                 }
             } else {
@@ -228,6 +256,7 @@ object TabPreviewCache {
         if (isPrivate) privateIds.add(tabId)
         return try {
             cache.put(tabId, bitmap)
+            revision++
             true
         } catch (_: Exception) {
             try {
@@ -254,8 +283,10 @@ object TabPreviewCache {
 
     fun hasPreview(tabId: UUID): Boolean = get(tabId) != null
 
-    /** Drop one hard-closed tab's reference immediately (evicted bitmap recycled). */
+    /** Drop one closed/moved tab and invalidate any in-flight capture immediately. */
     fun remove(tabId: UUID) {
+        captureRequests.invalidate(tabId)
+        revision++
         try {
             privateIds.remove(tabId)
         } catch (_: Exception) {
@@ -268,6 +299,8 @@ object TabPreviewCache {
 
     /** Drop every private preview reference (private-workspace close). */
     fun evictAllPrivate() {
+        captureRequests.clear()
+        revision++
         val ids: List<UUID> = try {
             ArrayList(privateIds)
         } catch (_: Exception) {
@@ -285,8 +318,10 @@ object TabPreviewCache {
         }
     }
 
-    /** Test/support escape hatch: drop all references (bitmaps recycled). */
+    /** Test/support escape hatch: drop cache references and invalidate all in-flight captures. */
     fun clear() {
+        captureRequests.clear()
+        revision++
         try {
             privateIds.clear()
         } catch (_: Exception) {
@@ -296,6 +331,8 @@ object TabPreviewCache {
         } catch (_: Exception) {
         }
     }
+
+    fun configuredBudgetBytes(): Int = store?.maxSize() ?: MAX_PREVIEW_BUDGET_BYTES
 
     fun snapshotBytes(): Int = try {
         store?.size() ?: 0

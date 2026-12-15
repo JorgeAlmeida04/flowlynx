@@ -651,7 +651,7 @@ class BrowsingDataPurgeFlowsTest {
         assumeTrue(boundary != null && base != null)
         ActivityScenario.launch(MainActivity::class.java).use {
             await("Startup failed") { app.isStartupReady }
-            main { app.createWorkspace("Purge restart affected", "🌐") }
+            main { app.createWorkspace("Purge restart affected", "🌐"); app.createTab(); assertEquals(1, app.activeWorkspace().visibleCount()) }
             val owner = main { app.activeWorkspace() }
             val tab = main { app.activeTab() }
             for (path in listOf("purge-a", "purge-b")) {
@@ -663,7 +663,7 @@ class BrowsingDataPurgeFlowsTest {
             await("Native snapshot missing") { main { tab.latestStateCopy != null } }
             main { app.requestCheckpoint(tab) }
             await("Native checkpoint did not commit") { main { tab.checkpointRevision > 0 } }
-            main { app.createWorkspace("Purge restart unaffected", "🌐") }
+            main { app.createWorkspace("Purge restart unaffected", "🌐"); app.createTab(); assertEquals(1, app.activeWorkspace().visibleCount()) }
             val control = main { app.activeTab() }
             main { (app.uiCallbacks as MainActivity).onGoCLicked("$base/purge-control") }
             await("Unaffected real Gecko control failed") { main { control.title == "Checkpoint /purge-control" } }
@@ -887,7 +887,7 @@ class BrowsingDataPurgeFlowsTest {
     @Test fun globalTargetIncludesOwnersOpenedWhileEngineClearsWithExactFlags() = fixture { f ->
         lateinit var created: Workspace
         var flags = 0L
-        main { app.purgeEngineClear = { received -> flags = received; withContext(Dispatchers.Main) { created = app.createWorkspace("During engine", "🌐"); app.navigate("https://blocked.invalid"); assertTrue(created.tabs.single().currentUrl.isEmpty()); assertNull(created.tabs.single().session) }; true } }
+        main { app.purgeEngineClear = { received -> flags = received; withContext(Dispatchers.Main) { created = app.createWorkspace("During engine", "🌐"); app.createTab(); assertEquals(1, created.visibleCount()); app.navigate("https://blocked.invalid"); assertTrue(created.tabs.single().currentUrl.isEmpty()); assertNull(created.tabs.single().session) }; true } }
         assertTrue(purge(setOf(BrowsingDataPurge.Category.CACHE), all = true)); drain()
         assertEquals(BrowsingDataPurge.ENGINE_ALL_CACHES, flags)
         assertEquals("https://purge.invalid/history", f.tabs[0].currentUrl); assertEquals("https://control.invalid/keep", f.other.tabs.single().currentUrl)
@@ -1006,6 +1006,8 @@ class BrowsingDataPurgeFlowsTest {
             val owners = main { listOf(app.createPrivateWorkspace("Probe one", "🔒"), app.createPrivateWorkspace("Probe two", "🔒")) }
             val titles = arrayOf("", "")
             val sessions = main { owners.mapIndexed { index, owner ->
+                app.switchToWorkspace(app.workspaces.indexOf(owner))
+                app.createTab(); assertEquals(1, owner.visibleCount())
                 app.createNewSession(owner.id, owner.tabs.single(), true).apply {
                     contentDelegate = object : GeckoSession.ContentDelegate { override fun onTitleChange(session: GeckoSession, title: String?) { titles[index] = title ?: "" } }
                     loadUri(pages.base + if (index == 0) "/seed/first" else "/seed/second")
@@ -1069,6 +1071,7 @@ class BrowsingDataPurgeFlowsTest {
             app.purgeEngineClear = { true }
             app.purgeBoundary = { if (it == "before-marker-removal") withContext(Dispatchers.Main) {
                 created = app.createWorkspace("During removal", "🌐")
+                app.createTab(); assertEquals(1, created.visibleCount())
                 app.navigate("https://guard-control.invalid")
                 assertTrue(created.tabs.single().currentUrl.isEmpty()); assertNull(created.tabs.single().session)
                 assertTrue(created.id in (field("purgingWorkspaceIds") as Set<*>))
@@ -1111,6 +1114,7 @@ class BrowsingDataPurgeFlowsTest {
             val owners = listOf(f.owner, f.other)
             val titles = arrayOf("", "")
             val sessions = main { owners.mapIndexed { index, owner ->
+                assertTrue("standard purge fixture is already populated", owner.visibleCount() > 0)
                 app.createNewSession(owner.id, owner.tabs.first(), false).also { session ->
                     owner.tabs.first().session = session
                     session.contentDelegate = object : GeckoSession.ContentDelegate {

@@ -37,6 +37,24 @@ class SessionCheckpointSanitizerTest {
             (sanitize(checkpoint.sanitizedState) as SessionCheckpointSanitizer.Result.Allowed).checkpoint.sanitizedState)
     }
 
+    @Test fun selectedSearchHistoryHasSeparateSafeFallbackAndRamDocumentIdentity() {
+        val raw = """{"history":{"entries":[
+            {"url":"https://duckduckgo.com/?q=compose+tabs","title":"query title","formdata":"discard"},
+            {"url":"https://www.google.com/search?q=token%3Dsynthetic"},
+            {"url":"https://www.startpage.com/sp/search?query=caf%C3%A9"}],"index":1}}"""
+        val checkpoint = (sanitize(raw) as SessionCheckpointSanitizer.Result.Allowed).checkpoint
+        assertEquals("https://duckduckgo.com", checkpoint.safeFallbackUrl)
+        assertEquals("https://duckduckgo.com/?q=compose%20tabs", checkpoint.recoveryUrl)
+        assertEquals("https://duckduckgo.com/?q=compose+tabs", checkpoint.sourceDocumentUrl)
+        assertFalse(checkpoint.sanitizedState.contains("synthetic"))
+        assertFalse(checkpoint.sanitizedState.contains("formdata"))
+        assertFalse(checkpoint.sanitizedState.contains("title"))
+        assertTrue(checkpoint.sanitizedState.contains("https://www.google.com/search"))
+        assertTrue(checkpoint.sanitizedState.contains("query=caf%C3%A9"))
+        assertEquals(checkpoint.sanitizedState,
+            (sanitize(checkpoint.sanitizedState) as SessionCheckpointSanitizer.Result.Allowed).checkpoint.sanitizedState)
+    }
+
     @Test fun unsafeCurrentDoesNotTransferPositionToAnotherPage() {
         assertTrue(sanitize(fixture(2)) is SessionCheckpointSanitizer.Result.ReloadOnly)
     }

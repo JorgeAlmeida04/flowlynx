@@ -1,6 +1,5 @@
 package com.flowlynx.browser.recovery
 
-import com.flowlynx.browser.storage.SafeNavigationUrl
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -29,7 +28,7 @@ import java.util.UUID
 class RecoveryStorage(
     private val sessionsDir: File,
     private val crypto: CryptoProvider,
-    private val policyVersion: Int = SafeNavigationUrl.POLICY_VERSION,
+    private val policyVersion: Int = RecoveryDestinationPolicy.POLICY_VERSION,
     private val engineBuild: String = SessionCheckpointSanitizer.SUPPORTED_ENGINE_BUILD,
 ) {
 
@@ -52,6 +51,7 @@ class RecoveryStorage(
         data class Hit(
             val sanitizedState: String,
             val safeFallbackUrl: String,
+            val recoveryUrl: String,
             val tabId: String,
             val workspaceId: String,
             val revision: Long,
@@ -112,6 +112,11 @@ class RecoveryStorage(
         if (!isValidTabId(tabId)) return CommitResult.Rejected("bad-tab-id")
         if (sanitizedState.isBlank()) return CommitResult.Rejected("empty-state")
         if (!isLive()) return CommitResult.Rejected("stale")
+        // No caller can bypass the allowlist, even with an authenticated envelope.
+        val root = RecoveryJson.parseObject(sanitizedState) ?: return CommitResult.Rejected("schema")
+        val validated = SessionCheckpointSanitizer.sanitizeParsed(root) as? SessionCheckpointSanitizer.Result.Allowed
+            ?: return CommitResult.Rejected("schema")
+        if (validated.checkpoint.sanitizedState != sanitizedState) return CommitResult.Rejected("unsafe-state")
 
         val aadBytes = aad(ENVELOPE_VERSION, policyVersion, engineBuild, tabId, workspaceId, revision)
         val payload = try {
@@ -249,7 +254,7 @@ class RecoveryStorage(
             return LoadResult.Miss("corrupt")
         }
         // Re-derive the safe fallback from the decrypted checkpoint; the
-        // stored file never carries full URLs, titles, or credentials.
+        // only encrypted history can carry approved search terms.
         val root = RecoveryJson.parseObject(sanitizedState) ?: return LoadResult.Miss("corrupt")
         val sanitized = SessionCheckpointSanitizer.sanitizeParsed(root) as? SessionCheckpointSanitizer.Result.Allowed
             ?: return LoadResult.Miss("schema")
@@ -259,6 +264,7 @@ class RecoveryStorage(
         return LoadResult.Hit(
             sanitizedState = sanitizedState,
             safeFallbackUrl = fallback,
+            recoveryUrl = sanitized.checkpoint.recoveryUrl,
             tabId = storedTab,
             workspaceId = storedWs,
             revision = storedGen,

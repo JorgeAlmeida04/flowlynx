@@ -2,24 +2,30 @@ package com.example.flowlynx
 
 import android.content.Intent
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.flowlynx.R
+import com.flowlynx.browser.toolbar.ChromeTestTags
 import com.flowlynx.browser.toolbar.ToolbarFragment
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.textfield.TextInputEditText
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Best-effort coverage for the toolbar pending-flush/dedup logic:
- * pre-view updates buffer instead of crashing, and once attached the
- * duplicate URL update is deduped while buttons reflect the latest state.
+ * Best-effort coverage for the toolbar state updates:
+ * pre-view updates succeed without crashing, and once attached the
+ * duplicate URL update is deduped while Compose state reflects the latest values.
  */
 @RunWith(AndroidJUnit4::class)
 class ToolbarPendingTest {
+    @get:Rule
+    val compose = createEmptyComposeRule()
 
     @Test
     fun preViewUpdates_bufferWithoutCrashing() {
@@ -43,25 +49,26 @@ class ToolbarPendingTest {
                 holder[0] = activity.supportFragmentManager
                     .findFragmentById(R.id.toolbar_fragment) as? ToolbarFragment
             }
-            val toolbar = holder[0] ?: return
+            assertNotNull("Production toolbar must be attached", holder[0])
+            val toolbar = requireNotNull(holder[0])
             var waited = 0
             while (toolbar.view == null && waited < 50) {
                 Thread.sleep(100)
                 waited++
             }
-            if (toolbar.view == null) return
+            assertNotNull("Production toolbar view must be attached", toolbar.view)
             val observed = arrayOfNulls<String>(2)
             instrumentation.runOnMainSync {
                 toolbar.updateUrlText("https://example.com")
                 toolbar.updateUrlText("https://example.com")
                 toolbar.updateToolbarButtons("\uD83D\uDCBC", 2)
-                observed[0] = toolbar.view
-                    ?.findViewById<TextInputEditText>(R.id.url_bar)?.text?.toString()
-                observed[1] = toolbar.view
-                    ?.findViewById<MaterialButton>(R.id.btn_tabs)?.text?.toString()
+                observed[0] = toolbar.currentUrlText()
+                observed[1] = toolbar.currentTabCount().toString()
             }
             assertEquals("https://example.com", observed[0])
             assertEquals("2", observed[1])
+            compose.waitForIdle()
+            compose.onNodeWithTag(ChromeTestTags.BTN_MENU).assertExists()
         } finally {
             activity.finish()
         }

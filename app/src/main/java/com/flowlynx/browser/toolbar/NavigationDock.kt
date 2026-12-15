@@ -59,7 +59,9 @@ import com.flowlynx.R
 import com.flowlynx.browser.storage.AppPreferences
 
 /**
- * Adaptive navigation surface (spec 3.1): a 64 dp bottom dock below 600 dp
+ * Legacy dock primitives retained for gesture/configuration compatibility.
+ * UX-COMPACT-01 production chrome lives in CompactChrome and ToolbarFragment.
+ * Original adaptive navigation surface (spec 3.1): a 64 dp bottom dock below 600 dp
  * and a left/right vertical sidebar at or above 600 dp. Both reuse the
  * existing workspace/tab/move/navigation commands; Back/Forward enabled
  * state always derives from the navigation delegate.

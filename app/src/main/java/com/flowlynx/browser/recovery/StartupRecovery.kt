@@ -243,19 +243,24 @@ object StartupRecovery {
         /** Suspended standard tab with checkpoint: async checkpoint restore. */
         data object CheckpointRestore : WorkspaceSwitchRestore
 
-        /** Suspended tab with only a safe URL (always the private path): honest reload. */
+        /** Validated live RAM URL, or a reduced durable fallback (also the private path). */
         data class Reload(val safeUrl: String) : WorkspaceSwitchRestore
 
         /** No tab or no safe URL: empty recovery with URL input, zero sessions. */
         data object Empty : WorkspaceSwitchRestore
     }
 
+    /** Excluded query/fragment state remains RAM-only; approved searches can use checkpoints. */
+    internal fun requiresLiveAddressReload(currentUrl: String): Boolean =
+        com.flowlynx.browser.storage.ExternalIntentRouting.validateExternalUrl(currentUrl)
+            ?.let { RecoveryDestinationPolicy.requiresLiveReload(it) } == true
+
     /**
      * Decide the workspace-switch branch. Resident targets attach without
      * reload; private targets never take the checkpoint path (safe-URL reload
      * or empty); standard suspended targets prefer checkpoint restore, else
-     * safe-URL reload, else empty. No history/scroll/form/query is ever
-     * transferred: the caller only uses the target's own safe URL.
+     * validated current RAM URL reload, else its reduced durable fallback, else empty.
+     * This is the target's own address; no other workspace's engine state is restored.
      */
     fun decideWorkspaceSwitch(
         hasTab: Boolean,
@@ -268,8 +273,9 @@ object StartupRecovery {
     ): WorkspaceSwitchRestore {
         if (!hasTab) return WorkspaceSwitchRestore.Empty
         if (hasSession) return WorkspaceSwitchRestore.Resident
-        val safe = SafeNavigationUrl.revalidate(currentUrl.ifEmpty { null })
+        val safe = com.flowlynx.browser.storage.ExternalIntentRouting.validateExternalUrl(currentUrl)
             ?: SafeNavigationUrl.revalidate(fallbackUrl.ifEmpty { null })
+        if (safe != null && requiresLiveAddressReload(currentUrl)) return WorkspaceSwitchRestore.Reload(safe)
         if (isPrivate) {
             return if (safe != null) WorkspaceSwitchRestore.Reload(safe)
             else WorkspaceSwitchRestore.Empty

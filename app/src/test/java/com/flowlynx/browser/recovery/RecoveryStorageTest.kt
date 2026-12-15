@@ -208,7 +208,7 @@ class RecoveryStorageTest {
     @Test
     fun authenticatedButUnsupportedPayloadIsRejected() {
         val store = storage(Files.createTempDirectory("sessions").toFile(), FakeAesGcm())
-        store.commit(TAB_A, "ws", 1, false, """{"history":[{"url":"https://example.com/a"}]}""")
+        assertTrue(store.commit(TAB_A, "ws", 1, false, """{"history":[{"url":"https://example.com/a"}]}""") is RecoveryStorage.CommitResult.Rejected)
         assertTrue(store.load(TAB_A, "ws", 1) is RecoveryStorage.LoadResult.Miss)
     }
 
@@ -263,6 +263,62 @@ class RecoveryStorageTest {
         val raw = expected.readText()
         assertTrue(!raw.contains("https://example.com/a"))
     }
+    @Test fun eligibleSearchIsEncryptedButFallbackRemainsQueryFreeAndOldPolicyMisses() {
+        val dir = Files.createTempDirectory("search-recovery").toFile()
+        val crypto = FakeAesGcm()
+        val store = storage(dir, crypto)
+        val destination = "https://www.google.com/search?q=compose%20tabs"
+        val state = """{"history":{"entries":[{"url":"$destination"}],"index":1}}"""
+        assertTrue(store.commit(TAB_A, "ws", 1, false, state) is RecoveryStorage.CommitResult.Committed)
+        val hit = store.load(TAB_A, "ws", 1) as RecoveryStorage.LoadResult.Hit
+        assertEquals(destination, hit.recoveryUrl)
+        assertEquals("https://www.google.com/search", hit.safeFallbackUrl)
+        val disk = store.stateFile(TAB_A).readText()
+        for (payload in listOf(destination, "compose", "search?q", "formdata", "cookies")) assertFalse(disk.contains(payload))
+        assertTrue(RecoveryStorage(dir, crypto, policyVersion = 1).load(TAB_A, "ws", 1) is RecoveryStorage.LoadResult.Miss)
+        // Even valid GCM cannot authenticate a transplanted policy value.
+        val envelope = RecoveryJson.parseObject(disk)!!
+        store.stateFile(TAB_A).writeText(RecoveryJson.stringify(envelope + ("policy" to 1)))
+        assertTrue(RecoveryStorage(dir, crypto, policyVersion = 1).load(TAB_A, "ws", 1) is RecoveryStorage.LoadResult.Miss)
+    }
+
+    @Test fun coldExplicitDefaultPortMetadataMatchesCanonicalEncryptedSearch() {
+        val store = storage(Files.createTempDirectory("default-port").toFile(), FakeAesGcm())
+        val destination = "https://www.google.com/search?q=compose"
+        val state = """{"history":{"entries":[{"url":"$destination"}],"index":1}}"""
+        assertTrue(store.commit(TAB_A, "ws", 1, false, state) is RecoveryStorage.CommitResult.Committed)
+        val hydrated = StartupRecovery.hydrateTab(TAB_A, "https://www.google.com:443/search", true)!!
+        val hit = store.load(TAB_A, "ws", 1) as RecoveryStorage.LoadResult.Hit
+        assertTrue(RecoveryDestinationPolicy.matchesCheckpoint(hydrated.currentUrl, hit.recoveryUrl))
+    }
+
+    @Test fun writeAndReadIndependentlyRejectUnsafeOrNoncanonicalAuthenticatedState() {
+        val dir = Files.createTempDirectory("search-validation").toFile()
+        val crypto = FakeAesGcm()
+        val store = storage(dir, crypto)
+        for (destination in listOf(
+            "https://www.google.com/search?q=compose+tabs",
+            "https://www.google.com/search?q=Bearer%20synthetic",
+            "https://www.google.com/search?q=compose&start=10",
+            "https://custom.example/search?q=compose",
+        )) {
+            val state = """{"history":{"entries":[{"url":"$destination"}],"index":1}}"""
+            assertTrue(store.commit(TAB_A, "ws", 1, false, state) is RecoveryStorage.CommitResult.Rejected)
+            assertFalse(store.stateFile(TAB_A).exists())
+            val payload = crypto.encrypt(state.toByteArray(), RecoveryStorage.aad(RecoveryStorage.ENVELOPE_VERSION,
+                RecoveryDestinationPolicy.POLICY_VERSION, SessionCheckpointSanitizer.SUPPORTED_ENGINE_BUILD, TAB_A, "ws", 1))
+            val envelope = linkedMapOf<String, Any?>(
+                "v" to RecoveryStorage.ENVELOPE_VERSION, "policy" to RecoveryDestinationPolicy.POLICY_VERSION,
+                "engine" to SessionCheckpointSanitizer.SUPPORTED_ENGINE_BUILD, "tab" to TAB_A, "ws" to "ws", "revision" to 1,
+                "nonce" to java.util.Base64.getEncoder().encodeToString(payload.nonce),
+                "data" to java.util.Base64.getEncoder().encodeToString(payload.ciphertext),
+            )
+            store.stateFile(TAB_A).writeText(RecoveryJson.stringify(envelope))
+            assertTrue(store.load(TAB_A, "ws", 1) is RecoveryStorage.LoadResult.Miss)
+            store.stateFile(TAB_A).delete()
+        }
+    }
+
     @Test fun deletionRequiresTemporaryAbsenceAndIsIdempotent() {
         val dir = Files.createTempDirectory("purge").toFile()
         val store = storage(dir, FakeAesGcm())

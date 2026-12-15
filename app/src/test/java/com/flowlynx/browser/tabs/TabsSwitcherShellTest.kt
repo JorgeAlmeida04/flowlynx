@@ -271,8 +271,8 @@ class TabsSwitcherShellTest {
 
     @Test
     fun previewScaling_boundsLongestEdgeAndKeepsAspect() {
-        assertEquals(512 to 256, TabPreviewCache.scaledDimensions(1024, 512))
-        assertEquals(256 to 512, TabPreviewCache.scaledDimensions(512, 1024))
+        assertEquals(1024 to 512, TabPreviewCache.scaledDimensions(1024, 512))
+        assertEquals(512 to 1024, TabPreviewCache.scaledDimensions(512, 1024))
         assertEquals(300 to 200, TabPreviewCache.scaledDimensions(300, 200))
         assertEquals(0 to 0, TabPreviewCache.scaledDimensions(0, 200))
         assertEquals(0 to 0, TabPreviewCache.scaledDimensions(200, -5))
@@ -455,7 +455,7 @@ class TabsSwitcherShellTest {
         )
         // Reset notice present with account + param-removal copy.
         assertTrue(WorkspaceManager.MOVE_RESET_NOTICE.contains("account"))
-        assertTrue(WorkspaceManager.MOVE_RESET_NOTICE.contains("URL parameters are removed"))
+        assertTrue(WorkspaceManager.MOVE_RESET_NOTICE.contains("the current address is kept"))
         // Eligible destinations exclude the private-to-standard target.
         val candidates = listOf(
             WorkspaceManager.MoveDestinationInput("src", "Source", "💼", false),

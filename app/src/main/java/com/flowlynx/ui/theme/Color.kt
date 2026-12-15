@@ -1,25 +1,26 @@
 package com.flowlynx.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import com.flowlynx.browser.workspaces.WorkspaceTheme
 
-val Purple80 = Color(0xFFD0BCFF)
-val PurpleGrey80 = Color(0xFFCCC2DC)
-val Pink80 = Color(0xFFEFB8C8)
+/** V4 Indigo Bloom default fallback colors (light). */
+val IndigoBloomLightPrimary = Color(WorkspaceTheme.INDIGO_BLOOM.light.primary)
+val IndigoBloomLightOnPrimary = Color(WorkspaceTheme.INDIGO_BLOOM.light.onPrimary)
+val IndigoBloomLightPrimaryContainer = Color(WorkspaceTheme.INDIGO_BLOOM.light.primaryContainer)
+val IndigoBloomLightOnPrimaryContainer = Color(WorkspaceTheme.INDIGO_BLOOM.light.onPrimaryContainer)
+val IndigoBloomLightSurface = Color(WorkspaceTheme.INDIGO_BLOOM.light.surface)
 
-val Purple40 = Color(0xFF6650a4)
-val PurpleGrey40 = Color(0xFF625b71)
-val Pink40 = Color(0xFF7D5260)
+/** V4 Indigo Bloom default fallback colors (dark). */
+val IndigoBloomDarkPrimary = Color(WorkspaceTheme.INDIGO_BLOOM.dark.primary)
+val IndigoBloomDarkOnPrimary = Color(WorkspaceTheme.INDIGO_BLOOM.dark.onPrimary)
+val IndigoBloomDarkPrimaryContainer = Color(WorkspaceTheme.INDIGO_BLOOM.dark.primaryContainer)
+val IndigoBloomDarkOnPrimaryContainer = Color(WorkspaceTheme.INDIGO_BLOOM.dark.onPrimaryContainer)
+val IndigoBloomDarkSurface = Color(WorkspaceTheme.INDIGO_BLOOM.dark.surface)
 
-/** Signature Purple fallback: inherited theme when dynamic palettes are unavailable. */
-val SignaturePurpleLight = Color(0xFF7B2CBF)
-val SignaturePurpleLightContainer = Color(0xFFEAD9FB)
-val SignaturePurpleLightOn = Color(0xFFFFFFFF)
-val SignaturePurpleDark = Color(0xFFD0BCFF)
-val SignaturePurpleDarkContainer = Color(0xFF4F378B)
-val SignaturePurpleDarkOn = Color(0xFF381E72)
-
-/** Private graphite-purple secure identity: always distinct from standard chrome. */
-val PrivateLightSurface = Color(0xFFF4EFFC)
-val PrivateLightPrimary = Color(0xFF65558F)
-val PrivateDarkSurface = Color(0xFF14111D)
-val PrivateDarkPrimary = Color(0xFFCFBCFF)
+/** V4 Obsidian-Violet always-dark Private Mode identity tokens. */
+val PrivateObsidianPrimary = Color(WorkspaceTheme.OBSIDIAN_VIOLET_PRIVATE.primary)
+val PrivateObsidianOnPrimary = Color(WorkspaceTheme.OBSIDIAN_VIOLET_PRIVATE.onPrimary)
+val PrivateObsidianPrimaryContainer = Color(WorkspaceTheme.OBSIDIAN_VIOLET_PRIVATE.primaryContainer)
+val PrivateObsidianOnPrimaryContainer = Color(WorkspaceTheme.OBSIDIAN_VIOLET_PRIVATE.onPrimaryContainer)
+val PrivateObsidianSurface = Color(WorkspaceTheme.OBSIDIAN_VIOLET_PRIVATE.surface)
+val PrivateObsidianOutlineVariant = Color(WorkspaceTheme.OBSIDIAN_VIOLET_PRIVATE.outlineVariant)

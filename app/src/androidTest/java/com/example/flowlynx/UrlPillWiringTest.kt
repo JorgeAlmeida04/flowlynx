@@ -2,25 +2,33 @@ package com.example.flowlynx
 
 import android.content.Intent
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.flowlynx.R
+import com.flowlynx.browser.toolbar.ChromeTestTags
 import com.flowlynx.browser.toolbar.ToolbarFragment
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.textfield.TextInputEditText
-import org.junit.Assert.assertEquals
+import com.flowlynx.browser.toolbar.UrlPill
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Framework wiring for the spec 3.2 URL pill: the collapsed pill shows the
+ * Framework wiring for the pure-Compose URL pill: the collapsed pill shows the
  * origin domain (never the full query-bearing URL), the editor stays out of
- * saved state, and the lock/info target is present and clickable.
+ * saved state, and the lock/shield target is present and clickable.
  */
 @RunWith(AndroidJUnit4::class)
 class UrlPillWiringTest {
+    @get:Rule
+    val compose = createEmptyComposeRule()
 
     @Test
     fun collapsedPill_showsDomainEditorVolatileAndSecurityClickable() {
@@ -35,30 +43,29 @@ class UrlPillWiringTest {
                 holder[0] = activity.supportFragmentManager
                     .findFragmentById(R.id.toolbar_fragment) as? ToolbarFragment
             }
-            val toolbar = holder[0] ?: return
+            val toolbar = requireNotNull(holder[0])
             var waited = 0
             while (toolbar.view == null && waited < 50) {
                 Thread.sleep(100)
                 waited++
             }
-            if (toolbar.view == null) return
-            val observed = arrayOfNulls<String>(1)
-            val flags = BooleanArray(3)
+            assertTrue("Production toolbar must be attached", toolbar.view != null)
+            var viewSaveEnabled = true
             instrumentation.runOnMainSync {
+                toolbar.cancelExpandedInput()
+                toolbar.revealControls()
                 toolbar.updateUrlText("https://example.com/a?q=secret#frag")
-                observed[0] = toolbar.view
-                    ?.findViewById<MaterialButton>(R.id.url_pill)?.text?.toString()
-                flags[0] = toolbar.view
-                    ?.findViewById<TextInputEditText>(R.id.url_bar)?.isSaveEnabled == true
-                val security = toolbar.view
-                    ?.findViewById<MaterialButton>(R.id.btn_security)
-                flags[1] = security != null
-                flags[2] = security?.isClickable == true
+                viewSaveEnabled = toolbar.view?.isSaveEnabled == true
             }
-            assertEquals("example.com", observed[0])
-            assertFalse(flags[0])
-            assertTrue(flags[1])
-            assertTrue(flags[2])
+            compose.waitForIdle()
+            compose.onNodeWithTag(ChromeTestTags.URL_PILL)
+                .assertIsDisplayed()
+                .assertTextEquals("example.com")
+            assertFalse(viewSaveEnabled)
+            assertFalse(UrlPill.shouldPersistInputInSavedState())
+            compose.onNodeWithTag(ChromeTestTags.BTN_SECURITY)
+                .assertIsDisplayed()
+                .assert(hasClickAction())
         } finally {
             activity.finish()
         }

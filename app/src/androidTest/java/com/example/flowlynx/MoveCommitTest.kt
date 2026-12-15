@@ -53,7 +53,21 @@ class MoveCommitTest {
     private fun setRepository(repository: MetadataRepository) {
         FlowlynxApp::class.java.getDeclaredField("metadataRepository").apply { isAccessible = true }.set(app, repository)
     }
-    private fun drain() = runBlocking { app.tabCoordinator.serialized { } }
+    private fun drain() {
+        var phase = "queued storage"
+        try {
+            runBlocking {
+                kotlinx.coroutines.withTimeout(20000) {
+                    main { FlowlynxApp::class.java.getDeclaredField("pendingDismissStorageTail")
+                        .apply { isAccessible = true }.get(app) as? kotlinx.coroutines.Job }?.join()
+                    phase = "coordinator gate"
+                    app.tabCoordinator.serialized { }
+                }
+            }
+        } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
+            throw AssertionError("Move fixture timed out draining $phase", error)
+        }
+    }
     private fun move(source: Tab, destination: Workspace): Boolean = runBlocking {
         withContext(Dispatchers.Main) {
             app.moveOneTabToWorkspace(source.id, app.workspaces.indexOf(destination))
@@ -77,24 +91,35 @@ class MoveCommitTest {
             val name = "move-${UUID.randomUUID()}.db"
             val db = Room.databaseBuilder(context, BrowserDatabase::class.java, name).build()
             val repository = MetadataRepository(db.browserDao())
+            var fixture: Fixture? = null
+            try {
             main {
                 setRepository(repository)
                 FlowlynxApp::class.java.getDeclaredField("appPreferences").apply { isAccessible = true }.set(app, preferences)
+                // This temporary repository owns only synthetic fixture rows.
+                // Keep existing owners in RAM for restoration, rather than
+                // copying the device's entire collection into every test DB.
+                originalOwners.flatMap { it.tabs }.forEach { it.session?.setActive(false) }
+                app.workspaces.clear()
+                app.workspaceIndex = 0
             }
             val sourceOwner = main { app.createWorkspace("Move source", "🌐") }
-            val source = main { app.activeTab().also {
+            val source = main { app.createTab().also {
                 it.currentUrl = "https://move.invalid/a%3Fb%23c%20d%2Fe/%C3%A9%25?secret=value#route"
+                it.recoveryQuality = com.flowlynx.browser.recovery.RecoveryQuality.RELOAD_ONLY
+                it.recoveryFallbackUrl = "https://move.invalid/a%3Fb%23c%20d%2Fe/%C3%A9%25"
                 it.isSharedPinned = true
                 it.desktopSite = !app.desktopSiteDefault
             } }
             val destination = main { app.createWorkspace("Move destination", "🌐") }
             drain()
-            val fixture = Fixture(name, db, repository, sourceOwner, destination, source)
-            try { block(fixture) } finally {
+            fixture = Fixture(name, db, repository, sourceOwner, destination, source)
+            block(fixture)
+            } finally {
                 app.moveCleanupBoundary = null
                 app.moveAfterCommitBoundary = null
                 app.moveNavigationBoundary = null
-                drain()
+                try { drain() } finally {
                 main {
                     app.workspaces.filter { it !in originalOwners }.flatMap { it.tabs }.forEach { tab ->
                         runCatching { tab.session?.setActive(false) }
@@ -109,10 +134,11 @@ class MoveCommitTest {
                 }
                 preferencesScope.cancel()
                 preferencesFile.delete()
-                fixture.database.close()
+                (fixture?.database ?: db).close()
                 context.deleteDatabase(name)
                 assertEquals("Move fixtures must leave production pointers unchanged", originalPointer,
                     runBlocking { originalPreferences.activeWorkspaceId.first() })
+                }
             }
         }
     }
@@ -122,6 +148,161 @@ class MoveCommitTest {
         fixture.database = Room.databaseBuilder(context, BrowserDatabase::class.java, fixture.databaseName).build()
         fixture.repository = MetadataRepository(fixture.database.browserDao())
         main { setRepository(fixture.repository) }
+    }
+
+    /** Actual query-dependent pages: the home page has a different title from results. */
+    private class SearchPage : AutoCloseable {
+        private val server = java.net.ServerSocket(0)
+        val base = "http://127.0.0.1:${server.localPort}"
+        val requests = CopyOnWriteArrayList<String>()
+        private val worker = Thread {
+            while (!server.isClosed) try {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    val reader = socket.getInputStream().bufferedReader()
+                    val target = reader.readLine()?.split(" ")?.getOrNull(1).orEmpty()
+                    while (true) { val line = reader.readLine() ?: break; if (line.isEmpty()) break }
+                    requests.add(target)
+                    val title = if (target == "/?q=wikipedia&ia=web") "Wikipedia search results" else "Search home"
+                    val body = "<html><head><title>$title</title></head><body><a id='results' href='/wiki'>Wikipedia</a></body></html>".toByteArray()
+                    socket.getOutputStream().apply {
+                        write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        write(body); flush()
+                    }
+                }
+            } catch (_: java.io.IOException) { }
+        }.apply { isDaemon = true; start() }
+        override fun close() { server.close(); worker.join(1000) }
+    }
+
+    private fun awaitPage(tab: Tab, title: String) {
+        val deadline = SystemClock.uptimeMillis() + 20000
+        while (!main { tab.title == title && tab.previewDocumentReady } && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
+        main { assertEquals(title, tab.title); assertTrue(tab.previewDocumentReady) }
+    }
+
+    @Test fun searchResultsMoveKeepsOpenAddressUsingDestinationContextAndSanitizedStorage() = fixture { f ->
+        SearchPage().use { page ->
+            val url = "${page.base}/?q=wikipedia&ia=web#results"
+            main {
+                app.switchToWorkspace(app.workspaces.indexOf(f.sourceOwner))
+                app.navigate(url)
+            }
+            awaitPage(f.source, "Wikipedia search results")
+            val oldSession = main { requireNotNull(f.source.session) }
+            assertTrue(move(f.source, f.destination))
+            val moved = main { f.destination.tabs.last() }
+            awaitPage(moved, "Wikipedia search results")
+            main {
+                assertEquals(url, moved.currentUrl)
+                assertEquals(page.base, moved.recoveryFallbackUrl)
+                assertFalse(oldSession.isOpen)
+                assertNotSame(oldSession, moved.session)
+                assertEquals(f.destination.id.toString(), moved.session?.settings?.contextId)
+                assertFalse(requireNotNull(moved.session).settings.usePrivateMode)
+                assertFalse(f.source in f.sourceOwner.tabs)
+                app.switchToWorkspace(app.workspaces.indexOf(f.destination))
+                assertSame(moved, app.activeTabOrNull())
+                assertEquals(url, moved.currentUrl)
+            }
+            assertTrue("Destination must request the search, not the home page", page.requests.count { it == "/?q=wikipedia&ia=web" } >= 2)
+            assertFalse("No link was followed", page.requests.any { it.startsWith("/wiki") })
+            reopen(f)
+            runBlocking {
+                val row = requireNotNull(f.repository.browserDao().getTab(moved.id.toString()))
+                assertEquals(page.base, row.safeUrl)
+                assertFalse(row.safeUrl.contains("wikipedia"))
+                assertNull(f.repository.browserDao().getTab(f.source.id.toString()))
+            }
+        }
+    }
+
+    @Test fun movedSearchSurvivesSanitizedCheckpointAndBothSuspendedSelectionPaths() = fixture { f ->
+        SearchPage().use { page ->
+            val url = "${page.base}/?q=wikipedia&ia=web#results"
+            main { app.switchToWorkspace(app.workspaces.indexOf(f.sourceOwner)); app.navigate(url) }
+            awaitPage(f.source, "Wikipedia search results")
+            assertTrue(move(f.source, f.destination))
+            val moved = main { f.destination.tabs.last() }
+            try {
+                awaitPage(moved, "Wikipedia search results")
+                main { app.switchToWorkspace(app.workspaces.indexOf(f.destination)); moved.session?.flushSessionState() }
+                val deadline = SystemClock.uptimeMillis() + 15000
+                while (main { moved.latestStateCopy == null } && SystemClock.uptimeMillis() < deadline) {
+                    main { moved.session?.flushSessionState() }; SystemClock.sleep(50)
+                }
+                main { assertNotNull(moved.latestStateCopy); app.requestCheckpoint(moved) }
+                drain()
+                val revision = main { moved.checkpointRevision }
+                assertTrue("Production checkpoint must publish", revision > 0)
+                val checkpoint = app.recoveryStorage!!.load(moved.id.toString(), f.destination.id.toString(), revision)
+                assertTrue(checkpoint is RecoveryStorage.LoadResult.Hit)
+                checkpoint as RecoveryStorage.LoadResult.Hit
+                assertEquals(page.base, checkpoint.safeFallbackUrl)
+                assertFalse(checkpoint.sanitizedState.contains("wikipedia"))
+                assertFalse(checkpoint.sanitizedState.contains("#results"))
+                val evict = FlowlynxApp::class.java.getDeclaredMethod("evictVictimBounded", Tab::class.java).apply { isAccessible = true }
+                // First return by workspace, with a real checkpoint still on disk.
+                main {
+                    app.switchToWorkspace(app.workspaces.indexOf(f.sourceOwner))
+                    evict.invoke(app, moved)
+                    assertNull(moved.session); assertEquals(url, moved.currentUrl)
+                    moved.title = "Awaiting workspace reload"
+                    app.switchToWorkspace(app.workspaces.indexOf(f.destination))
+                }
+                awaitPage(moved, "Wikipedia search results")
+                main { assertEquals(url, moved.currentUrl) }
+                // Then return by choosing another tab in the same workspace.
+                main {
+                    app.createTab()
+                    evict.invoke(app, moved)
+                    assertNull(moved.session); assertEquals(url, moved.currentUrl)
+                    moved.title = "Awaiting tab reload"
+                    app.switchToTab(f.destination.tabs.indexOf(moved))
+                }
+                awaitPage(moved, "Wikipedia search results")
+                main {
+                    assertSame(moved, app.activeTabOrNull())
+                    assertEquals(url, moved.currentUrl)
+                    assertEquals(page.base, moved.recoveryFallbackUrl)
+                }
+            } finally { drain(); app.checkpointFile(moved.id).delete() }
+        }
+    }
+
+    @Test fun suspendedSearchResultsKeepAddressWhenSwitchingToStandardOrPrivateWorkspace() = fixture { f ->
+        SearchPage().use { page ->
+            val url = "${page.base}/?q=wikipedia&ia=web#results"
+            for (private in listOf(false, true)) {
+                val owner = main { if (private) app.createPrivateWorkspace() else f.destination }
+                val tab = main {
+                    app.switchToWorkspace(app.workspaces.indexOf(owner))
+                    app.createTab().also {
+                        it.currentUrl = url
+                        it.recoveryFallbackUrl = page.base
+                        it.recoveryQuality = com.flowlynx.browser.recovery.RecoveryQuality.RELOAD_ONLY
+                    }
+                }
+                main {
+                    assertNull(tab.session)
+                    app.switchToWorkspace(app.workspaces.indexOf(f.sourceOwner))
+                    app.switchToWorkspace(app.workspaces.indexOf(owner))
+                }
+                awaitPage(tab, "Wikipedia search results")
+                main {
+                    assertSame(tab, app.activeTabOrNull())
+                    assertEquals(url, tab.currentUrl)
+                    assertEquals(page.base, tab.recoveryFallbackUrl)
+                    assertEquals(owner.id.toString(), tab.session?.settings?.contextId)
+                    assertEquals(private, tab.session?.settings?.usePrivateMode)
+                }
+                drain()
+                runBlocking {
+                    val row = f.repository.browserDao().getTab(tab.id.toString())
+                    if (private) assertNull(row) else assertEquals(page.base, requireNotNull(row).safeUrl)
+                }
+            }
+        }
     }
 
     @Test fun transactionFaultsPreserveSourceSessionSelectionAndBothDurableEndpoints() = fixture { f ->
@@ -151,7 +332,7 @@ class MoveCommitTest {
             runBlocking {
                 assertNotNull(f.repository.browserDao().getTab(sourceId))
                 assertNull(f.repository.browserDao().getDeletionMarker(sourceId))
-                assertEquals(1, f.repository.browserDao().listTabs(destinationId).size)
+                assertEquals(0, f.repository.browserDao().listTabs(destinationId).size)
                 app.tabCoordinator.serialized { app.replayDeletionMarkersBeforeExpose() }
             }
         }
@@ -207,7 +388,7 @@ class MoveCommitTest {
             assertFalse(failed.pendingDelete)
             f.destination.tabs.filter { it.id !in initialDestinationIds }.associate { it.currentUrl to it.id.toString() }
         }
-        assertEquals(setOf("https://move.invalid/a%3Fb%23c%20d%2Fe/%C3%A9%25", "https://batch.invalid/later"), transferred.keys)
+        assertEquals(setOf("https://move.invalid/a%3Fb%23c%20d%2Fe/%C3%A9%25?secret=value#route", "https://batch.invalid/later"), transferred.keys)
         reopen(f)
         runBlocking {
             assertEquals(listOf(failed.id.toString()), f.repository.listVisibleTabs(f.sourceOwner.id.toString()).map { it.id })
@@ -249,7 +430,7 @@ class MoveCommitTest {
             assertEquals(f.destination.id.toString(), fresh.session?.settings?.contextId)
             assertEquals(false, fresh.session?.settings?.usePrivateMode)
             assertTrue(app.historyEntriesFor(fresh.id).entries.size <= 1)
-            assertEquals("https://move.invalid/a%3Fb%23c%20d%2Fe/%C3%A9%25", fresh.currentUrl)
+            assertEquals("https://move.invalid/a%3Fb%23c%20d%2Fe/%C3%A9%25?secret=value#route", fresh.currentUrl)
             assertTrue(fresh.loadFailed)
             requireNotNull(fresh.session).navigationDelegate = object : GeckoSession.NavigationDelegate {
                 override fun onLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny> {
@@ -262,7 +443,7 @@ class MoveCommitTest {
         }
         val deadline = SystemClock.uptimeMillis() + 15_000
         while (requests.isEmpty() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
-        assertEquals(listOf("https://move.invalid/a%3Fb%23c%20d%2Fe/%C3%A9%25"), requests.toList())
+        assertEquals(listOf("https://move.invalid/a%3Fb%23c%20d%2Fe/%C3%A9%25?secret=value#route"), requests.toList())
         runBlocking {
             f.repository.saveWorkspaceSnapshot(f.sourceOwner.id.toString(), "S", "🌐", "system", 0,
                 listOf(TabSnapshot("https://old.invalid", "old.invalid", oldSourceId)), expectedOwnershipEpoch = oldEpoch)
@@ -277,6 +458,7 @@ class MoveCommitTest {
             val rows = f.repository.listVisibleTabs(f.destination.id.toString()).filter { it.id == fresh.id.toString() }
             assertEquals(1, rows.size)
             assertEquals(0L, rows.single().checkpointRevision)
+            assertEquals("https://move.invalid/a%3Fb%23c%20d%2Fe/%C3%A9%25", rows.single().safeUrl)
             app.tabCoordinator.serialized { app.replayDeletionMarkersBeforeExpose() }
         }
     }
@@ -387,6 +569,8 @@ class MoveCommitTest {
         val privateTab = main { privateOwner.tabs.last().also { tab ->
             assertEquals(privateOwner.id.toString(), tab.session?.settings?.contextId)
             assertEquals(true, tab.session?.settings?.usePrivateMode)
+            assertEquals(f.source.currentUrl, tab.currentUrl)
+            assertEquals("https://move.invalid/a%3Fb%23c%20d%2Fe/%C3%A9%25", tab.recoveryFallbackUrl)
             assertFalse(tab.isSharedPinned)
         } }
         val otherPrivate = main { app.createPrivateWorkspace() }
@@ -418,7 +602,7 @@ class MoveCommitTest {
                 app.moveOneTabToWorkspace(f.source.id, app.workspaces.indexOf(f.destination))
             }
             try {
-                entered.await()
+                kotlinx.coroutines.withTimeout(15000) { entered.await() }
                 withContext(Dispatchers.Main) {
                     app.workspaceIndex = app.workspaces.indexOf(f.sourceOwner)
                     val beforeSelection = f.sourceOwner.activeTabIndex
@@ -461,7 +645,7 @@ class MoveCommitTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             awaitStartup()
             val sourceOwner = main { app.createWorkspace("Restart move source", "🌐") }
-            val source = main { app.activeTab().also { it.currentUrl = "https://restart.invalid/a%3Fb?secret=value" } }
+            val source = main { app.createTab().also { it.currentUrl = "https://restart.invalid/a%3Fb?secret=value" } }
             val destination = main { app.createWorkspace("Restart move destination", "🌐") }
             drain()
             main {

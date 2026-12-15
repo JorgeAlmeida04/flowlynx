@@ -159,4 +159,44 @@
     <string name="startup_loading">Recovering your workspaces…</string>
     <string name="startup_failed">Workspace recovery could not finish. Try again.</string>
     <string name="startup_retry">Retry recovery</string>
+    <plurals name="workspace_tab_count">
+        <item quantity="one">%1$s, %2$d tab</item>
+        <item quantity="other">%1$s, %2$d tabs</item>
+    </plurals>
+    <plurals name="workspace_tab_count_selected">
+        <item quantity="one">%1$s, %2$d tab, selected</item>
+        <item quantity="other">%1$s, %2$d tabs, selected</item>
+    </plurals>
+    <plurals name="move_tab_count">
+        <item quantity="one">Move %1$d tab</item>
+        <item quantity="other">Move %1$d tabs</item>
+    </plurals>
+    <plurals name="open_tabs_announcement">
+        <item quantity="one">Open tabs, %1$d tab in %2$s</item>
+        <item quantity="other">Open tabs, %1$d tabs in %2$s</item>
+    </plurals>
+    <string name="handle_position_title">Reveal handle position</string>
+    <string name="handle_position_left_edge">Left edge</string>
+    <string name="handle_position_right_edge">Right edge</string>
+    <string name="handle_position_move_up">Move up</string>
+    <string name="handle_position_move_down">Move down</string>
+    <string name="handle_position_summary">%1$s, %2$d%%</string>
+    <string name="side_rail_position_default">Default</string>
+    <string name="desc_close_url_editor">Close address bar</string>
+    <string name="action_copy_url">Copy URL</string>
+    <string name="rail_dock_left">Left</string>
+    <string name="rail_dock_right">Right</string>
+    <string name="rail_dock_handle_desc">Drag horizontally to dock rail left or right</string>
+    <string name="rail_dock_to_left_desc">Dock rail on left</string>
+    <string name="rail_dock_to_right_desc">Dock rail on right</string>
+    <string name="bubble_show_controls_desc">Show browser controls</string>
+    <string name="bubble_move_handle_left">Move handle left</string>
+    <string name="bubble_move_handle_right">Move handle right</string>
+    <string name="bubble_move_handle_up">Move handle up</string>
+    <string name="bubble_move_handle_down">Move handle down</string>
+    <string name="bubble_reveal_controls">Reveal browser controls</string>
+    <string name="setting_auto_morph_title">Auto-morph to bubble</string>
+    <string name="setting_auto_morph_summary">Shrink bar on scroll or navigation</string>
+    <string name="setting_magnetic_snap_title">Magnetic edge snap</string>
+    <string name="setting_magnetic_snap_summary">Snap dragged bubble to nearest edge</string>
 </resources>

@@ -108,6 +108,21 @@ class MetadataRepository(
         }
     }
 
+    /** A committed same-path document change retires the old encrypted destination.
+     * No query or query hash crosses this boundary; sequence remains monotonic.
+     */
+    suspend fun invalidateCheckpointForNavigation(tabId: String, workspaceId: String): Boolean =
+        withContext(ioDispatcher) {
+            writeGate.withLock {
+                val row = dao.getTab(tabId) ?: return@withLock false
+                if (row.workspaceId != workspaceId || tabId in retiredTabIds ||
+                    dao.getDeletionMarker(tabId) != null ||
+                    dao.getWorkspaceMarker(workspaceId) != null || hasPurgeObligation(workspaceId)) return@withLock false
+                dao.upsertTab(row.copy(checkpointRevision = 0))
+                true
+            }
+        }
+
     /** Reserve each attempt durably so a failed ciphertext can never be replayed as a later commit. */
     suspend fun reserveCheckpointRevision(tabId: String, workspaceId: String, expected: Long): Long? =
         withContext(ioDispatcher) {

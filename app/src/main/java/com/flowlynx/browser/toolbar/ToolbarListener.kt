@@ -51,4 +51,10 @@ interface ToolbarListener {
     fun onNextTab() {}
     fun onPreviousWorkspace() {}
     fun onNextWorkspace() {}
+
+    /** Wide rail docking change (drag-to-dock, L/R toggle, or bubble expand). */
+    fun onRailSideChanged(position: String) {}
+
+    /** Wide rail Extensions shortcut tap. */
+    fun onExtensionsClick() {}
 }

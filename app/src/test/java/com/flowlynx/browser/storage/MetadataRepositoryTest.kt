@@ -16,6 +16,38 @@ import org.junit.Test
  */
 class MetadataRepositoryTest {
 
+    @Test fun samePathNavigationRetiresAuthorityWithoutResettingRevisionSequenceOrOtherOwners() = runBlocking {
+        val dao = FakeBrowserDao()
+        val repository = MetadataRepository(dao, Dispatchers.Unconfined)
+        val owner = TabEntity("tab", "ws", 0, "https://www.google.com/search", "www.google.com", 1, 1, 1,
+            checkpointRevision = 7, checkpointSequence = 9)
+        dao.tabs[owner.id] = owner
+        dao.tabs["control"] = owner.copy(id = "control", workspaceId = "other")
+        assertTrue(!repository.invalidateCheckpointForNavigation("tab", "foreign"))
+        assertTrue(repository.invalidateCheckpointForNavigation("tab", "ws"))
+        assertEquals(0L, dao.tabs.getValue("tab").checkpointRevision)
+        assertEquals(9L, dao.tabs.getValue("tab").checkpointSequence)
+        assertEquals(owner.copy(id = "control", workspaceId = "other"), dao.tabs["control"])
+        assertEquals(null, repository.reserveCheckpointRevision("tab", "ws", 7))
+        assertEquals(10L, repository.reserveCheckpointRevision("tab", "ws", 0))
+        assertTrue(repository.publishCheckpointRevision("tab", "ws", 0, 10))
+        assertEquals(10L, dao.tabs.getValue("tab").checkpointRevision)
+    }
+
+    @Test fun heldOwnerCanRetireAuthorityWithoutRemovingItsUndoMarker() = runBlocking {
+        val dao = FakeBrowserDao()
+        val repository = MetadataRepository(dao, Dispatchers.Unconfined)
+        dao.tabs["tab"] = TabEntity("tab", "ws", 0, "https://www.google.com/search", "www.google.com", 1, 1, 1,
+            checkpointRevision = 7, checkpointSequence = 9)
+        val hold = TabPendingDismiss("tab", "ws", 1, 0)
+        dao.pending["tab"] = hold
+        assertTrue(repository.invalidateCheckpointForNavigation("tab", "ws"))
+        assertEquals(0L, dao.tabs.getValue("tab").checkpointRevision)
+        assertEquals(9L, dao.tabs.getValue("tab").checkpointSequence)
+        assertEquals(hold, dao.pending["tab"])
+        assertEquals(null, repository.reserveCheckpointRevision("tab", "ws", 0))
+    }
+
     private class FakeBrowserDao : BrowserDao {
         val workspaces = LinkedHashMap<String, WorkspaceEntity>()
         val tabs = LinkedHashMap<String, TabEntity>()

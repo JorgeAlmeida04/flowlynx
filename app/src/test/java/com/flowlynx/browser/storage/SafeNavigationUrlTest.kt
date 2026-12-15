@@ -129,6 +129,17 @@ class SafeNavigationUrlTest {
         )
     }
 
+    @Test fun selectedEncryptedCatalogDoesNotExpandPlaintextMetadata() {
+        for (raw in listOf("https://duckduckgo.com/?q=compose%20tabs",
+            "https://www.google.com/search?q=compose%20tabs",
+            "https://www.startpage.com/sp/search?query=compose%20tabs")) {
+            val safe = SafeNavigationUrl.produce(raw)!!
+            assertTrue('?' !in safe && '#' !in safe && "compose" !in safe)
+            assertEquals(safe, SafeNavigationUrl.revalidate(raw))
+        }
+        assertEquals(1, SafeNavigationUrl.POLICY_VERSION)
+    }
+
     // --- Spec 6.3 permission-identity pins: safe scheme/host/port only. ---
 
     @Test

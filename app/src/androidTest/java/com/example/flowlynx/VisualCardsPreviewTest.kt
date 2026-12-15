@@ -1,221 +1,112 @@
 package com.example.flowlynx
 
 import android.graphics.Bitmap
-import android.view.View
-import android.view.ViewGroup
-import android.widget.ImageView
-import android.widget.TextView
+import android.view.WindowManager
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.tabs.Tab
 import com.flowlynx.browser.tabs.TabPreviewCache
 import com.flowlynx.browser.tabs.TabsSheet
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
+import com.flowlynx.browser.workspaces.Workspace
+import org.junit.Assert.*
+import org.junit.After
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.UUID
 
-/**
- * Device coverage for spec 4.3 visual cards: the bounded RAM-only preview
- * store (byte-budget eviction, hard-close drop, private-workspace eviction)
- * and the private FLAG_SECURE card wiring (fallback without enforcement,
- * bitmap with it). Follows the existing sheet-flow pattern (AndroidJUnit4 +
- * main-thread sheet hosting); the real [Bitmap]/[android.util.LruCache]
- * store cannot run on the JVM, so it is covered here instead of in the
- * shell tests.
- */
+/** Real Android cache lifetime and production Compose preview/privacy wiring. */
 @RunWith(AndroidJUnit4::class)
 class VisualCardsPreviewTest {
-
-    private fun awaitCondition(timeoutMs: Long = 8000, pollMs: Long = 100, cond: () -> Boolean): Boolean {
-        val end = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < end) {
-            try {
-                if (cond()) return true
-            } catch (_: Exception) {
-            }
-            Thread.sleep(pollMs)
-        }
-        return try {
-            cond()
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun pixelBitmap(color: Int, width: Int = 10, height: Int = 10): Bitmap =
-        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
-            it.eraseColor(color)
-        }
-
-    private fun hasImageViewWithDrawable(view: View): Boolean {
-        if (view is ImageView) return view.drawable != null
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                if (hasImageViewWithDrawable(view.getChildAt(i))) return true
-            }
-        }
-        return false
-    }
-
-    private fun containsExactText(view: View, text: String): Boolean {
-        if (view is TextView && view.text?.toString() == text) return true
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                if (containsExactText(view.getChildAt(i), text)) return true
-            }
-        }
-        return false
-    }
-
-    @Test
-    fun boundedStore_evictsEldestAndDropRemoves() {
-        TabPreviewCache.clear()
-        // 10x10 ARGB_8888 entries cost 400 bytes each: two fit in 1000.
-        TabPreviewCache.configure(1000)
-        try {
-            val first = UUID.randomUUID()
-            val second = UUID.randomUUID()
-            val third = UUID.randomUUID()
-            assertTrue(TabPreviewCache.putOnDeactivate(first, pixelBitmap(0xFFFF0000.toInt()), false))
-            assertTrue(TabPreviewCache.putOnDeactivate(second, pixelBitmap(0xFF00FF00.toInt()), false))
-            assertNotNull(TabPreviewCache.get(first))
-            assertNotNull(TabPreviewCache.get(second))
-            // Over budget: the eldest entry is evicted (and recycled).
-            assertTrue(TabPreviewCache.putOnDeactivate(third, pixelBitmap(0xFF0000FF.toInt()), true))
-            assertNull(TabPreviewCache.get(first))
-            assertFalse(TabPreviewCache.hasPreview(first))
-            assertNotNull(TabPreviewCache.get(second))
-            assertNotNull(TabPreviewCache.get(third))
-            assertEquals(800, TabPreviewCache.snapshotBytes())
-            // Hard-close drop wiring: the reference is gone immediately.
-            TabPreviewCache.remove(second)
-            assertNull(TabPreviewCache.get(second))
-            assertFalse(TabPreviewCache.hasPreview(second))
-            assertEquals(400, TabPreviewCache.snapshotBytes())
-            // Private-workspace close wiring: private entries are dropped.
-            TabPreviewCache.evictAllPrivate()
-            assertNull(TabPreviewCache.get(third))
-            assertEquals(0, TabPreviewCache.snapshotBytes())
-        } finally {
-            TabPreviewCache.clear()
-            TabPreviewCache.configure(TabPreviewCache.MAX_PREVIEW_BUDGET_BYTES)
-        }
-    }
-
-    private fun showPrivateCard(
-        secure: Boolean,
-        holder: Array<TabsSheet?>,
-    ): ActivityScenario<CompactRowsTestActivity> {
+    @get:Rule val compose = createEmptyComposeRule()
+    private fun bitmap(color: Int = 0xFFFF00FF.toInt()) =
+        Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888).also { it.eraseColor(color) }
+    @After fun resetCache() {
         TabPreviewCache.clear()
         TabPreviewCache.configure(TabPreviewCache.MAX_PREVIEW_BUDGET_BYTES)
-        val backing = mutableListOf(
-            Tab(
-                title = "Secret",
-                currentUrl = "https://secret.example/page",
-                isPrivate = true,
-            ),
-        )
-        val tabId = backing[0].id
-        assertTrue(
-            TabPreviewCache.putOnDeactivate(tabId, pixelBitmap(0xFFFF00FF.toInt(), 100, 60), true),
-        )
-        val scenario = ActivityScenario.launch(CompactRowsTestActivity::class.java)
-        scenario.onActivity { activity ->
-            val sheet = TabsSheet(
-                tabs = backing,
-                onTabSelected = {},
-                onNewTabClicked = {},
-                onTabClosed = {},
-                initialSwitcherMode = AppPreferences.TAB_SWITCHER_VISUAL_CARDS,
-                privatePreviewsSecure = secure,
-            )
-            holder[0] = sheet
-            sheet.show(activity.supportFragmentManager, "TabsSheet")
-        }
-        assertTrue(
-            "visual cards were not built",
-            awaitCondition {
-                val sheet = holder[0]
-                sheet != null && sheet.isAdded && sheet.cardsScroller != null &&
-                    sheet.rowActionIds.isNotEmpty()
-            },
-        )
-        return scenario
     }
 
-    @Test
-    fun privateCard_withoutSecureFlag_showsFallback() {
-        val holder = arrayOfNulls<TabsSheet>(1)
-        val scenario = showPrivateCard(secure = false, holder = holder)
-        try {
-            // cardFound, hasPreviewImage, hasFallbackLabel.
-            val result = BooleanArray(3)
+    @Test fun boundedStore_evictsEldestDropsClosedAndPurgesPrivate() {
+        TabPreviewCache.clear(); TabPreviewCache.configure(1000)
+        val first = UUID.randomUUID(); val second = UUID.randomUUID(); val third = UUID.randomUUID()
+        val retainedByReader = bitmap()
+        assertTrue(TabPreviewCache.putOnDeactivate(first, retainedByReader, false))
+        assertTrue(TabPreviewCache.putOnDeactivate(second, bitmap(), false))
+        assertTrue(TabPreviewCache.putOnDeactivate(third, bitmap(), true))
+        assertNull(TabPreviewCache.get(first))
+        assertFalse("eviction must not recycle an image still held by Compose", retainedByReader.isRecycled)
+        assertEquals(0xFFFF00FF.toInt(), retainedByReader.getPixel(0, 0))
+        assertNotNull(TabPreviewCache.get(second)); assertNotNull(TabPreviewCache.get(third))
+        assertEquals(800, TabPreviewCache.snapshotBytes())
+        val request = requireNotNull(TabPreviewCache.captureRequests.begin(second))
+        TabPreviewCache.remove(second)
+        assertFalse(TabPreviewCache.captureRequests.complete(second, request))
+        assertNull(TabPreviewCache.get(second)); assertEquals(400, TabPreviewCache.snapshotBytes())
+        val privateRequest = requireNotNull(TabPreviewCache.captureRequests.begin(third))
+        TabPreviewCache.evictAllPrivate()
+        assertFalse(TabPreviewCache.captureRequests.complete(third, privateRequest))
+        assertNull(TabPreviewCache.get(third)); assertEquals(0, TabPreviewCache.snapshotBytes())
+    }
+
+    private fun show(private: Boolean, secure: Boolean, block: (TabsSheet, Tab, ActivityScenario<com.flowlynx.MainActivity>) -> Unit) {
+        TabPreviewCache.clear(); TabPreviewCache.configure(TabPreviewCache.MAX_PREVIEW_BUDGET_BYTES)
+        val tab = Tab(title = "Fixture card", currentUrl = "https://fixture.example/", isPrivate = private)
+        val ws = Workspace(name = "Fixture workspace", emoji = "📂", isPrivate = private)
+        ws.tabs.add(tab)
+        assertTrue(TabPreviewCache.putOnDeactivate(tab.id, bitmap(), private))
+        launchCompactFixture(compose).use { scenario ->
+            lateinit var sheet: TabsSheet
             scenario.onActivity {
-                val scroll = holder[0]!!.cardsScroller!!
-                val tag = findCardTag(scroll)
-                val card: View? = if (tag != null) scroll.findViewWithTag(tag) else null
-                result[0] = card != null
-                result[1] = card != null && hasImageViewWithDrawable(card)
-                result[2] = card != null && containsExactText(card, "secret.example")
+                sheet = TabsSheet(ws.tabs, {}, {}, {}, isPrivateWorkspace = private,
+                    workspaceName = ws.name, workspaces = listOf(ws), workspaceId = ws.id,
+                    privatePreviewsSecure = secure)
+                sheet.showNow(it.supportFragmentManager, "TabsSheet")
             }
-            assertTrue("card was not rendered", result[0])
-            assertFalse(
-                "private bitmap rendered without FLAG_SECURE",
-                result[1],
-            )
-            assertTrue(
-                "domain-plus-fallback icon was not rendered",
-                result[2],
-            )
-        } finally {
-            scenario.close()
-            TabPreviewCache.clear()
-            TabPreviewCache.configure(TabPreviewCache.MAX_PREVIEW_BUDGET_BYTES)
+            compose.onNodeWithTag("compact-tab-cards").assertExists()
+            block(sheet, tab, scenario)
         }
     }
 
-    @Test
-    fun privateCard_withSecureFlag_showsPreview() {
-        val holder = arrayOfNulls<TabsSheet>(1)
-        val scenario = showPrivateCard(secure = true, holder = holder)
-        try {
-            // cardFound, hasPreviewImage.
-            val result = BooleanArray(2)
-            scenario.onActivity {
-                val scroll = holder[0]!!.cardsScroller!!
-                val tag = findCardTag(scroll)
-                val card: View? = if (tag != null) scroll.findViewWithTag(tag) else null
-                result[0] = card != null
-                result[1] = card != null && hasImageViewWithDrawable(card)
-            }
-            assertTrue("card was not rendered", result[0])
-            assertTrue(
-                "private preview was not rendered under FLAG_SECURE",
-                result[1],
-            )
-        } finally {
-            scenario.close()
-            TabPreviewCache.clear()
-            TabPreviewCache.configure(TabPreviewCache.MAX_PREVIEW_BUDGET_BYTES)
-        }
+    @Test fun privateWithoutSecure_excludesCardPreviewAndWorkspaceIdentity() = show(true, false) { sheet, _, scenario ->
+        compose.onNodeWithText("Fixture card").assertDoesNotExist()
+        compose.onNodeWithText("fixture.example", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Page preview for fixture.example", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Fixture workspace").assertDoesNotExist()
+        compose.onNodeWithText("All workspaces").performClick()
+        compose.onAllNodesWithContentDescription(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.resources.getQuantityString(com.flowlynx.R.plurals.workspace_tab_count, 1, "Fixture workspace", 1)).assertCountEquals(0)
+        scenario.onActivity { assertEquals(0, sheet.requireDialog().window!!.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) }
     }
 
-    /** The stable tab-UUID tag of the first card in the grid. */
-    private fun findCardTag(view: View): String? {
-        val tag = view.getTag()
-        if (tag is String && tag.contains("-")) return tag
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                val found = findCardTag(view.getChildAt(i))
-                if (found != null) return found
-            }
+    @Test fun privateWithSecure_rendersPreviewOnlyAfterDialogEnforcement() = show(true, true) { sheet, _, scenario ->
+        scenario.onActivity {
+            val win = sheet.requireDialog().window!!
+            assertTrue(win.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+            val controller = androidx.core.view.WindowCompat.getInsetsController(win, win.decorView)
+            assertFalse(controller.isAppearanceLightStatusBars)
+            assertFalse(controller.isAppearanceLightNavigationBars)
         }
-        return null
+        compose.onNodeWithTag("private-mode-badge").assertExists()
+        compose.onNodeWithText("Fixture workspace").assertExists()
+        compose.onNodeWithText("Fixture card").assertExists()
+        compose.onNodeWithContentDescription("Page preview for fixture.example", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Pin").assertDoesNotExist()
+    }
+
+    @Test fun composedPreviewRetirement_switchesToHonestFallbackAndAcceptsReplacement() = show(false, false) { _, tab, scenario ->
+        compose.onNodeWithTag("private-mode-badge").assertDoesNotExist()
+        val preview = compose.onNodeWithContentDescription("Page preview for fixture.example", useUnmergedTree = true)
+        preview.assertExists()
+        val reader = TabPreviewCache.get(tab.id)!!
+        scenario.onActivity { TabPreviewCache.remove(tab.id) }
+        preview.assertDoesNotExist()
+        compose.onNodeWithText("fixture.example", useUnmergedTree = true).assertExists()
+        assertFalse(reader.isRecycled)
+        scenario.onActivity { TabPreviewCache.putOnDeactivate(tab.id, bitmap(0xFF00FF00.toInt()), false) }
+        preview.assertExists()
+        scenario.onActivity { TabPreviewCache.configure(1) }
+        preview.assertDoesNotExist()
+        compose.onNodeWithText("fixture.example", useUnmergedTree = true).assertExists()
     }
 }

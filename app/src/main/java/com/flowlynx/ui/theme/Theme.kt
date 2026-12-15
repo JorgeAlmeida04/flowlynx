@@ -1,112 +1,188 @@
 package com.flowlynx.ui.theme
 
 import android.os.Build
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.flowlynx.browser.workspaces.WorkspaceTheme
 
-/** Signature Purple fallback schemes when dynamic color is unavailable. */
-private val SignatureLightScheme = lightColorScheme(
-    primary = SignaturePurpleLight,
-    onPrimary = SignaturePurpleLightOn,
-    primaryContainer = SignaturePurpleLightContainer,
-    onPrimaryContainer = SignaturePurpleLight,
-    secondary = SignaturePurpleLight,
-    tertiary = SignaturePurpleLight,
-)
+private fun WorkspaceTheme.TonalSurfaceTokens.toColorScheme(isDark: Boolean): ColorScheme {
+    val primaryColor = Color(primary)
+    val onPrimaryColor = Color(onPrimary)
+    val primaryContainerColor = Color(primaryContainer)
+    val onPrimaryContainerColor = Color(onPrimaryContainer)
+    val secondaryContainerColor = Color(secondaryContainer)
+    val onSecondaryContainerColor = Color(onSecondaryContainer)
+    val tertiaryContainerColor = Color(tertiaryContainer)
+    val onTertiaryContainerColor = Color(onTertiaryContainer)
+    val surfaceColor = Color(surface)
+    val surfaceLowestColor = Color(surfaceContainerLowest)
+    val surfaceLowColor = Color(surfaceContainerLow)
+    val surfaceMidColor = Color(surfaceContainer)
+    val surfaceHighColor = Color(surfaceContainerHigh)
+    val surfaceHighestColor = Color(surfaceContainerHighest)
+    val onSurfaceColor = Color(onSurface)
+    val onSurfaceVariantColor = Color(onSurfaceVariant)
+    val outlineVariantColor = Color(outlineVariant)
+    return if (isDark) {
+        darkColorScheme(
+            primary = primaryColor,
+            onPrimary = onPrimaryColor,
+            primaryContainer = primaryContainerColor,
+            onPrimaryContainer = onPrimaryContainerColor,
+            secondary = primaryColor,
+            onSecondary = onPrimaryColor,
+            secondaryContainer = secondaryContainerColor,
+            onSecondaryContainer = onSecondaryContainerColor,
+            tertiary = onTertiaryContainerColor,
+            onTertiary = tertiaryContainerColor,
+            tertiaryContainer = tertiaryContainerColor,
+            onTertiaryContainer = onTertiaryContainerColor,
+            background = surfaceColor,
+            onBackground = onSurfaceColor,
+            surface = surfaceColor,
+            onSurface = onSurfaceColor,
+            surfaceVariant = surfaceHighColor,
+            onSurfaceVariant = onSurfaceVariantColor,
+            surfaceContainerLowest = surfaceLowestColor,
+            surfaceContainerLow = surfaceLowColor,
+            surfaceContainer = surfaceMidColor,
+            surfaceContainerHigh = surfaceHighColor,
+            surfaceContainerHighest = surfaceHighestColor,
+            outline = onSurfaceVariantColor,
+            outlineVariant = outlineVariantColor,
+        )
+    } else {
+        lightColorScheme(
+            primary = primaryColor,
+            onPrimary = onPrimaryColor,
+            primaryContainer = primaryContainerColor,
+            onPrimaryContainer = onPrimaryContainerColor,
+            secondary = primaryColor,
+            onSecondary = onPrimaryColor,
+            secondaryContainer = secondaryContainerColor,
+            onSecondaryContainer = onSecondaryContainerColor,
+            tertiary = onTertiaryContainerColor,
+            onTertiary = tertiaryContainerColor,
+            tertiaryContainer = tertiaryContainerColor,
+            onTertiaryContainer = onTertiaryContainerColor,
+            background = surfaceColor,
+            onBackground = onSurfaceColor,
+            surface = surfaceColor,
+            onSurface = onSurfaceColor,
+            surfaceVariant = surfaceHighColor,
+            onSurfaceVariant = onSurfaceVariantColor,
+            surfaceContainerLowest = surfaceLowestColor,
+            surfaceContainerLow = surfaceLowColor,
+            surfaceContainer = surfaceMidColor,
+            surfaceContainerHigh = surfaceHighColor,
+            surfaceContainerHighest = surfaceHighestColor,
+            outline = onSurfaceVariantColor,
+            outlineVariant = outlineVariantColor,
+        )
+    }
+}
 
-private val SignatureDarkScheme = darkColorScheme(
-    primary = SignaturePurpleDark,
-    onPrimary = SignaturePurpleDarkOn,
-    primaryContainer = SignaturePurpleDarkContainer,
-    onPrimaryContainer = SignaturePurpleDark,
-    secondary = SignaturePurpleDark,
-    tertiary = SignaturePurpleDark,
-)
-
-/** Private graphite-purple secure identity schemes. */
-private val PrivateLightScheme = lightColorScheme(
-    primary = PrivateLightPrimary,
-    onPrimary = Color.White,
-    primaryContainer = PrivateLightSurface,
-    onPrimaryContainer = PrivateLightPrimary,
-    surface = PrivateLightSurface,
-    secondary = PrivateLightPrimary,
-    tertiary = PrivateLightPrimary,
-)
-
-private val PrivateDarkScheme = darkColorScheme(
-    primary = PrivateDarkPrimary,
-    onPrimary = Color(0xFF381E72),
-    primaryContainer = PrivateDarkSurface,
-    onPrimaryContainer = PrivateDarkPrimary,
-    surface = PrivateDarkSurface,
-    secondary = PrivateDarkPrimary,
-    tertiary = PrivateDarkPrimary,
-)
+/** Always-dark Private Mode Obsidian-Violet ColorScheme. */
+private val PrivateObsidianVioletScheme: ColorScheme =
+    WorkspaceTheme.OBSIDIAN_VIOLET_PRIVATE.toColorScheme(isDark = true)
 
 /**
- * Resolve the color scheme for one workspace: private workspaces always use
- * the distinct graphite-purple secure identity; inherited (`system`) themes
- * use the Android 12+ dynamic palette when available, otherwise the
- * signature Purple fallback; custom `#RRGGBB` tints derive HCT-style
- * light/dark surfaces via [WorkspaceTheme]. API 31 dynamic calls stay
- * guarded so minSdk 30 is intact.
+ * Resolve the full 17-role opaque Material 3 Expressive [ColorScheme] for one
+ * workspace:
+ * - Private workspaces always return the always-dark Obsidian-Violet scheme,
+ *   overriding both [darkTheme] and [theme].
+ * - Inherited (`system`) themes use Android 12+ dynamic color when available,
+ *   otherwise V4 Indigo Bloom light/dark.
+ * - Curated 6 V4 palettes return their exact 17-role light/dark tokens.
+ * - Custom `#RRGGBB` seeds return an opaque 17-role tonal ladder tinted by the seed.
  */
 fun colorSchemeForWorkspace(
     theme: String?,
     isPrivate: Boolean,
     darkTheme: Boolean,
     dynamicAvailable: Boolean,
-    dynamicLight: androidx.compose.material3.ColorScheme? = null,
-    dynamicDark: androidx.compose.material3.ColorScheme? = null,
-): androidx.compose.material3.ColorScheme {
-    if (isPrivate) return if (darkTheme) PrivateDarkScheme else PrivateLightScheme
-    if (WorkspaceTheme.isSystemTheme(theme)) {
-        if (dynamicAvailable) {
-            if (darkTheme && dynamicDark != null) return dynamicDark
-            if (!darkTheme && dynamicLight != null) return dynamicLight
-        }
-        return if (darkTheme) SignatureDarkScheme else SignatureLightScheme
+    dynamicLight: ColorScheme? = null,
+    dynamicDark: ColorScheme? = null,
+): ColorScheme {
+    if (isPrivate) return PrivateObsidianVioletScheme
+    if (WorkspaceTheme.isSystemTheme(theme) && dynamicAvailable) {
+        if (darkTheme && dynamicDark != null) return dynamicDark
+        if (!darkTheme && dynamicLight != null) return dynamicLight
     }
-    val surfaces = WorkspaceTheme.deriveSurfaces(theme, darkTheme)
-    val primary = Color(surfaces.primary)
-    val onPrimary = Color(surfaces.onPrimary)
-    val container = Color(surfaces.container)
-    val onContainer = Color(surfaces.onContainer)
-    return if (darkTheme) {
-        darkColorScheme(
-            primary = primary,
-            onPrimary = onPrimary,
-            primaryContainer = container,
-            onPrimaryContainer = onContainer,
-        )
-    } else {
-        lightColorScheme(
-            primary = primary,
-            onPrimary = onPrimary,
-            primaryContainer = container,
-            onPrimaryContainer = onContainer,
-        )
-    }
+    return WorkspaceTheme.deriveTonalTokens(theme = theme, isPrivate = false, isDark = darkTheme)
+        .toColorScheme(isDark = darkTheme)
 }
 
-/** Opaque ARGB container tint for pills/toolbar/sheets (light/dark recalculated). */
-fun containerTintForTheme(theme: String?, isPrivate: Boolean, darkTheme: Boolean): Int {
-    if (isPrivate) {
-        return if (darkTheme) 0xFF14111D.toInt() else 0xFFF4EFFC.toInt()
+/** Opaque ARGB primaryContainer tint for pills/toolbar/sheets (`#452670` in Private Mode). */
+fun containerTintForTheme(theme: String?, isPrivate: Boolean, darkTheme: Boolean): Int =
+    WorkspaceTheme.deriveTonalTokens(theme = theme, isPrivate = isPrivate, isDark = darkTheme)
+        .primaryContainer
+
+/** Opaque ARGB surface color for backdrops and native sheet windows (`#161122` in Private Mode). */
+fun surfaceColorForTheme(theme: String?, isPrivate: Boolean, darkTheme: Boolean): Int =
+    WorkspaceTheme.deriveTonalTokens(theme = theme, isPrivate = isPrivate, isDark = darkTheme)
+        .surface
+
+/**
+ * Opaque Obsidian-Violet status badge identifying active Private Mode chrome.
+ * Uses explicit Obsidian-Violet tokens so it stays visually distinct even in
+ * creation dialogs launched from a standard workspace.
+ */
+@Composable
+fun PrivateModeBadge(
+    modifier: Modifier = Modifier,
+    label: String = "PRIVATE",
+) {
+    Surface(
+        modifier = modifier
+            .testTag("private-mode-badge")
+            .semantics(mergeDescendants = true) { contentDescription = "Private mode" },
+        shape = CircleShape,
+        color = PrivateObsidianPrimaryContainer,
+        contentColor = PrivateObsidianOnPrimaryContainer,
+        border = BorderStroke(1.dp, PrivateObsidianOutlineVariant),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "🔒 $label",
+                style = FlowlynxMonoStyle.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp,
+                ),
+                color = PrivateObsidianOnPrimaryContainer,
+                maxLines = 1,
+            )
+        }
     }
-    if (!WorkspaceTheme.isSystemTheme(theme) && !WorkspaceTheme.isValidHex(theme)) {
-        return WorkspaceTheme.deriveSurfaces(WorkspaceTheme.THEME_SYSTEM, darkTheme).container
-    }
-    return WorkspaceTheme.deriveSurfaces(theme, darkTheme).container
 }
 
 @Composable
@@ -116,45 +192,40 @@ fun Flowlynx_Theme(
     dynamicColor: Boolean = true,
     workspaceTheme: String = WorkspaceTheme.THEME_SYSTEM,
     isPrivate: Boolean = false,
-    content: @Composable () -> Unit
+    extraExpressiveRadii: Boolean = false,
+    content: @Composable () -> Unit,
 ) {
     val dynamicAvailable = dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val colorScheme = when {
-        isPrivate -> if (darkTheme) PrivateDarkScheme else PrivateLightScheme
-        WorkspaceTheme.isSystemTheme(workspaceTheme) && dynamicAvailable -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-
-        WorkspaceTheme.isSystemTheme(workspaceTheme) && darkTheme -> SignatureDarkScheme
-        WorkspaceTheme.isSystemTheme(workspaceTheme) -> SignatureLightScheme
-        else -> {
-            val surfaces = WorkspaceTheme.deriveSurfaces(workspaceTheme, darkTheme)
-            val primary = Color(surfaces.primary)
-            val onPrimary = Color(surfaces.onPrimary)
-            val container = Color(surfaces.container)
-            val onContainer = Color(surfaces.onContainer)
-            if (darkTheme) {
-                darkColorScheme(
-                    primary = primary,
-                    onPrimary = onPrimary,
-                    primaryContainer = container,
-                    onPrimaryContainer = onContainer,
-                )
-            } else {
-                lightColorScheme(
-                    primary = primary,
-                    onPrimary = onPrimary,
-                    primaryContainer = container,
-                    onPrimaryContainer = onContainer,
-                )
-            }
-        }
+    val dynamicScheme = if (
+        !isPrivate &&
+        WorkspaceTheme.isSystemTheme(workspaceTheme) &&
+        dynamicColor &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    ) {
+        val context = LocalContext.current
+        if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    } else {
+        null
     }
+    val colorScheme = colorSchemeForWorkspace(
+        theme = workspaceTheme,
+        isPrivate = isPrivate,
+        darkTheme = darkTheme,
+        dynamicAvailable = dynamicAvailable,
+        dynamicLight = if (!darkTheme) dynamicScheme else null,
+        dynamicDark = if (darkTheme) dynamicScheme else null,
+    )
+    val radii = FlowlynxRadii.forExtraExpressive(extraExpressiveRadii)
 
     MaterialTheme(
         colorScheme = colorScheme,
         typography = Typography,
-        content = content
+        shapes = flowlynxShapes(radii),
+        content = {
+            CompositionLocalProvider(
+                LocalContentColor provides colorScheme.onSurface,
+                LocalFlowlynxRadii provides radii,
+            ) { content() }
+        },
     )
 }

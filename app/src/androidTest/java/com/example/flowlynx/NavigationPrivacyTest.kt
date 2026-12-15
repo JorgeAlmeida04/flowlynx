@@ -1,7 +1,6 @@
 package com.example.flowlynx
 
 import android.os.SystemClock
-import android.view.inputmethod.EditorInfo
 import android.widget.TextView
 import androidx.room.Room
 import androidx.test.core.app.ActivityScenario
@@ -17,7 +16,6 @@ import com.flowlynx.browser.storage.SafeNavigationUrl
 import com.flowlynx.browser.storage.TabEntity
 import com.flowlynx.browser.storage.TabSnapshot
 import com.flowlynx.browser.toolbar.ToolbarFragment
-import com.google.android.material.textfield.TextInputEditText
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -73,10 +71,8 @@ class NavigationPrivacyTest {
                         0 -> {
                             val toolbar = activity.supportFragmentManager.findFragmentById(R.id.toolbar_fragment) as ToolbarFragment
                             toolbar.focusUrlInput()
-                            val editor = requireNotNull(activity.findViewById<TextInputEditText>(R.id.url_bar))
-                            assertFalse(editor.isSaveEnabled)
-                            editor.setText(input)
-                            editor.onEditorAction(EditorInfo.IME_ACTION_GO)
+                            assertFalse(requireNotNull(toolbar.view).isSaveEnabled)
+                            toolbar.submitDraftInput(input)
                         }
                         1 -> activity.onGoCLicked(input)
                         else -> app.navigate(input)

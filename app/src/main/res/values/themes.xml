@@ -2,4 +2,11 @@
 <resources>
 
     <style name="Theme.Flowlynx" parent="Theme.Material3.DayNight.NoActionBar" />
+
+    <!-- Overview motion runs inside Compose. Its native window stays opaque
+         and nonanimated so transitions never expose the document underneath. -->
+    <style name="ThemeOverlay.Flowlynx.TabOverview" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowBackground">?attr/colorSurface</item>
+    </style>
 </resources>

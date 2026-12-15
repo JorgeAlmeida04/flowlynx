@@ -82,7 +82,7 @@ class MoveSharedPinTest {
     @Test
     fun moveNotice_isPresent() {
         assertTrue(WorkspaceManager.MOVE_RESET_NOTICE.contains("account"))
-        assertTrue(WorkspaceManager.MOVE_RESET_NOTICE.contains("URL parameters are removed"))
+        assertTrue(WorkspaceManager.MOVE_RESET_NOTICE.contains("the current address is kept"))
     }
 
     // --- Safe-URL-only crossing ---

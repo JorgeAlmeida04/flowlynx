@@ -80,11 +80,11 @@ object WorkspaceManager {
      * alone (ratios and Fail wording are always present).
      */
     fun themeStatusLabel(theme: String?, isDark: Boolean): String {
-        val surfaces = WorkspaceTheme.deriveSurfaces(theme, isDark)
-        val identity = if (WorkspaceTheme.isSystemTheme(theme)) {
-            "System theme"
-        } else {
-            "Custom tint ${WorkspaceTheme.sanitizeTheme(theme)}"
+        val identity = when {
+            WorkspaceTheme.isSystemTheme(theme) -> "System theme"
+            WorkspaceTheme.presetLabel(theme) != null ->
+                "${WorkspaceTheme.presetLabel(theme)} (${WorkspaceTheme.sanitizeTheme(theme)})"
+            else -> "Custom tint ${WorkspaceTheme.sanitizeTheme(theme)}"
         }
         val mode = if (isDark) "dark" else "light"
         return "$identity · $mode · ${WorkspaceTheme.statusLabel(theme, isDark)}"
@@ -290,7 +290,7 @@ object WorkspaceManager {
     /** In-sheet account/reset notice shown above the destination list. */
     const val MOVE_RESET_NOTICE: String =
         "This page will reopen using the destination workspace's account. " +
-            "History, scroll position and form inputs will reset; URL parameters are removed."
+            "History, scroll position and form inputs will reset; the current address is kept."
 
     const val MOVE_BLOCK_SAME_WORKSPACE: String = "Already in this workspace"
     const val MOVE_BLOCK_PRIVATE_TO_STANDARD: String =

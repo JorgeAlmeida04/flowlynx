@@ -2,34 +2,39 @@ package com.example.flowlynx
 
 import android.content.Intent
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.flowlynx.FlowlynxApp
 import com.flowlynx.MainActivity
 import com.flowlynx.R
+import com.flowlynx.browser.toolbar.ChromeTestTags
 import com.flowlynx.browser.toolbar.DockGestures
 import com.flowlynx.browser.toolbar.ToolbarFragment
 import com.flowlynx.browser.toolbar.ToolbarListener
-import com.google.android.material.button.MaterialButton
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Handoff/wiring for the spec 3.3 region-locked gestures, following the
- * UrlPillWiringTest pattern: synthetic touches on the live dock prove the
- * detectors forward to [ToolbarListener], and direct listener entry-point
- * calls prove the host routes to the existing switch commands exactly once
- * (no activation on cancel/boundary, no switch at workspace ends).
- *
- * Compile-verified here; emulator execution exercises real touch slop and
- * the async cold-start path.
+ * Handoff/wiring for pure-Compose CAP-2 & spec 3.3 region-locked gestures:
+ * window-injected touches on the live Phone pill prove the Compose arbiter
+ * routes pill tab-scrub, outer-bar workspace swipe, and whole-bar upward swipe
+ * to [ToolbarListener] without leaking across axes or expanded editors.
  */
 @RunWith(AndroidJUnit4::class)
 class GestureWiringTest {
+    @get:Rule
+    val compose = createEmptyComposeRule()
 
     private class RecordingListener : ToolbarListener {
         val commits = mutableListOf<Int>()
@@ -48,7 +53,7 @@ class GestureWiringTest {
         override fun onTabsClick() {}
         override fun onWorkspaceClick() {}
 
-        override fun scrubPreviewLabel(stepsFromStart: Int): String? = "Preview"
+        override fun scrubPreviewLabel(stepsFromStart: Int): String? = "Untrusted long page title ".repeat(200)
 
         override fun onPillScrubCommit(stepsFromStart: Int) {
             commits.add(stepsFromStart)
@@ -101,17 +106,10 @@ class GestureWiringTest {
     }
 
     private fun waitForDock(toolbar: ToolbarFragment) {
-        var waited = 0
-        while (waited < 100) {
-            val root = toolbar.view
-            val pill = root?.findViewById<MaterialButton>(R.id.url_pill)
-            if (root != null && root.width > 0 &&
-                pill != null && pill.width > 0 && pill.visibility == android.view.View.VISIBLE
-            ) {
-                return
-            }
-            Thread.sleep(100)
-            waited++
+        compose.waitUntil(10_000) {
+            val ready = (toolbar.activity?.application as? FlowlynxApp)?.isStartupReady == true
+            val pillNodes = compose.onAllNodesWithTag(ChromeTestTags.URL_PILL).fetchSemanticsNodes()
+            ready && pillNodes.isNotEmpty() && pillNodes.first().boundsInWindow.width > 0f
         }
     }
 
@@ -136,13 +134,227 @@ class GestureWiringTest {
         }
     }
 
-    private fun event(action: Int, x: Float, y: Float, downTime: Long): MotionEvent =
-        MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
+    private fun screenBoundsForTag(activity: AppCompatActivity, tag: String): Rect {
+        val winBounds = compose.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+        val winLoc = IntArray(2)
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            activity.window.decorView.getLocationOnScreen(winLoc)
+        }
+        return winBounds.translate(winLoc[0].toFloat(), winLoc[1].toFloat())
+    }
+
+    private fun injectDrag(
+        x: Float,
+        y: Float,
+        dx: Float,
+        dy: Float,
+        cancel: Boolean = false,
+        onMidStep: (() -> Unit)? = null,
+    ) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val down = SystemClock.uptimeMillis()
+        for (step in 0..6) {
+            val action = when (step) {
+                0 -> MotionEvent.ACTION_DOWN
+                6 -> if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP
+                else -> MotionEvent.ACTION_MOVE
+            }
+            val e = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x + dx * step / 6f, y + dy * step / 6f, 0)
+            e.source = InputDevice.SOURCE_TOUCHSCREEN
+            instrumentation.sendPointerSync(e)
+            e.recycle()
+            Thread.sleep(20)
+            if (step == 3) onMidStep?.invoke()
+        }
+        instrumentation.waitForIdleSync()
+        compose.waitForIdle()
+    }
 
     private fun coordinatorOf(activity: AppCompatActivity): FlowlynxApp {
         val field = MainActivity::class.java.getDeclaredField("coordinator")
         field.isAccessible = true
         return field.get(activity) as FlowlynxApp
+    }
+
+    @Test
+    fun windowInjectedGesturesTraversePureComposeChrome() = windowGestures(false)
+
+    @android.annotation.SuppressLint("RestrictedApi")
+    @Test
+    fun constrainedPaneKeepsControlReachabilityAndWindowGestureOwnership() = windowGestures(true)
+
+    @android.annotation.SuppressLint("RestrictedApi")
+    private fun windowGestures(constrained: Boolean) {
+        if (constrained) androidx.window.layout.WindowInfoTracker.overrideDecorator(object : androidx.window.layout.WindowInfoTrackerDecorator {
+            override fun decorate(tracker: androidx.window.layout.WindowInfoTracker) = object : androidx.window.layout.WindowInfoTracker {
+                override fun windowLayoutInfo(activity: android.app.Activity): kotlinx.coroutines.flow.Flow<androidx.window.layout.WindowLayoutInfo> {
+                    val bounds = activity.windowManager.currentWindowMetrics.bounds
+                    val d = activity.resources.displayMetrics.density
+                    fun feature(rect: android.graphics.Rect, vertical: Boolean) = object : androidx.window.layout.FoldingFeature {
+                        override val bounds = rect
+                        override val isSeparating = true
+                        override val occlusionType = androidx.window.layout.FoldingFeature.OcclusionType.FULL
+                        override val orientation = if (vertical) androidx.window.layout.FoldingFeature.Orientation.VERTICAL else androidx.window.layout.FoldingFeature.Orientation.HORIZONTAL
+                        override val state = androidx.window.layout.FoldingFeature.State.HALF_OPENED
+                    }
+                    return kotlinx.coroutines.flow.flowOf(
+                        androidx.window.layout.WindowLayoutInfo(
+                            listOf(
+                                feature(android.graphics.Rect((140 * d).toInt(), 0, bounds.width() - (140 * d).toInt(), bounds.height()), true),
+                                feature(android.graphics.Rect(0, (200 * d).toInt(), bounds.width(), bounds.height()), false),
+                            ),
+                        ),
+                    )
+                }
+            }
+        })
+        val activity = launchMain()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        var original: java.util.UUID? = null
+        var fixture: java.util.UUID? = null
+        var toolbar: ToolbarFragment? = null
+        try {
+            toolbar = requireNotNull(toolbarOf(activity))
+            waitForDock(toolbar)
+            ensureCollapsed(activity, toolbar)
+            val app = coordinatorOf(activity)
+            instrumentation.runOnMainSync {
+                original = app.activeWorkspace().id
+                fixture = app.createWorkspace("Window gesture fixture", "📂").id
+                repeat(3) { app.createTab() }
+                toolbar.configureLayout(isWide = false, right = false)
+                toolbar.cancelExpandedInput()
+                toolbar.revealControls()
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync { toolbar.cancelExpandedInput() }
+            instrumentation.waitForIdleSync()
+            compose.waitForIdle()
+
+            val d = activity.resources.displayMetrics.density
+            // Exercise upward swipe starting over every primary control in the Phone pill.
+            for (tag in listOf(ChromeTestTags.URL_PILL, ChromeTestTags.BTN_SECURITY, ChromeTestTags.BTN_TABS, ChromeTestTags.BTN_MENU, ChromeTestTags.DRAG_BAR)) {
+                val bounds = screenBoundsForTag(activity, tag)
+                injectDrag(
+                    x = bounds.center.x,
+                    y = bounds.center.y,
+                    dx = 0f,
+                    dy = -80 * d,
+                    onMidStep = {
+                        instrumentation.runOnMainSync {
+                            toolbar.onPageScroll(0)
+                            toolbar.onPageScroll((120 * d).toInt())
+                            assertTrue("axis-locked gestures remain protected from page momentum", !toolbar.controlsHidden())
+                        }
+                    },
+                )
+                val overviewDeadline = SystemClock.uptimeMillis() + 5000
+                var overview = false
+                while (!overview && SystemClock.uptimeMillis() < overviewDeadline) {
+                    instrumentation.runOnMainSync { overview = activity.supportFragmentManager.findFragmentByTag("TabsSheet")?.isAdded == true }
+                    if (!overview) Thread.sleep(50)
+                }
+                instrumentation.runOnMainSync {
+                    assertTrue("upward stream over $tag must open production overview", overview)
+                    assertEquals("one overview", 1, activity.supportFragmentManager.fragments.filterIsInstance<com.flowlynx.browser.tabs.TabsSheet>().size)
+                    assertTrue("child tap must be cancelled", !toolbar.isUrlExpanded())
+                    assertTrue("menu child must be cancelled", activity.supportFragmentManager.findFragmentByTag("BrowserSurfaceSheet") == null)
+                    (activity.supportFragmentManager.findFragmentByTag("TabsSheet") as androidx.fragment.app.DialogFragment).dismissNow()
+                }
+                instrumentation.waitForIdleSync()
+                compose.waitForIdle()
+            }
+
+            val recorder = RecordingListener()
+            instrumentation.runOnMainSync { toolbar.listener = recorder }
+            compose.waitForIdle()
+
+            val pillBounds = screenBoundsForTag(activity, ChromeTestTags.URL_PILL)
+            val dx = DockGestures.SCRUB_STEP_DP * d * 1.5f
+            injectDrag(
+                x = pillBounds.center.x,
+                y = pillBounds.center.y,
+                dx = dx,
+                dy = 0f,
+                onMidStep = {
+                    val previews = compose.onAllNodesWithTag(ChromeTestTags.SCRUB_PREVIEW).fetchSemanticsNodes()
+                    if (previews.isNotEmpty()) {
+                        val previewBounds = previews.first().boundsInWindow
+                        val barBounds = compose.onNodeWithTag(ChromeTestTags.PHONE_PILL).fetchSemanticsNode().boundsInWindow
+                        assertTrue("preview stays inside phone pill", previewBounds.left >= barBounds.left - 1f && previewBounds.right <= barBounds.right + 1f)
+                    }
+                },
+            )
+            assertEquals(listOf(DockGestures.stepsFromDisplacement(dx, DockGestures.SCRUB_STEP_DP * d)), recorder.commits)
+
+            injectDrag(pillBounds.center.x, pillBounds.center.y, dx, 0f, cancel = true)
+            assertEquals(1, recorder.commits.size)
+            assertEquals(1, recorder.cancels)
+
+            // Short, downward, and cancelled vertical drags never open overview or scrub.
+            injectDrag(pillBounds.center.x, pillBounds.center.y, 0f, -24 * d)
+            injectDrag(pillBounds.center.x, pillBounds.center.y, 0f, 20 * d)
+            injectDrag(pillBounds.center.x, pillBounds.center.y, 0f, -80 * d, cancel = true)
+            assertEquals(0, recorder.ups)
+            assertEquals(1, recorder.commits.size)
+
+            if (!constrained) {
+                // Pointer handoff must never manufacture an upward release from another finger.
+                val downTime = SystemClock.uptimeMillis()
+                val px = pillBounds.center.x
+                val py = pillBounds.center.y
+                fun pointers(action: Int, ids: IntArray, ys: FloatArray) {
+                    val properties = ids.map { id -> MotionEvent.PointerProperties().apply { this.id = id; toolType = MotionEvent.TOOL_TYPE_FINGER } }.toTypedArray()
+                    val coordinates = ys.map { yVal -> MotionEvent.PointerCoords().apply { this.x = px; this.y = yVal; pressure = 1f; size = 1f } }.toTypedArray()
+                    val e = MotionEvent.obtain(
+                        downTime,
+                        SystemClock.uptimeMillis(),
+                        action,
+                        ids.size,
+                        properties,
+                        coordinates,
+                        0,
+                        0,
+                        1f,
+                        1f,
+                        0,
+                        0,
+                        InputDevice.SOURCE_TOUCHSCREEN,
+                        0,
+                    )
+                    instrumentation.sendPointerSync(e)
+                    e.recycle()
+                }
+                pointers(MotionEvent.ACTION_DOWN, intArrayOf(0), floatArrayOf(py))
+                pointers(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), intArrayOf(0, 1), floatArrayOf(py, py - 80 * d))
+                pointers(MotionEvent.ACTION_POINTER_UP, intArrayOf(0, 1), floatArrayOf(py, py - 80 * d))
+                pointers(MotionEvent.ACTION_UP, intArrayOf(1), floatArrayOf(py - 80 * d))
+                assertEquals(0, recorder.ups)
+                assertEquals(1, recorder.commits.size)
+            }
+
+            // Expanded editor owns drags without triggering overview or scrub.
+            instrumentation.runOnMainSync {
+                toolbar.focusUrlInput()
+            }
+            compose.waitForIdle()
+            val editorBounds = screenBoundsForTag(activity, ChromeTestTags.URL_INPUT)
+            injectDrag(editorBounds.center.x, editorBounds.center.y, 0f, -80 * d)
+            instrumentation.runOnMainSync {
+                assertTrue("Compose editor remains active", toolbar.isUrlExpanded())
+                assertEquals(0, recorder.ups)
+                assertEquals(1, recorder.commits.size)
+            }
+        } finally {
+            instrumentation.runOnMainSync {
+                toolbar?.listener = activity as ToolbarListener
+                val app = coordinatorOf(activity)
+                original?.let { id -> app.workspaces.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let(app::switchToWorkspace) }
+                fixture?.let { assertTrue(app.deleteWorkspace(it)) }
+                activity.finish()
+            }
+            if (constrained) androidx.window.layout.WindowInfoTracker.reset()
+        }
     }
 
     @Test
@@ -154,33 +366,21 @@ class GestureWiringTest {
             ensureCollapsed(activity, toolbar)
             val instrumentation = InstrumentationRegistry.getInstrumentation()
             val recorder = RecordingListener()
-            var stepPx = 1f
             var density = 1f
-            var pillW = 0
-            var pillH = 0
             instrumentation.runOnMainSync {
+                toolbar.configureLayout(isWide = false, right = false)
                 toolbar.updateToolbarButtons("X", 3)
                 toolbar.listener = recorder
                 density = toolbar.requireContext().resources.displayMetrics.density
-                val pill = toolbar.view?.findViewById<MaterialButton>(R.id.url_pill)
-                pillW = pill?.width ?: 0
-                pillH = pill?.height ?: 0
             }
-            if (pillW <= 0) return
-            stepPx = DockGestures.SCRUB_STEP_DP * density
+            compose.waitForIdle()
+            val pillBounds = screenBoundsForTag(activity, ChromeTestTags.URL_PILL)
+            assertTrue("Production URL pill must be measured", pillBounds.width > 0f)
+            val stepPx = DockGestures.SCRUB_STEP_DP * density
             val dx = stepPx * 2 + stepPx / 2
             val expected = DockGestures.stepsFromDisplacement(dx, stepPx)
             assertTrue(expected > 0)
-            val cx = pillW / 2f
-            val cy = pillH / 2f
-            val down = SystemClock.uptimeMillis()
-            instrumentation.runOnMainSync {
-                val pill = toolbar.view?.findViewById<MaterialButton>(R.id.url_pill) ?: return@runOnMainSync
-                pill.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, cx, cy, down))
-                pill.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, cx + dx / 2, cy, down))
-                pill.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, cx + dx, cy, down))
-                pill.dispatchTouchEvent(event(MotionEvent.ACTION_UP, cx + dx, cy, down))
-            }
+            injectDrag(pillBounds.center.x, pillBounds.center.y, dx, 0f)
             assertEquals(listOf(expected), recorder.commits)
             assertEquals(0, recorder.cancels)
             instrumentation.runOnMainSync { toolbar.listener = activity as ToolbarListener }
@@ -198,28 +398,17 @@ class GestureWiringTest {
             ensureCollapsed(activity, toolbar)
             val instrumentation = InstrumentationRegistry.getInstrumentation()
             val recorder = RecordingListener()
-            var pillW = 0
-            var pillH = 0
             var slop = 0
             instrumentation.runOnMainSync {
+                toolbar.configureLayout(isWide = false, right = false)
                 toolbar.updateToolbarButtons("X", 3)
                 toolbar.listener = recorder
-                val pill = toolbar.view?.findViewById<MaterialButton>(R.id.url_pill)
-                pillW = pill?.width ?: 0
-                pillH = pill?.height ?: 0
                 slop = android.view.ViewConfiguration.get(toolbar.requireContext()).scaledTouchSlop
             }
-            if (pillW <= 0) return
-            val cx = pillW / 2f
-            val cy = pillH / 2f
-            val far = cx + slop + 100f
-            val down = SystemClock.uptimeMillis()
-            instrumentation.runOnMainSync {
-                val pill = toolbar.view?.findViewById<MaterialButton>(R.id.url_pill) ?: return@runOnMainSync
-                pill.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, cx, cy, down))
-                pill.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, far, cy, down))
-                pill.dispatchTouchEvent(event(MotionEvent.ACTION_CANCEL, far, cy, down))
-            }
+            compose.waitForIdle()
+            val pillBounds = screenBoundsForTag(activity, ChromeTestTags.URL_PILL)
+            assertTrue("Production URL pill must be measured", pillBounds.width > 0f)
+            injectDrag(pillBounds.center.x, pillBounds.center.y, slop + 100f, 0f, cancel = true)
             assertTrue(recorder.commits.isEmpty())
             assertEquals(1, recorder.cancels)
             instrumentation.runOnMainSync { toolbar.listener = activity as ToolbarListener }
@@ -237,26 +426,29 @@ class GestureWiringTest {
             ensureCollapsed(activity, toolbar)
             val instrumentation = InstrumentationRegistry.getInstrumentation()
             val recorder = RecordingListener()
-            var pillW = 0
-            var pillH = 0
             instrumentation.runOnMainSync {
+                toolbar.configureLayout(isWide = false, right = false)
                 toolbar.updateToolbarButtons("X", 3)
                 toolbar.listener = recorder
-                val pill = toolbar.view?.findViewById<MaterialButton>(R.id.url_pill)
-                pillW = pill?.width ?: 0
-                pillH = pill?.height ?: 0
             }
-            if (pillW <= 0) return
-            val cx = pillW / 2f
-            val cy = pillH / 2f
+            compose.waitForIdle()
+            val pillBounds = screenBoundsForTag(activity, ChromeTestTags.URL_PILL)
+            assertTrue("Production URL pill must be measured", pillBounds.width > 0f)
             val down = SystemClock.uptimeMillis()
-            instrumentation.runOnMainSync {
-                val pill = toolbar.view?.findViewById<MaterialButton>(R.id.url_pill) ?: return@runOnMainSync
-                pill.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, cx, cy, down))
-                pill.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, cx + 300f, cy, down))
-                pill.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, cx + 2f, cy, down))
-                pill.dispatchTouchEvent(event(MotionEvent.ACTION_UP, cx + 2f, cy, down))
+            val cx = pillBounds.center.x
+            val cy = pillBounds.center.y
+            fun send(action: Int, x: Float) {
+                val e = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, cy, 0)
+                e.source = InputDevice.SOURCE_TOUCHSCREEN
+                instrumentation.sendPointerSync(e)
+                e.recycle()
+                Thread.sleep(20)
             }
+            send(MotionEvent.ACTION_DOWN, cx)
+            send(MotionEvent.ACTION_MOVE, cx + 150f)
+            send(MotionEvent.ACTION_MOVE, cx + 2f)
+            send(MotionEvent.ACTION_UP, cx + 2f)
+            instrumentation.waitForIdleSync()
             assertTrue(recorder.commits.isEmpty())
             instrumentation.runOnMainSync { toolbar.listener = activity as ToolbarListener }
         } finally {
@@ -273,25 +465,14 @@ class GestureWiringTest {
             ensureCollapsed(activity, toolbar)
             val instrumentation = InstrumentationRegistry.getInstrumentation()
             val recorder = RecordingListener()
-            var rootW = 0
-            var rootH = 0
             instrumentation.runOnMainSync {
+                toolbar.configureLayout(isWide = false, right = false)
                 toolbar.listener = recorder
-                rootW = toolbar.view?.width ?: 0
-                rootH = toolbar.view?.height ?: 0
             }
-            if (rootW <= 0) return
-            // Trailing padding strip: inside dock bounds, outside pill/buttons.
-            val x0 = rootW - 2f
-            val y0 = rootH / 2f
-            val down = SystemClock.uptimeMillis()
-            instrumentation.runOnMainSync {
-                val root = toolbar.view ?: return@runOnMainSync
-                root.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, x0, y0, down))
-                root.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, x0 - 100f, y0, down))
-                root.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, x0 - 200f, y0, down))
-                root.dispatchTouchEvent(event(MotionEvent.ACTION_UP, x0 - 200f, y0, down))
-            }
+            compose.waitForIdle()
+            val dragBar = screenBoundsForTag(activity, ChromeTestTags.DRAG_BAR)
+            assertTrue("Phone drag bar must be measured", dragBar.width > 0f)
+            injectDrag(dragBar.center.x, dragBar.center.y, -140f, 0f)
             assertEquals(listOf(-1), recorder.swipes)
             assertEquals(0, recorder.ups)
             instrumentation.runOnMainSync { toolbar.listener = activity as ToolbarListener }
@@ -309,24 +490,16 @@ class GestureWiringTest {
             ensureCollapsed(activity, toolbar)
             val instrumentation = InstrumentationRegistry.getInstrumentation()
             val recorder = RecordingListener()
-            var rootW = 0
-            var rootH = 0
+            var d = 1f
             instrumentation.runOnMainSync {
+                toolbar.configureLayout(isWide = false, right = false)
                 toolbar.listener = recorder
-                rootW = toolbar.view?.width ?: 0
-                rootH = toolbar.view?.height ?: 0
+                d = activity.resources.displayMetrics.density
             }
-            if (rootW <= 0) return
-            val x0 = rootW - 2f
-            val y0 = rootH / 2f
-            val down = SystemClock.uptimeMillis()
-            instrumentation.runOnMainSync {
-                val root = toolbar.view ?: return@runOnMainSync
-                root.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, x0, y0, down))
-                root.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, x0, y0 - 100f, down))
-                root.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, x0, y0 - 200f, down))
-                root.dispatchTouchEvent(event(MotionEvent.ACTION_UP, x0, y0 - 200f, down))
-            }
+            compose.waitForIdle()
+            val dragBar = screenBoundsForTag(activity, ChromeTestTags.DRAG_BAR)
+            assertTrue("Phone drag bar must be measured", dragBar.width > 0f)
+            injectDrag(dragBar.center.x, dragBar.center.y, 0f, -90 * d)
             assertEquals(1, recorder.ups)
             assertTrue(recorder.swipes.isEmpty())
             instrumentation.runOnMainSync { toolbar.listener = activity as ToolbarListener }
@@ -338,12 +511,16 @@ class GestureWiringTest {
     @Test
     fun routing_scrubCommitActivatesMappedTabOnce() {
         val activity = launchMain()
+        val coordinator = coordinatorOf(activity)
+        var original: java.util.UUID? = null
+        var fixture: java.util.UUID? = null
         try {
             val toolbar = toolbarOf(activity) ?: return
             waitForDock(toolbar)
             val instrumentation = InstrumentationRegistry.getInstrumentation()
-            val coordinator = coordinatorOf(activity)
             instrumentation.runOnMainSync {
+                original = coordinator.activeWorkspace().id
+                fixture = coordinator.createWorkspace("Gesture scrub fixture", "📂").id
                 while (coordinator.visibleTabCount() < 3) coordinator.createTab()
                 coordinator.switchToTab(0)
             }
@@ -379,20 +556,27 @@ class GestureWiringTest {
             }
             assertEquals(coordinator.activeWorkspace().tabs.size - 2, index)
         } finally {
-            activity.finish()
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                original?.let { id -> coordinator.workspaces.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let(coordinator::switchToWorkspace) }
+                fixture?.let { org.junit.Assert.assertTrue(coordinator.deleteWorkspace(it)) }
+                activity.finish()
+            }
         }
     }
 
     @Test
     fun routing_workspaceSwipeSwitchesOnceAndNoOpsAtEnds() {
         val activity = launchMain()
+        val coordinator = coordinatorOf(activity)
+        var original: java.util.UUID? = null
+        var fixture: java.util.UUID? = null
         try {
             val toolbar = toolbarOf(activity) ?: return
             waitForDock(toolbar)
             val instrumentation = InstrumentationRegistry.getInstrumentation()
-            val coordinator = coordinatorOf(activity)
             instrumentation.runOnMainSync {
-                if (coordinator.workspaces.size < 2) coordinator.createWorkspace()
+                original = coordinator.activeWorkspace().id
+                if (coordinator.workspaces.size < 2) fixture = coordinator.createWorkspace("Gesture workspace fixture", "📂").id
             }
             var ws = -1
             var count = 0
@@ -402,21 +586,15 @@ class GestureWiringTest {
             }
             assertTrue(count >= 2)
             val listener = activity as ToolbarListener
-            // Drive to the last workspace: each swipe moves at most one, the
-            // end clamps with no wrap.
-            repeat(count) {
-                instrumentation.runOnMainSync { listener.onWorkspaceSwipe(1) }
-            }
+            // Existing devices may contain many workspaces; test the boundary directly.
+            instrumentation.runOnMainSync { coordinator.switchToWorkspace(count - 2); listener.onWorkspaceSwipe(1) }
             instrumentation.runOnMainSync { ws = coordinator.workspaceIndex }
             assertEquals(count - 1, ws)
             // Outward swipe at the end: no switch.
             instrumentation.runOnMainSync { listener.onWorkspaceSwipe(1) }
             instrumentation.runOnMainSync { ws = coordinator.workspaceIndex }
             assertEquals(count - 1, ws)
-            // Drive back to the first workspace; outward swipe no-ops there too.
-            repeat(count) {
-                instrumentation.runOnMainSync { listener.onWorkspaceSwipe(-1) }
-            }
+            instrumentation.runOnMainSync { coordinator.switchToWorkspace(1); listener.onWorkspaceSwipe(-1) }
             instrumentation.runOnMainSync { ws = coordinator.workspaceIndex }
             assertEquals(0, ws)
             instrumentation.runOnMainSync { listener.onWorkspaceSwipe(-1) }
@@ -427,7 +605,11 @@ class GestureWiringTest {
             instrumentation.runOnMainSync { ws = coordinator.workspaceIndex }
             assertEquals(1, ws)
         } finally {
-            activity.finish()
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                original?.let { id -> coordinator.workspaces.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let(coordinator::switchToWorkspace) }
+                fixture?.let { org.junit.Assert.assertTrue(coordinator.deleteWorkspace(it)) }
+                activity.finish()
+            }
         }
     }
 }

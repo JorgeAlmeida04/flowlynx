@@ -24,6 +24,7 @@ import com.flowlynx.browser.storage.BrowserDatabase
 import com.flowlynx.browser.storage.BrowsingDataPurge
 import com.flowlynx.browser.storage.MetadataRepository
 import com.flowlynx.browser.storage.PermissionStore
+import com.flowlynx.browser.recovery.RecoveryDestinationPolicy
 import com.flowlynx.browser.storage.SafeNavigationUrl
 import com.flowlynx.browser.storage.TabSnapshot
 import com.flowlynx.browser.storage.WorkspaceEntity
@@ -64,6 +65,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class FlowlynxApp : Application() {
 
     interface UiCallbacks {
+        fun onTabMetadataChanged(workspaceId: UUID, tabId: UUID) {}
+        fun onPageScroll(session: GeckoSession, workspaceId: UUID, tabId: UUID, generation: Long, y: Int) {}
         fun onUiReplaced() {}
         fun onPermissionRequestCancelled(request: PermissionPromptRequest) {}
         fun onUrlChanged(url: String?)
@@ -263,7 +266,14 @@ class FlowlynxApp : Application() {
         pendingSitePermission?.let { if (!permissionOwnerCurrent(it)) cancelPendingSitePermission() }
     }
 
+    /** Invalidate document-scoped RAM state before issuing navigation and on engine transitions. */
     private fun permissionDocumentChanged(session: GeckoSession) {
+        val (workspace, index) = findTab(session)
+        workspace?.tabs?.getOrNull(index)?.takeIf { it.session === session }?.let { tab ->
+            tab.previewDocumentRevision++
+            tab.previewDocumentReady = false
+            TabPreviewCache.remove(tab.id)
+        }
         permissionDocuments[session] = (permissionDocuments[session] ?: 0L) + 1
         if (pendingSitePermission?.session === session) cancelPendingSitePermission()
     }
@@ -423,6 +433,8 @@ class FlowlynxApp : Application() {
     internal var checkpointRestoreBoundary: (suspend () -> Unit)? = null
     /** Failure boundary after ciphertext flush but before durable authority publication. */
     internal var checkpointAuthorityBoundary: (suspend () -> Unit)? = null
+    /** After the last Main preflight, at the database-publication suspension boundary. */
+    internal var checkpointDatabasePublicationBoundary: (suspend () -> Unit)? = null
 
     var recoveryStorage: RecoveryStorage? = null
         private set
@@ -431,6 +443,58 @@ class FlowlynxApp : Application() {
 
     // Main-confined restore intent. Weak keys cannot retain retired native sessions.
     private val pendingRestores = java.util.WeakHashMap<GeckoSession, Any>()
+
+    /** Main-confined, RAM-only activity; checkpoint quality is not a loading signal. */
+    private class RecoveryAttempt(
+        val workspaceId: UUID,
+        val tabId: UUID,
+        val generation: Long,
+        val quality: RecoveryQuality,
+        var dispatched: Boolean = false,
+    )
+    private val recoveryAttempts = java.util.WeakHashMap<GeckoSession, RecoveryAttempt>()
+
+    fun currentRecoveryLoadingText(): String? {
+        val workspace = workspaces.getOrNull(workspaceIndex) ?: return null
+        val tab = workspace.activeTabOrNull() ?: return null
+        val session = tab.session ?: return null
+        val attempt = recoveryAttempts[session] ?: return null
+        if (attempt.workspaceId != workspace.id || attempt.tabId != tab.id ||
+            attempt.generation != tab.generation || tab.pendingDelete || tab.pendingDismiss ||
+            workspace.id in purgingWorkspaceIds || tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return null
+        return loadingTextFor(attempt.quality)
+    }
+
+    private fun beginRecovery(workspace: Workspace, tab: Tab, session: GeckoSession, quality: RecoveryQuality) {
+        recoveryAttempts[session] = RecoveryAttempt(workspace.id, tab.id, tab.generation, quality)
+        if (activeWorkspace().id == workspace.id && activeTabOrNull() === tab) {
+            uiCallbacks?.onRecoveryLoading(currentRecoveryLoadingText())
+        }
+    }
+
+    private fun cancelRecovery(session: GeckoSession) {
+        pendingRestores.remove(session)
+        if (recoveryAttempts.remove(session) != null && activeTabOrNull()?.session === session) {
+            uiCallbacks?.onRecoveryLoading(currentRecoveryLoadingText())
+        }
+    }
+
+    private fun loadRecoveryUrl(workspace: Workspace, tab: Tab, session: GeckoSession, url: String) {
+        // A reload supersedes checkpoint lookup even when admission just scheduled it.
+        pendingRestores.remove(session)
+        beginRecovery(workspace, tab, session, RecoveryQuality.RELOAD_ONLY)
+        recoveryAttempts[session]?.dispatched = true
+        try {
+            permissionDocumentChanged(session)
+            session.loadUri(url)
+        } catch (error: Exception) {
+            cancelRecovery(session)
+            tab.loadFailed = true
+            tab.isOffline = true
+            if (activeTabOrNull() === tab) uiCallbacks?.onErrorSurfaceChanged()
+            throw error
+        }
+    }
 
     /** Snapshot of Main-confined tab fields taken before off-Main checkpoint IO. */
     private data class CheckpointWork(
@@ -752,6 +816,20 @@ class FlowlynxApp : Application() {
         metadataScope.launch {
             runCatching {
                 tabCoordinator.serialized { commitPendingCheckpoints() }
+            }
+        }
+    }
+
+    /** Queue recovery work while this Activity still owns the foreground lifecycle. */
+    fun onUiBackgrounded(callbacks: UiCallbacks) {
+        requireMainThread()
+        if (!ownsUi(callbacks) || !isStartupReady) return
+        persistMetadataSnapshot()
+        checkpointAllResident()
+        // Copy callbacks remain asynchronous; never wait for engine/network work on Main.
+        for (workspace in workspaces) for (tab in workspace.tabs) {
+            if (!workspace.isPrivate && !tab.isPrivate && !tab.pendingDelete && !tab.pendingDismiss) {
+                runCatching { tab.session?.flushSessionState() }
             }
         }
     }
@@ -1241,8 +1319,7 @@ class FlowlynxApp : Application() {
             val safe = SafeNavigationUrl.revalidate(tab.currentUrl.ifEmpty { null })
                 ?: SafeNavigationUrl.revalidate(tab.recoveryFallbackUrl.ifEmpty { null })
             if (safe != null) {
-                permissionDocumentChanged(session)
-                session.loadUri(safe)
+                loadRecoveryUrl(workspace, tab, session, safe)
                 uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.RELOAD_ONLY))
                 uiCallbacks?.onEmptyRecoveryChanged(false)
             }
@@ -1278,29 +1355,103 @@ class FlowlynxApp : Application() {
         val activeTabId: String?,
     )
 
+    private data class MetadataSnapshotRequest(
+        val workspaces: List<PersistedWorkspace>,
+        val activeId: String?,
+        val ownershipEpoch: Long,
+    )
+    private val pendingCheckpointInvalidations = mutableMapOf<UUID, Any>()
+    private val checkpointInvalidationsInFlight = mutableSetOf<UUID>()
+    private class PendingNavigationSnapshot(var latest: MetadataSnapshotRequest)
+    private var pendingNavigationSnapshot: PendingNavigationSnapshot? = null
+
     fun persistMetadataSnapshot() {
-        if (!isStartupReady) return
+        // Structural commands are barriers: never conflate navigation across their snapshots.
+        pendingNavigationSnapshot = null
+        val request = captureMetadataSnapshotRequest() ?: return
+        enqueuePendingDismissStorage {
+            runCatching {
+                tabCoordinator.serialized { writeMetadataSnapshot(request.workspaces, request.activeId, request.ownershipEpoch) }
+            }
+        }
+    }
+
+    private fun persistNavigationMetadataSnapshot() {
+        val request = captureMetadataSnapshotRequest() ?: return
+        pendingNavigationSnapshot?.let { it.latest = request; return }
+        val pending = PendingNavigationSnapshot(request)
+        pendingNavigationSnapshot = pending
+        enqueuePendingDismissStorage {
+            runCatching {
+                tabCoordinator.serialized {
+                    val latest = withContext(Dispatchers.Main) {
+                        if (pendingNavigationSnapshot === pending) pendingNavigationSnapshot = null
+                        pending.latest
+                    }
+                    writeMetadataSnapshot(latest.workspaces, latest.activeId, latest.ownershipEpoch)
+                }
+            }
+        }
+    }
+
+    /** RAM fences writers immediately; only committed authority retirement changes cold recovery. */
+    private fun invalidateSamePathCheckpoint(workspace: Workspace, tab: Tab) {
+        if (tab.isPrivate || workspace.isPrivate || tab.pendingDelete || tab.pendingDismiss) return
+        val token = pendingCheckpointInvalidations.getOrPut(tab.id) { Any() }
+        if (!checkpointInvalidationsInFlight.add(tab.id)) return
+        enqueuePendingDismissStorage(onCancelledBeforeStart = {
+            withContext(Dispatchers.Main) { checkpointInvalidationsInFlight.remove(tab.id) }
+        }) {
+            try {
+                tabCoordinator.serialized {
+                    val live = withContext(Dispatchers.Main) {
+                        findTabById(tab.id)?.let { it.first === workspace && it.second === tab &&
+                            !tab.pendingDelete && workspace.id !in purgingWorkspaceIds &&
+                            !tabCoordinator.isWorkspaceFenced(workspace.id.toString()) } == true
+                    }
+                    if (!live) {
+                        withContext(Dispatchers.Main) {
+                            if (pendingCheckpointInvalidations[tab.id] === token) pendingCheckpointInvalidations.remove(tab.id)
+                        }
+                        return@serialized
+                    }
+                    val committed = runCatching { metadataRepository?.invalidateCheckpointForNavigation(
+                        tab.id.toString(), workspace.id.toString()) == true }.getOrDefault(false)
+                    withContext(Dispatchers.Main) {
+                        // This is durable document authority, independent of native-session generation.
+                        // Every writer stays blocked until the same surviving owner's reset commits.
+                        if (committed && findTabById(tab.id)?.second === tab) {
+                            tab.checkpointRevision = 0
+                            tab.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+                            tab.recoveryFallbackUrl = SafeNavigationUrl.produce(tab.currentUrl).orEmpty()
+                        }
+                        if (committed && pendingCheckpointInvalidations[tab.id] === token) {
+                            pendingCheckpointInvalidations.remove(tab.id)
+                            requestCheckpoint(tab)
+                        }
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.Main) { checkpointInvalidationsInFlight.remove(tab.id) }
+            }
+        }
+    }
+
+    private fun captureMetadataSnapshotRequest(): MetadataSnapshotRequest? {
+        if (!isStartupReady) return null
         // SQL can already be committed while RAM still describes the old owners.
         // Capture only after handoff reconciliation; an epoch alone cannot fence that window.
         if (movingWorkspaceIds.isNotEmpty()) {
             metadataSnapshotDeferred = true
-            return
+            return null
         }
         if (purgingWorkspaceIds.isNotEmpty()) metadataSnapshotDeferred = true
-        val payload = buildMetadataSnapshotPayload() ?: return
+        val payload = buildMetadataSnapshotPayload() ?: return null
         val (allSnapshot, allActiveId) = payload
         val snapshot = allSnapshot.filterNot { UUID.fromString(it.id) in purgingWorkspaceIds }
         val activeId = allActiveId?.takeUnless { UUID.fromString(it) in purgingWorkspaceIds }
-        val ownershipEpoch = metadataRepository?.snapshotOwnershipEpoch() ?: return
-        enqueuePendingDismissStorage {
-            runCatching {
-                tabCoordinator.serialized {
-                    if (metadataRepository?.snapshotOwnershipEpoch() == ownershipEpoch) {
-                        writeMetadataSnapshot(snapshot, activeId, ownershipEpoch)
-                    }
-                }
-            }
-        }
+        val ownershipEpoch = metadataRepository?.snapshotOwnershipEpoch() ?: return null
+        return MetadataSnapshotRequest(snapshot, activeId, ownershipEpoch)
     }
 
     /** Main-confined snapshot computation: pure projection over live RAM state. */
@@ -1484,7 +1635,18 @@ class FlowlynxApp : Application() {
         val newSession = GeckoSession(settings)
         val ownerId = owner?.id
         val creationGeneration = owner?.generation ?: 0L
+        newSession.scrollDelegate = object : GeckoSession.ScrollDelegate {
+            override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
+                val workspace = workspaces.firstOrNull { it.id == contextId } ?: return
+                val tab = workspace.tabs.firstOrNull { it.id == ownerId } ?: return
+                if (tab.session !== session || tab.generation != creationGeneration || tab.pendingDelete || tab.pendingDismiss ||
+                    activeWorkspace().id != contextId || activeTabOrNull()?.id != ownerId ||
+                    tabCoordinator.isWorkspaceFenced(contextId.toString()) || contextId in purgingWorkspaceIds) return
+                uiCallbacks?.onPageScroll(session, contextId, tab.id, creationGeneration, scrollY)
+            }
+        }
         var awaitingInitialDocument = true
+        var loadingRecoveryAttempt: RecoveryAttempt? = null
         newSession.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(
                 sess: GeckoSession,
@@ -1507,32 +1669,51 @@ class FlowlynxApp : Application() {
                     // The newly opened engine's blank document is not the checkpoint's
                     // location. Keep the safe owner metadata while recovery is pending.
                     val blankDocument = url == null || url == "about:blank"
-                    if (blankDocument && (pendingRestores.containsKey(sess) ||
+                    if (blankDocument && (recoveryAttempts.containsKey(sess) || pendingRestores.containsKey(sess) ||
+                            (awaitingInitialDocument && tab.currentUrl.isNotEmpty() && tab.currentUrl != "about:blank") ||
                             (awaitingInitialDocument && tab.recoveryQuality == RecoveryQuality.RELOAD_ONLY &&
                                 SafeNavigationUrl.revalidate(tab.recoveryFallbackUrl) != null))) return
                     awaitingInitialDocument = false
                     val previousUrl = tab.currentUrl
                     tab.currentUrl = url ?: ""
                     if (previousUrl != tab.currentUrl) {
+                        val wasReady = tab.previewDocumentReady
                         permissionDocumentChanged(sess)
+                        tab.previewDocumentReady = wasReady
                         // New document: engine security is unknown again (the
                         // lock falls back to the scheme-derived state) and
                         // prior live grants died with the old document.
                         tab.isSecure = null
                         clearActivePermissionGrants(tab.id)
                     }
-                    // Committed location resolves transient error flags.
-                    tab.isOffline = false
-                    tab.isCrashed = false
-                    tab.restoreFailed = false
-                    tab.loadFailed = false
+                    // Gecko can report the failed destination again after
+                    // onLoadError while committing its error document. That
+                    // location is not a successful retry: preserve the visible
+                    // offline/Retry state. Explicit navigation/retry clears the
+                    // failure before dispatch; a different destination resolves it.
+                    val sameFailedDocument = tab.isOffline && tab.loadFailed && previousUrl == tab.currentUrl
+                    if (!sameFailedDocument) {
+                        tab.isOffline = false
+                        tab.isCrashed = false
+                        tab.restoreFailed = false
+                        tab.loadFailed = false
+                    }
+                    if (previousUrl != tab.currentUrl) {
+                        if (RecoveryDestinationPolicy.requiresAuthorityInvalidation(previousUrl, tab.currentUrl)) {
+                            invalidateSamePathCheckpoint(workspace, tab)
+                        }
+                        if (SafeNavigationUrl.produce(previousUrl) != SafeNavigationUrl.produce(tab.currentUrl)) {
+                            persistNavigationMetadataSnapshot()
+                        }
+                        requestCheckpoint(tab)
+                    }
                 }
                 if (runCatching { sess == activeTabOrNull()?.session }.getOrDefault(false)) {
                     if (com.flowlynx.browser.recovery.ErrorRecovery.OFFLINE_PAGE_URL != url) {
                         uiCallbacks?.onUrlChanged(url)
                     }
-                    // Committed location: any recovery loading state is resolved.
-                    uiCallbacks?.onRecoveryLoading(null)
+                    // A committed location can precede document completion.
+                    uiCallbacks?.onRecoveryLoading(currentRecoveryLoadingText())
                     uiCallbacks?.onErrorSurfaceChanged()
                     // Spec 6.3: the lock re-renders from the scheme fallback
                     // until the new document's engine signal arrives.
@@ -1559,10 +1740,13 @@ class FlowlynxApp : Application() {
                     handleLoadError(sess, uri, error)
                 } catch (_: Exception) {
                 }
-                // Null keeps the engine default page underneath our native
-                // card/dialog; offline navigation additionally loads the
-                // bundled asset (guarded above against recursion).
-                return null
+                // Let Gecko finish this failed navigation with its error document.
+                // A second loadUri here races a promptly requested Retry.
+                val (workspace, index) = findTab(sess)
+                val tab = workspace?.tabs?.getOrNull(index)
+                return if (tab?.isOffline == true) {
+                    GeckoResult.fromValue(com.flowlynx.browser.recovery.ErrorRecovery.OFFLINE_PAGE_URL)
+                } else null
             }
         }
         newSession.contentDelegate = object : GeckoSession.ContentDelegate {
@@ -1575,6 +1759,7 @@ class FlowlynxApp : Application() {
                     if (ownerId != null && tab.id != ownerId) return
                     if (tab.generation != creationGeneration) return
                     tab.title = title ?: ""
+                    uiCallbacks?.onTabMetadataChanged(workspace.id, tab.id)
                 }
             }
 
@@ -1587,8 +1772,46 @@ class FlowlynxApp : Application() {
         }
         newSession.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(sess: GeckoSession, url: String) {
-                // Reloads can replace a document without changing its URL.
+                val (workspace, index) = findTab(sess)
+                val tab = workspace?.tabs?.getOrNull(index) ?: return
+                if (tab.session !== sess || tab.generation != creationGeneration || tab.pendingDelete || tab.pendingDismiss ||
+                    (ownerId != null && tab.id != ownerId) || workspace.id in purgingWorkspaceIds ||
+                    tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return
+                // Includes reloads with unchanged URLs and link-driven navigation.
                 permissionDocumentChanged(sess)
+                // A new native history/reload navigation can keep the same URL.
+                // Its real start supersedes an earlier offline failure; the late
+                // location-only callback of an error document must not do so.
+                if (url != "about:blank" && url != com.flowlynx.browser.recovery.ErrorRecovery.OFFLINE_PAGE_URL &&
+                    tab.isOffline && tab.loadFailed) {
+                    tab.isOffline = false
+                    tab.loadFailed = false
+                    if (activeWorkspace().id == workspace.id && activeTabOrNull() === tab) uiCallbacks?.onErrorSurfaceChanged()
+                }
+                // Opening a session emits an unrelated initial blank document.
+                // Only a real document started by this dispatched attempt may finish it.
+                loadingRecoveryAttempt = recoveryAttempts[sess]?.takeIf {
+                    it.dispatched && url != "about:blank" &&
+                        url != com.flowlynx.browser.recovery.ErrorRecovery.OFFLINE_PAGE_URL
+                }
+            }
+
+            override fun onPageStop(sess: GeckoSession, success: Boolean) {
+                val (workspace, index) = findTab(sess)
+                val tab = workspace?.tabs?.getOrNull(index) ?: return
+                if (tab.session !== sess || tab.generation != creationGeneration || tab.pendingDelete || tab.pendingDismiss ||
+                    (ownerId != null && tab.id != ownerId) || workspace.id in purgingWorkspaceIds ||
+                    tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return
+                loadingRecoveryAttempt?.let { attempt ->
+                    if (recoveryAttempts[sess] === attempt) recoveryAttempts.remove(sess)
+                }
+                loadingRecoveryAttempt = null
+                tab.previewDocumentReady = success
+                uiCallbacks?.onTabMetadataChanged(workspace.id, tab.id)
+                if (activeWorkspace().id == workspace.id && activeTabOrNull() === tab) {
+                    uiCallbacks?.onRecoveryLoading(currentRecoveryLoadingText())
+                    uiCallbacks?.onErrorSurfaceChanged()
+                }
             }
 
             override fun onSessionStateChange(
@@ -1616,9 +1839,11 @@ class FlowlynxApp : Application() {
                 if (tab.pendingDelete || tab.pendingDismiss) return
                 if (ownerId != null && tab.id != ownerId) return
                 if (tab.generation != creationGeneration) return
-                if (tab.isPrivate) return
+                if (tab.isPrivate || workspace?.isPrivate == true) return
                 if (pendingRestores.containsKey(sess)) return
+                if (tab.latestStateCopy == copyString) return
                 tab.latestStateCopy = copyString
+                requestCheckpoint(tab)
             }
 
             override fun onSecurityChange(
@@ -2108,6 +2333,7 @@ class FlowlynxApp : Application() {
         }
         val code = error.code
         val category = error.category
+        cancelRecovery(session)
         when {
             com.flowlynx.browser.recovery.ErrorRecovery.isCertError(code, category) -> {
                 // Default-block TLS: no navigation, warning state only.
@@ -2132,11 +2358,6 @@ class FlowlynxApp : Application() {
                 found.restoreFailed = false
                 // Cached option only when actually held (RAM quality, no IO).
                 found.hasCachedCopy = found.recoveryQuality == RecoveryQuality.CHECKPOINT
-                try {
-                    permissionDocumentChanged(session)
-                    session.loadUri(com.flowlynx.browser.recovery.ErrorRecovery.OFFLINE_PAGE_URL)
-                } catch (_: Exception) {
-                }
                 uiCallbacks?.onRecoveryLoading(null)
                 uiCallbacks?.onErrorSurfaceChanged()
                 notifyToolbarState()
@@ -2158,6 +2379,7 @@ class FlowlynxApp : Application() {
         if (located.pendingDelete || located.pendingDismiss) return
         if (ownerId != null && located.id != ownerId) return
         if (located.generation != creationGeneration) return
+        cancelRecovery(session)
         val retired = com.flowlynx.browser.recovery.ErrorRecovery.prepareCrashRetire(
             located.id.toString(), located.generation, located.currentUrl, located.recoveryFallbackUrl,
         )
@@ -2219,8 +2441,7 @@ class FlowlynxApp : Application() {
             if (live == null || live !== tab || live.pendingDelete || live.pendingDismiss) return false
             if (session == null) return false
             try {
-                permissionDocumentChanged(session)
-                session.loadUri(safe)
+                loadRecoveryUrl(workspace, tab, session, safe)
             } catch (_: Exception) {
                 tab.loadFailed = true
                 return false
@@ -2367,7 +2588,13 @@ class FlowlynxApp : Application() {
      */
     fun requestCheckpoint(tab: Tab) {
         requireMainThread()
-        if (tab.pendingDelete || tab.isPrivate) return
+        if (tab.pendingDelete || tab.pendingDismiss || tab.isPrivate) return
+        // A failed authority reset stays fail-closed. Each later state/save request
+        // retries once, coalesced with any in-flight attempt; never spin on failing IO.
+        if (tab.id in pendingCheckpointInvalidations) {
+            findTabById(tab.id)?.first?.let { invalidateSamePathCheckpoint(it, tab) }
+            return
+        }
         if (tab.latestStateCopy.isNullOrEmpty()) return
         pendingCheckpoints.add(tab.id)
         metadataScope.launch {
@@ -2496,7 +2723,9 @@ class FlowlynxApp : Application() {
         val located = findTabById(work.tabId) ?: return false
         val (workspace, tab) = located
         return workspace.id == work.workspaceId && tab === work.owner &&
+            work.tabId !in pendingCheckpointInvalidations &&
             tab.generation == work.generation && !tab.pendingDelete && !tab.pendingDismiss &&
+            tab.currentUrl == work.currentUrl &&
             !tab.isPrivate && work.workspaceId !in purgingWorkspaceIds && !tabCoordinator.isWorkspaceFenced(work.workspaceId.toString()) &&
             (!requireRevision || tab.checkpointRevision == work.expectedRevision) &&
             (if (work.evictionDeadlineMillis == Long.MAX_VALUE) tab.session === work.sourceSession
@@ -2512,6 +2741,10 @@ class FlowlynxApp : Application() {
         checkpoint: SessionCheckpointSanitizer.SanitizedCheckpoint,
     ): RecoveryStorage.CommitResult {
         try {
+            // Both normal and eviction writers reject a delayed previous-document snapshot.
+            if (!RecoveryDestinationPolicy.sameLiveDocument(work.currentUrl, checkpoint.sourceDocumentUrl)) {
+                return RecoveryStorage.CommitResult.Rejected("document")
+            }
             val storage = recoveryStorage ?: return RecoveryStorage.CommitResult.Failed("storage")
             val repository = metadataRepository ?: return RecoveryStorage.CommitResult.Failed("authority")
             if (!withContext(Dispatchers.Main) { isCheckpointLive(work) && !isEvictionExpired(work) }) return RecoveryStorage.CommitResult.Rejected("stale")
@@ -2523,10 +2756,18 @@ class FlowlynxApp : Application() {
             if (written != RecoveryStorage.CommitResult.Committed) return written
             checkpointAuthorityBoundary?.invoke()
             if (!withContext(Dispatchers.Main) { isCheckpointLive(work) && !isEvictionExpired(work) }) return RecoveryStorage.CommitResult.Rejected("stale")
+            checkpointDatabasePublicationBoundary?.invoke()
             if (!repository.publishCheckpointRevision(work.tabId.toString(), work.workspaceId.toString(),
                     work.expectedRevision, revision)) return RecoveryStorage.CommitResult.Failed("authority")
             withContext(Dispatchers.Main) {
-                if (isCheckpointLive(work)) work.owner.checkpointRevision = revision
+                // Authority follows the completed durable commit even if navigation/session
+                // changed while the database was suspended. Document freshness still gates
+                // checkpoint quality and restoration; a stale RAM revision would fence saves forever.
+                if (work.owner.checkpointRevision == work.expectedRevision && !work.owner.pendingDelete &&
+                    !work.owner.isPrivate && work.workspaceId !in purgingWorkspaceIds &&
+                    !tabCoordinator.isWorkspaceFenced(work.workspaceId.toString())) {
+                    work.owner.checkpointRevision = revision
+                }
             }
             return RecoveryStorage.CommitResult.Committed
         } catch (error: kotlinx.coroutines.CancellationException) {
@@ -2544,6 +2785,12 @@ class FlowlynxApp : Application() {
      */
     fun restoreAfterOpen(workspace: Workspace, tab: Tab, session: GeckoSession) {
         requireMainThread()
+        beginRecovery(workspace, tab, session, RecoveryQuality.CHECKPOINT)
+        // Excluded searches/fragments retain their full RAM address through reload.
+        if (tab.id in pendingCheckpointInvalidations || StartupRecovery.requiresLiveAddressReload(tab.currentUrl)) {
+            fallbackReloadOrEmpty(workspace, tab, session)
+            return
+        }
         val storage = recoveryStorage
         val targetSession = session
         val ownerWorkspaceId = workspace.id
@@ -2551,9 +2798,6 @@ class FlowlynxApp : Application() {
         val ownerRevision = tab.checkpointRevision
         val ownerPrivate = tab.isPrivate
         fun isForeground(): Boolean = activeTabOrNull() === tab && activeWorkspace().id == ownerWorkspaceId
-        val qualityHint = tab.recoveryQuality
-        val hintedText = loadingTextFor(qualityHint.takeIf { it != RecoveryQuality.NONE })
-        if (hintedText != null && isForeground()) uiCallbacks?.onRecoveryLoading(hintedText)
         if (storage == null) {
             fallbackReloadOrEmpty(workspace, tab, session)
             return
@@ -2588,11 +2832,22 @@ class FlowlynxApp : Application() {
                     live.generation != ownerGeneration || live.checkpointRevision != ownerRevision ||
                     live.session !== targetSession
                 ) {
+                    cancelRecovery(targetSession)
                     return@withContext
                 }
                 val recoveryUi = uiCallbacks.takeIf { isForeground() }
                 when (loaded) {
                     is RecoveryStorage.LoadResult.Hit -> {
+                        // Durable navigation metadata may be newer than this valid checkpoint.
+                        if (tab.id in pendingCheckpointInvalidations ||
+                            !RecoveryDestinationPolicy.matchesCheckpoint(tab.currentUrl, loaded.recoveryUrl)) {
+                            fallbackReloadOrEmpty(workspace, tab, session)
+                            return@withContext
+                        }
+                        recoveryAttempts[targetSession]?.dispatched = true
+                        // Hydrated metadata is query-free. Seed the authenticated destination before
+                        // its engine location callback so restoration does not retire its own authority.
+                        if ('?' !in tab.currentUrl && '#' !in tab.currentUrl) tab.currentUrl = loaded.recoveryUrl
                         val restored = tryRestoreEngineState(session, loaded.sanitizedState)
                         if (restored) {
                             tab.recoveryQuality = RecoveryQuality.CHECKPOINT
@@ -2602,19 +2857,19 @@ class FlowlynxApp : Application() {
                         } else {
                             // Compatible state unusable: honest safe-URL reload.
                             tab.recoveryQuality = RecoveryQuality.RELOAD_ONLY
-                            val safe = SafeNavigationUrl.revalidate(loaded.safeFallbackUrl)
+                            val safe = RecoveryDestinationPolicy.produce(loaded.recoveryUrl)
                                 ?: SafeNavigationUrl.revalidate(tab.currentUrl)
                             if (safe != null) {
-                                tab.recoveryFallbackUrl = safe
+                                tab.recoveryFallbackUrl = SafeNavigationUrl.produce(safe).orEmpty()
                                 try {
-                                    permissionDocumentChanged(session)
-                                    session.loadUri(safe)
+                                    loadRecoveryUrl(workspace, tab, session, safe)
                                 } catch (_: Exception) {
                                 }
                                 tab.currentUrl = safe
                                 recoveryUi?.onRecoveryLoading(loadingTextFor(RecoveryQuality.RELOAD_ONLY))
                                 recoveryUi?.onEmptyRecoveryChanged(false)
                             } else {
+                                cancelRecovery(session)
                                 tab.recoveryFallbackUrl = ""
                                 recoveryUi?.onRecoveryLoading(null)
                                 recoveryUi?.onEmptyRecoveryChanged(true)
@@ -2643,24 +2898,24 @@ class FlowlynxApp : Application() {
     private fun fallbackReloadOrEmpty(workspace: Workspace, tab: Tab, session: GeckoSession) {
         // Must run on Main; callers guarantee Main.
         val recoveryUi = uiCallbacks.takeIf { activeTabOrNull() === tab && activeWorkspace().id == workspace.id }
-        val safe = SafeNavigationUrl.revalidate(tab.currentUrl.ifEmpty { null })
+        val safe = com.flowlynx.browser.storage.ExternalIntentRouting.validateExternalUrl(tab.currentUrl)
             ?: SafeNavigationUrl.revalidate(tab.recoveryFallbackUrl.ifEmpty { null })
         val hadSomething = tab.currentUrl.isNotEmpty() || tab.recoveryFallbackUrl.isNotEmpty() ||
             tab.recoveryQuality != RecoveryQuality.NONE
         tab.recoveryQuality = if (safe != null) RecoveryQuality.RELOAD_ONLY else RecoveryQuality.NONE
         if (safe != null) {
             tab.recoveryQuality = RecoveryQuality.RELOAD_ONLY
-            tab.recoveryFallbackUrl = safe
+            tab.recoveryFallbackUrl = SafeNavigationUrl.produce(safe).orEmpty()
             tab.restoreFailed = false
             try {
-                permissionDocumentChanged(session)
-                session.loadUri(safe)
+                loadRecoveryUrl(workspace, tab, session, safe)
             } catch (_: Exception) {
             }
             tab.currentUrl = safe
             recoveryUi?.onRecoveryLoading(loadingTextFor(RecoveryQuality.RELOAD_ONLY))
             recoveryUi?.onEmptyRecoveryChanged(false)
         } else {
+            cancelRecovery(session)
             // Failed restore with no safe URL: honest "could not be
             // restored" card (never claims preserved state) vs a fresh
             // empty tab. URL input and Close stay usable in both.
@@ -2745,6 +3000,7 @@ class FlowlynxApp : Application() {
         // Private suspend uses bounded RAM state or reload-only: never restore
         // opaque checkpoints into private sessions; safe-URL reload only.
         if (!workspace.isPrivate && !tab.isPrivate &&
+            !StartupRecovery.requiresLiveAddressReload(tab.currentUrl) &&
             (tab.latestStateCopy != null || checkpointFile(tab.id).isFile)
         ) {
             try {
@@ -2949,6 +3205,9 @@ class FlowlynxApp : Application() {
             pendingWorkspaceOrders[workspace.id]?.priorActiveId = fresh.id
             tab = fresh
         }
+        if (RecoveryDestinationPolicy.requiresAuthorityInvalidation(tab.currentUrl, target)) {
+            invalidateSamePathCheckpoint(workspace, tab)
+        }
         val session = ensureSessionForTab(workspace, tab)
         if (session == null) {
             // No safe session (at bound with no victim, or open failed): keep empty card.
@@ -2959,7 +3218,7 @@ class FlowlynxApp : Application() {
             persistMetadataSnapshot()
             return
         }
-        pendingRestores.remove(session)
+        cancelRecovery(session)
         tab.session?.setActive(true)
         try {
             permissionDocumentChanged(session)
@@ -2974,6 +3233,7 @@ class FlowlynxApp : Application() {
         tab.restoreFailed = false
         tab.loadFailed = false
         tab.lastActiveSeq = ++activeSeq
+        persistNavigationMetadataSnapshot()
         uiCallbacks?.onErrorSurfaceChanged()
     }
 
@@ -3129,7 +3389,7 @@ class FlowlynxApp : Application() {
         requireMainThread()
         if (activeWorkspace().id in purgingWorkspaceIds) return
         try {
-            activeTabOrNull()?.session?.let { pendingRestores.remove(it); permissionDocumentChanged(it); it.goBack() }
+            activeTabOrNull()?.session?.let { cancelRecovery(it); permissionDocumentChanged(it); it.goBack() }
         } catch (_: Exception) {
         }
     }
@@ -3138,7 +3398,7 @@ class FlowlynxApp : Application() {
         requireMainThread()
         if (activeWorkspace().id in purgingWorkspaceIds) return
         try {
-            activeTabOrNull()?.session?.let { pendingRestores.remove(it); permissionDocumentChanged(it); it.goForward() }
+            activeTabOrNull()?.session?.let { cancelRecovery(it); permissionDocumentChanged(it); it.goForward() }
         } catch (_: Exception) {
         }
     }
@@ -3184,7 +3444,7 @@ class FlowlynxApp : Application() {
             null
         } ?: return 0
         return try {
-            pendingRestores.remove(session)
+            cancelRecovery(session)
             permissionDocumentChanged(session)
             session.gotoHistoryIndex(target.engineIndex)
             steps
@@ -3306,8 +3566,9 @@ class FlowlynxApp : Application() {
     //
     // Move commits destination ownership plus safe metadata transactionally
     // before source retirement under the serialized gate with generation
-    // fencing. Only SafeNavigationUrl.produce/revalidate plus domainLabel
-    // cross the boundary. Pins reference the original tab UUID (no duplicate
+    // fencing. Full validated addresses cross only in RAM for live navigation;
+    // durable fallbacks still use SafeNavigationUrl.produce/revalidate plus domainLabel.
+    // Pins reference the original tab UUID (no duplicate
     // tab/session, no residency exemption). Retry reloads the existing
     // committed destination only. All session open/close stays Main-only on
     // the single shared runtime.
@@ -3481,7 +3742,9 @@ class FlowlynxApp : Application() {
         val sourceWorkspace = found.first
         val sourceTab = found.second
         val destWorkspace = workspaces.firstOrNull { it.id == destinationId } ?: return false
-        val safeUrl = SafeNavigationUrl.produce(sourceTab.currentUrl)
+        // Live navigation retains the search/route; only its reduced fallback is durable.
+        val liveUrl = com.flowlynx.browser.storage.ExternalIntentRouting.validateExternalUrl(sourceTab.currentUrl)
+        val safeUrl = SafeNavigationUrl.produce(liveUrl)
         if (sourceWorkspace.id in purgingWorkspaceIds || destinationId in purgingWorkspaceIds ||
             sourceTab.pendingDismiss || tabCoordinator.isWorkspaceFenced(sourceWorkspace.id.toString()) ||
             !tabCoordinator.shouldCommitMove(
@@ -3500,8 +3763,9 @@ class FlowlynxApp : Application() {
             return false
         }
         val safe = safeUrl ?: return false
+        val navigationUrl = liveUrl ?: return false
         val sourceGeneration = sourceTab.generation
-        val destTab = Tab(currentUrl = safe, isPrivate = destWorkspace.isPrivate,
+        val destTab = Tab(currentUrl = navigationUrl, isPrivate = destWorkspace.isPrivate,
             recoveryQuality = RecoveryQuality.RELOAD_ONLY, recoveryFallbackUrl = safe,
             isSharedPinned = sourceTab.isSharedPinned && !destWorkspace.isPrivate,
             desktopSite = desktopSiteDefault)
@@ -3557,11 +3821,12 @@ class FlowlynxApp : Application() {
                     pendingWorkspaceOrders[destWorkspace.id]?.priorActiveId = destTab.id
                 }
                 // Fence callbacks before invoking native close, which may itself emit delegates.
+                dropTabPreview(sourceTab.id)
                 sourceTab.generation += 1
                 sourceTab.pendingDelete = true
                 sourceTab.isSharedPinned = false
                 pendingCheckpoints.remove(sourceTab.id)
-                sourceTab.session?.let { pendingRestores.remove(it) }
+                sourceTab.session?.let { cancelRecovery(it) }
                 try {
                     sourceTab.session?.setActive(false)
                 } catch (_: Exception) {
@@ -3600,17 +3865,17 @@ class FlowlynxApp : Application() {
                     try {
                         moveNavigationBoundary?.invoke(session)
                         permissionDocumentChanged(session)
-                        session.loadUri(safe)
+                        session.loadUri(navigationUrl)
                     } catch (_: Exception) {
                         destTab.loadFailed = true
                     }
-                    destTab.currentUrl = safe
+                    destTab.currentUrl = navigationUrl
                     if (!destTab.loadFailed) {
                         destTab.loadFailed = false
                     }
                 } else {
                     // Suspended awaiting admission; `Will reload` via row state.
-                    destTab.currentUrl = safe
+                    destTab.currentUrl = navigationUrl
                 }
                 destTab.isReloading = false
                 runCatching { activateForeground() }
@@ -3648,7 +3913,7 @@ class FlowlynxApp : Application() {
     }
 
     /**
-     * Inline Retry on a committed destination: revalidates the safe URL and
+     * Inline Retry on a committed destination: validates the live RAM URL and
      * reloads that existing tab under its committed owner/account and normal
      * pool admission. Never repeats Move, changes ownership, creates a new
      * tab, or recreates the source. Single in-flight retry; stale work
@@ -3667,9 +3932,9 @@ class FlowlynxApp : Application() {
         val retryGeneration = tab.generation
         notifyToolbarState()
         try {
-            val safe = SafeNavigationUrl.revalidate(tab.currentUrl.ifEmpty { null })
+            val url = com.flowlynx.browser.storage.ExternalIntentRouting.validateExternalUrl(tab.currentUrl)
                 ?: SafeNavigationUrl.revalidate(tab.recoveryFallbackUrl.ifEmpty { null })
-            if (safe == null) {
+            if (url == null) {
                 tab.loadFailed = true
                 return
             }
@@ -3688,15 +3953,14 @@ class FlowlynxApp : Application() {
             }
             if (session != null) {
                 try {
-                    permissionDocumentChanged(session)
-                    session.loadUri(safe)
+                    loadRecoveryUrl(workspace, tab, session, url)
                 } catch (_: Exception) {
                     tab.loadFailed = true
                     return
                 }
-                tab.currentUrl = safe
+                tab.currentUrl = url
                 tab.recoveryQuality = RecoveryQuality.RELOAD_ONLY
-                tab.recoveryFallbackUrl = safe
+                tab.recoveryFallbackUrl = SafeNavigationUrl.produce(url).orEmpty()
                 tab.loadFailed = false
                 // Successful retry resolves offline/crash presentation (cert
                 // blocks are never cleared here: TLS stays default-blocked).
@@ -3890,7 +4154,8 @@ class FlowlynxApp : Application() {
             } catch (_: Exception) {
                 false
             }
-            if (hasCheckpoint || target.recoveryQuality == RecoveryQuality.CHECKPOINT) {
+            if ((hasCheckpoint || target.recoveryQuality == RecoveryQuality.CHECKPOINT) &&
+                !StartupRecovery.requiresLiveAddressReload(target.currentUrl)) {
                 val session = try {
                     ensureSessionForTab(workspace, target)
                 } finally {
@@ -3904,21 +4169,21 @@ class FlowlynxApp : Application() {
                     uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.CHECKPOINT))
                 }
             } else {
-                val safe = SafeNavigationUrl.revalidate(target.currentUrl.ifEmpty { null })
+                val safe = com.flowlynx.browser.storage.ExternalIntentRouting.validateExternalUrl(target.currentUrl)
                     ?: SafeNavigationUrl.revalidate(target.recoveryFallbackUrl.ifEmpty { null })
                 if (safe != null) {
                     target.currentUrl = safe
                     target.recoveryQuality = RecoveryQuality.RELOAD_ONLY
-                    target.recoveryFallbackUrl = safe
+                    target.recoveryFallbackUrl = SafeNavigationUrl.produce(safe).orEmpty()
                     val session = try {
                         ensureSessionForTab(workspace, target)
                     } finally {
                         recordSuspendedRestoreTiming(restoreStart)
                     }
-                    if (session != null && !checkpointFile(target.id).isFile) {
+                    if (session != null && (!checkpointFile(target.id).isFile ||
+                            StartupRecovery.requiresLiveAddressReload(target.currentUrl))) {
                         try {
-                            permissionDocumentChanged(session)
-                            session.loadUri(safe)
+                            loadRecoveryUrl(workspace, target, session, safe)
                         } catch (_: Exception) {
                         }
                     }
@@ -3936,7 +4201,7 @@ class FlowlynxApp : Application() {
         } else {
             uiCallbacks?.onEmptyRecoveryChanged(false)
             uiCallbacks?.onRecoveryLoading(
-                loadingTextFor(target.recoveryQuality.takeIf { it != RecoveryQuality.NONE }),
+                currentRecoveryLoadingText(),
             )
         }
         target.lastActiveSeq = ++activeSeq
@@ -4021,6 +4286,7 @@ class FlowlynxApp : Application() {
             val wasActive = tab.id == selectedId
             // Hold: hide without generation bump; live session retained.
             tab.pendingDismiss = true
+            dropTabPreview(tab.id)
             // Earlier dismiss command pauses playback and releases pin/wake-lock
             // before deactivate/detach. Undo never auto-resumes audio.
             pauseAndReleasePinForClosing(tab.id)
@@ -4415,15 +4681,9 @@ class FlowlynxApp : Application() {
         workspaces.add(newWorkspace)
         admitNewGlobalPurgeOwner(newWorkspace.id)
         workspaceIndex = workspaces.lastIndex
-        // Spec 6.2: fresh tabs adopt the global desktop default before
-        // their session first navigates.
-        val newTab = Tab(currentUrl = "", desktopSite = desktopSiteDefault)
-        newWorkspace.tabs.add(newTab)
-        newWorkspace.activeTabIndex = 0
-        newTab.lastActiveSeq = ++activeSeq
         notifyToolbarState()
         persistMetadataSnapshot()
-        uiCallbacks?.onUrlChanged(newTab.currentUrl)
+        uiCallbacks?.onUrlChanged("")
         uiCallbacks?.onFocusUrlInput()
         return newWorkspace
     }
@@ -4482,17 +4742,8 @@ class FlowlynxApp : Application() {
         workspaces.add(privateWorkspace)
         admitNewGlobalPurgeOwner(privateWorkspace.id)
         workspaceIndex = workspaces.lastIndex
-        // Spec 6.2: fresh private tabs adopt the global default at birth and
-        // keep it RAM-only (never persisted).
-        val newTab = Tab(currentUrl = "", isPrivate = true, desktopSite = desktopSiteDefault)
-        privateWorkspace.tabs.add(newTab)
-        privateWorkspace.activeTabIndex = 0
-        newTab.lastActiveSeq = ++activeSeq
         notifyToolbarState()
-        // No durable write: persistMetadataSnapshot filters private, and the
-        // standard active pointer must stay unchanged, so skip the snapshot
-        // call entirely here (it would be a no-op for private-only deltas).
-        uiCallbacks?.onUrlChanged(newTab.currentUrl)
+        uiCallbacks?.onUrlChanged("")
         uiCallbacks?.onFocusUrlInput()
         return privateWorkspace
     }
@@ -4670,16 +4921,7 @@ class FlowlynxApp : Application() {
         workspaceIndex = newIndex
         val workspace = activeWorkspace()
         if (workspace.tabs.isEmpty()) {
-            // Empty workspace: zero sessions opened, URL entry stays usable.
-            // Spec 6.2: the fresh entry adopts the global desktop default.
-            workspace.tabs.add(
-                Tab(
-                    currentUrl = "",
-                    isPrivate = workspace.isPrivate,
-                    desktopSite = desktopSiteDefault,
-                ),
-            )
-            workspace.activeTabIndex = 0
+            // An empty workspace owns no synthetic tab and opens no engine session.
             notifyToolbarState()
             persistMetadataSnapshot()
             uiCallbacks?.onUrlChanged("")
@@ -4726,7 +4968,7 @@ class FlowlynxApp : Application() {
                 activateForeground()
                 uiCallbacks?.onEmptyRecoveryChanged(false)
                 uiCallbacks?.onRecoveryLoading(
-                    loadingTextFor(target.recoveryQuality.takeIf { it != RecoveryQuality.NONE }),
+                    currentRecoveryLoadingText(),
                 )
             }
             StartupRecovery.WorkspaceSwitchRestore.CheckpointRestore -> {
@@ -4760,7 +5002,7 @@ class FlowlynxApp : Application() {
             is StartupRecovery.WorkspaceSwitchRestore.Reload -> {
                 target.currentUrl = decision.safeUrl
                 target.recoveryQuality = RecoveryQuality.RELOAD_ONLY
-                target.recoveryFallbackUrl = decision.safeUrl
+                target.recoveryFallbackUrl = SafeNavigationUrl.produce(decision.safeUrl).orEmpty()
                 // Chrome/selection posts stay on the synchronous 150 ms path;
                 // the blocking session work below never delays them.
                 notifyToolbarState()
@@ -4782,10 +5024,10 @@ class FlowlynxApp : Application() {
                 // the navigation. Private targets always take this path (never
                 // opaque checkpoint state), so a checkpoint file must not
                 // suppress their reload.
-                if (session != null && (!hasCheckpoint || targetIsPrivate)) {
+                if (session != null && (!hasCheckpoint || targetIsPrivate ||
+                        StartupRecovery.requiresLiveAddressReload(target.currentUrl))) {
                     try {
-                        permissionDocumentChanged(session)
-                        session.loadUri(decision.safeUrl)
+                        loadRecoveryUrl(workspace, target, session, decision.safeUrl)
                     } catch (_: Exception) {
                         uiCallbacks?.onRecoveryLoading(null)
                         uiCallbacks?.onEmptyRecoveryChanged(true)
@@ -5463,7 +5705,7 @@ class FlowlynxApp : Application() {
                 tab.generation += 1
                 tab.latestStateCopy = null
                 pendingCheckpoints.remove(tab.id)
-                tab.session?.let { pendingRestores.remove(it) }
+                tab.session?.let { cancelRecovery(it) }
                 val retired = tab.session
                 attempt { pauseAndReleasePinForClosing(tab.id) }
                 attempt { retired?.setActive(false) }

@@ -33,6 +33,9 @@ data class Tab(
     var generation: Long = 0L,
     /** Durable authenticated authority; independent of RAM callback generation. */
     var checkpointRevision: Long = 0L,
+    /** RAM-only document identity; session lifetime/generation can span many documents. */
+    var previewDocumentRevision: Long = 0L,
+    var previewDocumentReady: Boolean = true,
     var pendingDelete: Boolean = false,
     /**
      * Rolling-batch dismiss hold separate from [pendingDelete]: the entry is
