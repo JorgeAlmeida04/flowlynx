@@ -788,21 +788,24 @@ class CompactNavigationTest {
             lateinit var tab: Tab
             main {
                 val ws = createWorkspace(app, "Live drawer", "📂"); tab = app.createTab()
-                tab.currentUrl = "https://drawer-fixture.invalid/"; tab.session = app.createNewSession(ws.id, tab)
+                tab.currentUrl = ""; tab.session = app.createNewSession(ws.id, tab)
                 MainActivity::class.java.getDeclaredMethod("attachActiveSession").apply { isAccessible = true }.invoke(activity)
                 toolbar(activity).cancelExpandedInput(); activity.onMenuClick()
             }
-            fun assertEnabled(label: String, enabled: Boolean) {
-                val node = compose.onNodeWithText(label, substring = false)
-                if (enabled) node.assertIsEnabled() else node.assertIsNotEnabled()
+            compose.onNodeWithTag("page-quick-reload").assertIsNotEnabled()
+            compose.onNodeWithTag("page-quick-copy_url").assertIsNotEnabled()
+            main {
+                tab.currentUrl = "https://drawer-fixture.invalid/"
+                activity.onUrlChanged(tab.currentUrl)
             }
-            assertEnabled("Back", false); assertEnabled("Forward", false)
-            main { tab.session!!.navigationDelegate!!.onCanGoBack(tab.session!!, true) }
-            assertEnabled("Back", true); assertEnabled("Forward", false)
-            main { tab.session!!.navigationDelegate!!.onCanGoForward(tab.session!!, true) }
-            assertEnabled("Forward", true)
-            main { tab.session!!.navigationDelegate!!.onCanGoBack(tab.session!!, false) }
-            assertEnabled("Back", false)
+            compose.onNodeWithTag("page-quick-reload").assertIsEnabled()
+            compose.onNodeWithTag("page-quick-copy_url").assertIsEnabled()
+            main {
+                tab.currentUrl = "about:blank"
+                activity.onUrlChanged(tab.currentUrl)
+            }
+            compose.onNodeWithTag("page-quick-reload").assertIsNotEnabled()
+            compose.onNodeWithTag("page-quick-copy_url").assertIsNotEnabled()
         } finally { main { activity.finish() } }
     }
 
@@ -1028,8 +1031,8 @@ class CompactNavigationTest {
                 compose.waitForIdle()
             }
             compose.onNodeWithContentDescription("Move tab Delayed title").assertDoesNotExist()
-            compose.onNodeWithText("More").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) { it() }
-            compose.onNodeWithText("Select tabs").performClick()
+            compose.onNodeWithTag("overview-menu-button").performClick()
+            compose.onNodeWithText("Select / Batch Move").performClick()
             val foreground = compose.onNode(hasClickAction() and hasContentDescription("Select tab Delayed title", substring = true))
             foreground.assertIsNotSelected()
             compose.onNodeWithTag("compact-tab-cards").performScrollToNode(hasText("Background fixture"))
@@ -1303,8 +1306,8 @@ class CompactNavigationTest {
             val drawerLayouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
             drawerName.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(drawerLayouts) }
             assertTrue(drawerLayouts.single().lineCount >= 20)
-            compose.onNodeWithText("Workspaces", substring = false).performScrollTo().performClick()
-            main { assertNotNull(activity.supportFragmentManager.findFragmentByTag("WorkspacesSheet")) }
+            compose.onNodeWithText("Settings", substring = false).performScrollTo().performClick()
+            main { assertNotNull(activity.supportFragmentManager.findFragmentByTag("BrowserSurfaceSheet")) }
         } finally { main { activity.finish() } }
     }
 
@@ -1317,7 +1320,8 @@ class CompactNavigationTest {
                 toolbar(activity).cancelExpandedInput()
                 activity.onMenuClick()
             }
-            for (label in listOf("Back", "Forward")) compose.onNodeWithText(label, substring = false).assertIsNotEnabled()
+            compose.onNodeWithTag("page-quick-reload").assertIsNotEnabled()
+            compose.onNodeWithTag("page-quick-copy_url").assertIsNotEnabled()
             compose.onAllNodesWithText("History", substring = false).onFirst().performScrollTo().performClick()
             compose.waitForIdle()
             main { assertNotNull(activity.supportFragmentManager.findFragmentByTag("HistorySheet")) }
@@ -1868,6 +1872,68 @@ class CompactNavigationTest {
                 method.invoke(activity, saved)
                 assertFalse(activity.supportFragmentManager.fragments.any { it is com.flowlynx.browser.tabs.TabsSheet })
                 assertTrue(saved.isEmpty)
+            }
+        } finally { main { activity.finish() } }
+    }
+
+    @Test fun overviewScopedMenuBackClosesMenuBeforeSheetAndPanelDismissesOverview() {
+        val activity = launch()
+        try {
+            val app = activity.application as FlowlynxApp
+            main {
+                createWorkspace(app, "Scoped Nav", "📂")
+                app.createTab().apply { title = "Nav tab"; currentUrl = "https://nav.example/" }
+                toolbar(activity).cancelExpandedInput()
+                activity.onTabsClick()
+            }
+            compose.onNodeWithTag("overview-menu-button").performClick()
+            compose.onNodeWithTag("overview-scoped-menu").assertIsDisplayed()
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            compose.waitForIdle()
+            compose.onNodeWithTag("overview-scoped-menu").assertDoesNotExist()
+            main { assertNotNull("Back must close menu before TabsSheet", activity.supportFragmentManager.findFragmentByTag("TabsSheet")) }
+            compose.onNodeWithTag("overview-menu-button").performClick()
+            compose.onNodeWithTag("overview-panel-settings").performClick()
+            compose.waitUntil(5000) {
+                var switched = false
+                main {
+                    switched = activity.supportFragmentManager.findFragmentByTag("TabsSheet") == null &&
+                        activity.supportFragmentManager.findFragmentByTag("BrowserSurfaceSheet") != null
+                }
+                switched
+            }
+        } finally { main { activity.finish() } }
+    }
+
+    @Test fun overviewScopedMenuHistoryZeroTabAndExtensionsHandoffsDismissOverview() {
+        val activity = launch()
+        try {
+            val app = activity.application as FlowlynxApp
+            main {
+                createWorkspace(app, "Empty Scoped Nav", "📂")
+                toolbar(activity).cancelExpandedInput()
+                activity.onTabsClick()
+            }
+            compose.onNodeWithTag("overview-menu-button").performClick()
+            compose.onNodeWithTag("overview-panel-history").performClick()
+            compose.waitUntil(5000) {
+                var ready = false
+                main {
+                    ready = activity.supportFragmentManager.findFragmentByTag("TabsSheet") == null &&
+                        activity.supportFragmentManager.findFragmentByTag("HistorySheet") != null
+                }
+                ready
+            }
+            main {
+                (activity.supportFragmentManager.findFragmentByTag("HistorySheet") as? androidx.fragment.app.DialogFragment)?.dismissNow()
+                activity.onTabsClick()
+            }
+            compose.onNodeWithTag("overview-menu-button").performClick()
+            compose.onNodeWithTag("overview-panel-extensions").performClick()
+            compose.waitUntil(5000) {
+                var ready = false
+                main { ready = activity.supportFragmentManager.findFragmentByTag("TabsSheet") == null }
+                ready
             }
         } finally { main { activity.finish() } }
     }

@@ -655,4 +655,83 @@ class PendingDismissFlowsTest {
             assertTrue(f.other.tabs.size == 1)
         }
     }
+
+    @Test fun batchCloseTabsAndImmediatePrivateCloseAllWipeEnforceCoordinatorAuthorities() = fixture { f ->
+        val originalIds = f.tabs.map { it.id }
+        main {
+            val closed = app.closeTabs(listOf(f.tabs[0].id, f.tabs[2].id))
+            assertEquals(2, closed)
+            assertEquals(2, app.pendingDismissCount())
+            assertEquals(listOf(f.tabs[1].id, f.tabs[3].id), f.owner.tabs.map { it.id })
+            app.undoPendingDismissals()
+            assertEquals(0, app.pendingDismissCount())
+            assertEquals(originalIds, f.owner.tabs.map { it.id })
+        }
+        val privEvents = mutableListOf<String>()
+        val privSessions = main { (0..1).map { RecordingSession(privEvents, "priv$it") } }
+        val privTabs = (0..1).map { Tab(session = privSessions[it], isPrivate = true) }
+        val privWorkspace = main {
+            Workspace("Private wipe", "🔒", privTabs.toMutableList(), activeTabIndex = 0, isPrivate = true)
+                .also { app.workspaces.add(it) }
+        }
+        main {
+            app.switchToWorkspace(app.workspaces.indexOf(privWorkspace))
+            // Put one private tab into RAM hold, leave the other live, then Close All Private Tabs.
+            app.closeTab(1)
+            assertEquals(1, app.pendingDismissCount())
+            app.closeAllTabs()
+            assertEquals("Private Close All must empty workspace immediately", 0, privWorkspace.tabs.size)
+            assertEquals("Private Close All must clear private RAM holds with zero Undo", 0, app.pendingDismissCount())
+            assertEquals(0L, app.pendingExpiryUptime())
+            assertTrue("All private sessions must close immediately", privSessions.all { it.closes == 1 && !it.foregroundActive })
+            assertTrue("All private tab refs must be cleared", privTabs.all { it.session == null && it.pendingDelete && !it.pendingDismiss })
+        }
+        drain()
+        runBlocking {
+            val privWsId = privWorkspace.id.toString()
+            assertNull(f.repository.browserDao().getWorkspace(privWsId))
+            assertTrue(f.repository.listAllPendingDismisses().none { it.workspaceId == privWsId })
+            assertTrue(f.repository.browserDao().listAllDeletionMarkers().none { it.workspaceId == privWsId })
+        }
+    }
+
+    @Test fun privateBatchCloseAndCloseAllPreserveLiveStandardUndoAndReloadActiveTabGuards() = fixture { f ->
+        main {
+            // Put one standard tab into rolling Undo.
+            app.closeTab(0)
+            assertEquals(1, app.pendingDismissCount())
+            val standardDeadline = app.pendingExpiryUptime()
+            assertTrue(standardDeadline > 0L)
+
+            // Private batch close adds RAM hold; Private Close All wipes private holds without clobbering standard Undo.
+            val privSessions = (0..1).map { RecordingSession(mutableListOf(), "mixPriv$it") }
+            val privTabs = (0..1).map { Tab(session = privSessions[it], isPrivate = true) }
+            val privWs = Workspace("Mixed Private", "🔒", privTabs.toMutableList(), activeTabIndex = 0, isPrivate = true)
+                .also { app.workspaces.add(it) }
+            app.switchToWorkspace(app.workspaces.indexOf(privWs))
+            assertEquals(1, app.closeTabs(listOf(privTabs[1].id)))
+            assertEquals(2, app.pendingDismissCount())
+            app.closeAllTabs()
+            assertEquals(0, privWs.tabs.size)
+            assertFalse(app.hasPendingDismissForWorkspace(privWs.id))
+            assertEquals("Standard rolling Undo hold must survive private wipe", 1, app.pendingDismissCount())
+            assertTrue(app.pendingExpiryUptime() > 0L)
+            assertTrue(privSessions.all { it.closes == 1 })
+
+            // Switch back to standard and verify reloadActiveTab guards.
+            app.switchToWorkspace(0)
+            val active = requireNotNull(app.activeTabOrNull())
+            active.currentUrl = ""
+            active.recoveryFallbackUrl = ""
+            assertFalse("Blank tab must not reload", app.reloadActiveTab())
+            active.loadFailed = true
+            active.retryInFlight = true
+            assertFalse("retryInFlight loadFailed tab must return false", app.reloadActiveTab())
+            active.loadFailed = false
+            active.retryInFlight = false
+            active.currentUrl = ""
+            active.recoveryFallbackUrl = "https://fallback.example/"
+            assertTrue("Fallback-only URL must dispatch retryDestination", app.reloadActiveTab())
+        }
+    }
 }

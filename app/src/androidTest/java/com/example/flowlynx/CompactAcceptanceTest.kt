@@ -60,7 +60,7 @@ class CompactAcceptanceTest {
         content.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.ScrollBy) { it(0f, distance) }
         action.performScrollTo()
     }
-    private fun overviewMore() { compose.onNodeWithText("More").performScrollTo().performClick() }
+    private fun overviewMore() { compose.onNodeWithTag("overview-menu-button").performClick() }
     private fun cardMenu(label: String) {
         compose.onNodeWithTag("compact-tab-cards").performScrollToNode(hasText(label))
         compose.onNodeWithContentDescription("Actions for tab $label").performScrollTo().performClick()
@@ -196,17 +196,17 @@ class CompactAcceptanceTest {
             compose.onNodeWithText("Collection card 60").assertDoesNotExist()
             main { assertEquals(active, app.activeTabOrNull()?.id); assertEquals(120, target.visibleCount()) }
             overviewMore()
-            compose.onNodeWithText("Select tabs").performClick()
+            compose.onNodeWithText("Select / Batch Move").performClick()
             val lastCard = compose.onNodeWithText("Collection card 119")
             reveal(lastCard); lastCard.performClick()
-            compose.onNodeWithText(moveCount(1)).assertExists()
+            compose.onNodeWithContentDescription(moveCount(1)).assertExists()
             // Switching resets search and batch state, even to a zero-tab workspace.
             compose.onNodeWithText("All workspaces").performScrollTo().performClick()
             val emptyName = "Acceptance collection 46 $fixtureSuffix"
             compose.onNodeWithTag("named-workspace-list").performScrollToNode(hasContentDescription(workspaceCount(emptyName, 0)))
             compose.onAllNodesWithContentDescription(workspaceCount(emptyName, 0)).onLast().performClick()
             compose.onNodeWithText("No tabs in this workspace").assertExists()
-            compose.onNodeWithText("More").assertExists()
+            compose.onNodeWithTag("overview-menu-button").assertExists()
             main { assertEquals(0, app.activeWorkspace().visibleCount()); assertNull(app.activeTabOrNull()) }
         } finally { phase("cleanup"); cleanup(activity, ids); phase("finished") }
         }
@@ -403,11 +403,11 @@ class CompactAcceptanceTest {
             compose.onNodeWithText("Move later").performClick()
             main { assertEquals(listOf(original[1], original[0], original[2]), source.visibleTabs().map { it.id }); assertEquals(original[0], app.activeTabOrNull()?.id) }
             overviewMore()
-            compose.onNodeWithText("Select tabs").performClick()
+            compose.onNodeWithText("Select / Batch Move").performClick()
             compose.onNodeWithText("Move card 0").performClick()
             compose.onNodeWithTag("compact-tab-cards").performScrollToNode(hasText("Move card 2"))
             compose.onNodeWithText("Move card 2").performClick()
-            compose.onNodeWithText(moveCount(2)).performScrollTo().performClick()
+            compose.onNodeWithContentDescription(moveCount(2)).performScrollTo().performClick()
             main {
                 val picker = activity.supportFragmentManager.findFragmentByTag("MoveDestinationSheet") as com.flowlynx.browser.workspaces.MoveDestinationSheet
                 assertTrue(picker.requireDialog().window!!.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
@@ -679,20 +679,20 @@ class CompactAcceptanceTest {
             lateinit var ws: Workspace; lateinit var tab: Tab
             main {
                 ws = app.createWorkspace("Drawer metadata $fixtureSuffix", "📂"); fixtureIds.add(ws.id)
-                tab = app.createTab(); tab.currentUrl = "https://before.invalid/"
+                tab = app.createTab(); tab.currentUrl = ""
                 activity.onMenuClick()
             }
-            compose.onNodeWithText("before.invalid", substring = false).assertExists()
-            compose.onNodeWithContentDescription(openTabsDescription(ws.name, 1)).assertExists()
+            compose.onNodeWithTag("page-quick-copy_url").assertIsNotEnabled()
+            compose.onNodeWithTag("page-panel-move_tab").assertIsNotEnabled()
             main {
                 tab.currentUrl = "https://after.invalid/"
                 activity.onUrlChanged(tab.currentUrl)
-                ws.tabs.add(Tab(title = "Background count"))
+                app.pinTab(tab.id)
                 activity.onToolbarStateChanged(ws.emoji, ws.visibleCount(), ws.theme, ws.isPrivate)
             }
-            compose.onNodeWithText("after.invalid", substring = false).assertExists()
-            compose.onNodeWithText("before.invalid", substring = false).assertDoesNotExist()
-            compose.onNodeWithContentDescription(openTabsDescription(ws.name, 2)).assertExists()
+            compose.onNodeWithTag("page-quick-copy_url").assertIsEnabled()
+            compose.onNodeWithTag("page-panel-move_tab").assertIsEnabled()
+            compose.onNodeWithText("Pinned").assertIsDisplayed()
             main { assertEquals(tab.id, app.activeTabOrNull()?.id); assertFalse(app.canGoBack); assertFalse(app.canGoForward) }
         } finally { cleanup(activity, fixtureIds) }
     }
@@ -933,7 +933,7 @@ class CompactAcceptanceTest {
             compose.onNodeWithTag("tab-current-${tab.id}", useUnmergedTree = true).assertExists()
             compose.onNodeWithTag("tab-batch-${tab.id}", useUnmergedTree = true).assertDoesNotExist()
             compose.onNodeWithTag("tab-preview-${tab.id}").assertIsSelected()
-            overviewMore(); compose.onNodeWithText("Select tabs").performClick()
+            overviewMore(); compose.onNodeWithText("Select / Batch Move").performClick()
             compose.onNodeWithTag("tab-preview-${tab.id}").assertIsNotSelected()
             compose.onNodeWithTag("tab-current-${tab.id}", useUnmergedTree = true).assertExists()
             compose.onNodeWithTag("tab-batch-${tab.id}", useUnmergedTree = true).assertDoesNotExist()
@@ -1541,10 +1541,11 @@ class CompactAcceptanceTest {
             val session = tab.session
             main { activity.onMenuClick() }
             compose.onNodeWithText(name, substring = true).assertIsDisplayed()
-            compose.onNodeWithText("Back", substring = false).performScrollTo().performClick()
+            compose.onNodeWithContentDescription("Close menu").performClick()
+            compose.waitForIdle()
+            main { activity.onBackClicked() }
             compose.waitUntil(10000) { var ready = false; main { ready = app.canGoForward && tab.title == "Drawer fixture" }; ready }
-            main { assertSame(session, app.activeTabOrNull()?.session); assertEquals(tab.id, app.activeTabOrNull()?.id); activity.onMenuClick() }
-            compose.onNodeWithText("Forward", substring = false).performScrollTo().performClick()
+            main { assertSame(session, app.activeTabOrNull()?.session); assertEquals(tab.id, app.activeTabOrNull()?.id); activity.onForwardClicked() }
             compose.waitUntil(10000) { var ready = false; main { ready = !app.canGoForward && app.canGoBack && tab.title == "Drawer second fixture" }; ready }
             main { assertSame(session, app.activeTabOrNull()?.session); assertEquals(tab.id, app.activeTabOrNull()?.id) }
         } finally { cleanup(activity, ids) }
@@ -1991,6 +1992,144 @@ class CompactAcceptanceTest {
             }
             instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         } finally { cleanup(activity, ids) }
+    }
+
+    @Test fun batchCloseCountdownUndoAndPrivateImmediateWipeFollowCap5AndCap6() {
+        val activity = launch(); val app = activity.application as FlowlynxApp
+        try {
+            lateinit var standard: Workspace
+            lateinit var priv: Workspace
+            lateinit var originalIds: List<UUID>
+            main {
+                standard = app.createWorkspace("CAP5 Standard $fixtureSuffix", "📂"); fixtureIds.add(standard.id)
+                standard.tabs.addAll(List(3) { Tab(title = "Batch tab $it", currentUrl = "https://batch$it.example/") })
+                originalIds = standard.tabs.map { it.id }
+                priv = app.createPrivateWorkspace("CAP5 Private $fixtureSuffix", "🔒"); fixtureIds.add(priv.id)
+                priv.tabs.addAll(List(2) { Tab(title = "Secret tab $it", currentUrl = "https://secret$it.example/", isPrivate = true) })
+                app.switchToWorkspace(app.workspaces.indexOf(standard))
+                (activity.supportFragmentManager.findFragmentById(com.flowlynx.R.id.toolbar_fragment)
+                    as com.flowlynx.browser.toolbar.ToolbarFragment).cancelExpandedInput()
+                activity.onTabsClick()
+            }
+            // Batch close via OverviewScopedMenu -> BatchActionBar -> countdown Undo Snackbar.
+            overviewMore()
+            compose.onNodeWithTag("overview-scoped-menu").assertIsDisplayed()
+            compose.onNodeWithText("Downloads").assertDoesNotExist()
+            compose.onNodeWithText("Desktop site").assertDoesNotExist()
+            compose.onNodeWithText("Select / Batch Move").performClick()
+            compose.onNodeWithTag("batch-action-bar").assertIsDisplayed()
+            compose.onNodeWithTag("batch-select-all-button").performClick()
+            compose.onNodeWithTag("batch-close-button").performClick()
+            main {
+                assertEquals(3, app.pendingDismissCount())
+                assertEquals(0, standard.visibleCount())
+                val host = sheet(activity).undoHost!!
+                assertNotNull("Countdown bar must attach to Undo Snackbar", host.findViewWithTag<android.view.View>("undo_countdown_bar"))
+            }
+            onView(withId(com.google.android.material.R.id.snackbar_action)).inRoot(isDialog()).perform(click())
+            main {
+                assertEquals(0, app.pendingDismissCount())
+                assertEquals(originalIds, standard.visibleTabs().map { it.id })
+                app.switchToWorkspace(app.workspaces.indexOf(priv))
+                activity.onTabsClick()
+            }
+            // Private Close All wipes immediately with zero Undo.
+            overviewMore()
+            compose.onNodeWithText("Private Overview").assertIsDisplayed()
+            compose.onNodeWithText("Close All Private Tabs").performClick()
+            main {
+                assertEquals(0, priv.visibleCount())
+                assertEquals(0, app.pendingDismissCount())
+            }
+            onView(withText("Closed all Private tabs")).inRoot(isDialog()).check(
+                androidx.test.espresso.assertion.ViewAssertions.matches(
+                    androidx.test.espresso.matcher.ViewMatchers.isDisplayed(),
+                ),
+            )
+        } finally { cleanup(activity, fixtureIds) }
+    }
+
+    @Test fun pageScopedMenuOmitsUnbackedAndOverviewControlsAndTogglesDesktopInline() {
+        val activity = launch(); val app = activity.application as FlowlynxApp
+        try {
+            lateinit var tab: Tab
+            main {
+                val ws = app.createWorkspace("CAP6 Page $fixtureSuffix", "📂"); fixtureIds.add(ws.id)
+                tab = app.createTab().apply { title = "Scoped page"; currentUrl = "https://scoped.example/" }
+                activity.onMenuClick()
+            }
+            compose.onNodeWithTag("page-scoped-menu").assertIsDisplayed()
+            compose.onNodeWithText("Reload").assertIsDisplayed()
+            compose.onNodeWithText("Pin").assertIsDisplayed()
+            compose.onNodeWithText("Copy URL").assertIsDisplayed()
+            compose.onNodeWithText("Private").assertIsDisplayed()
+            compose.onNodeWithText("History").assertExists()
+            compose.onNodeWithText("Extensions").assertExists()
+            compose.onNodeWithText("Move Tab").assertExists()
+            compose.onNodeWithText("Site settings").assertExists()
+            compose.onNodeWithText("Settings").assertExists()
+            compose.onNodeWithText("Downloads").assertDoesNotExist()
+            compose.onNodeWithText("Reader").assertDoesNotExist()
+            compose.onNodeWithText("Select / Batch Move").assertDoesNotExist()
+            compose.onNodeWithTag("page-desktop-site-row").performScrollTo().performClick()
+            main { assertTrue(tab.desktopSite) }
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        } finally { cleanup(activity, fixtureIds) }
+    }
+
+    @Test fun pageScopedMenuQuickActionsCopyQueryFragmentPinReloadAndPrivate() {
+        val activity = launch(); val app = activity.application as FlowlynxApp
+        try {
+            val fullUrl = "https://scoped.example/article?q=alpha#section-2"
+            lateinit var tab: Tab
+            main {
+                val ws = app.createWorkspace("CAP6 Actions $fixtureSuffix", "📂"); fixtureIds.add(ws.id)
+                tab = app.createTab().apply { title = "Query page"; currentUrl = fullUrl }
+                activity.onMenuClick()
+            }
+            // Copy URL preserves query and fragment without logging/toasting URL.
+            compose.onNodeWithTag("page-quick-copy_url").performClick()
+            main {
+                val cm = activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                assertEquals(fullUrl, cm.primaryClip?.getItemAt(0)?.text?.toString())
+                activity.onMenuClick()
+            }
+            // Pin toggles shared pin state.
+            compose.onNodeWithTag("page-quick-pin").performClick()
+            main {
+                assertTrue(tab.isSharedPinned)
+                activity.onMenuClick()
+            }
+            // Reload invokes coordinator reload path and dismisses menu.
+            compose.onNodeWithTag("page-quick-reload").performClick()
+            compose.waitUntil(5000) {
+                var closed = false
+                main { closed = activity.supportFragmentManager.findFragmentByTag("BrowserSurfaceSheet") == null }
+                closed
+            }
+            // Private quick tile enters Private Mode and marks copied private URL sensitive on API 33+.
+            main { activity.onMenuClick() }
+            compose.onNodeWithTag("page-quick-private").performClick()
+            compose.waitUntil(5000) {
+                var isPriv = false
+                main { isPriv = app.activeWorkspace().isPrivate }
+                isPriv
+            }
+            main {
+                fixtureIds.add(app.activeWorkspace().id)
+                app.activeTabOrNull()?.currentUrl = "https://private.example/doc?token=redacted#top"
+                activity.onMenuClick()
+            }
+            compose.onNodeWithTag("page-quick-copy_url").performClick()
+            main {
+                val cm = activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                val clip = cm.primaryClip
+                assertEquals("https://private.example/doc?token=redacted#top", clip?.getItemAt(0)?.text?.toString())
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    assertTrue(clip?.description?.extras?.getBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE) == true)
+                }
+            }
+        } finally { cleanup(activity, fixtureIds) }
     }
 
 }

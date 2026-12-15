@@ -108,6 +108,21 @@ class TabsSheet(
         val onCreatePrivateWorkspace: () -> Unit = {},
         val onOpenSearchTab: (java.util.UUID, java.util.UUID) -> Boolean = { _, _ -> true },
         val onOpenHistoryUrl: (String) -> Boolean = { true },
+        val onBatchClose: (List<java.util.UUID>) -> Unit = { ids ->
+            ids.asReversed().forEach { id ->
+                val index = tabs.indexOfFirst { it.id == id && !it.pendingDelete && !it.pendingDismiss }
+                if (index >= 0) onTabClosed(index)
+            }
+        },
+        val onDirectMoveToWorkspace: (java.util.UUID, java.util.UUID) -> Unit = { _, _ -> },
+        val onOpenHistory: () -> Unit = {},
+        val onOpenExtensions: () -> Unit = {},
+        val onOpenSettings: () -> Unit = {},
+        val extensionCount: Int = 0,
+        val historyCount: Int = 0,
+        val extensionCountProvider: () -> Int = { extensionCount },
+        val historyCountProvider: () -> Int = { historyCount },
+        val hasPendingPrivateHoldsProvider: () -> Boolean = { false },
     )
 
     constructor(
@@ -1047,6 +1062,26 @@ class TabsSheet(
             rebindRevision = rebindRevision,
             indicatorMemory = dockIndicatorMemory,
             onSearchRequestConsumed = { if (binding === presentation) pendingSearchOpen = false },
+            onBatchClose = { ids ->
+                if (active()) {
+                    val liveIds = ids.filter { id ->
+                        binding.tabs.any { it.id == id && !it.pendingDelete && !it.pendingDismiss }
+                    }
+                    if (liveIds.isNotEmpty()) binding.onBatchClose(liveIds)
+                }
+            },
+            onDirectMove = { tabId, destWorkspaceId ->
+                if (active()) {
+                    val live = binding.tabs.any { it.id == tabId && !it.pendingDelete && !it.pendingDismiss }
+                    if (live) binding.onDirectMoveToWorkspace(tabId, destWorkspaceId)
+                }
+            },
+            onOpenHistory = { if (active()) binding.onOpenHistory() },
+            onOpenExtensions = { if (active()) binding.onOpenExtensions() },
+            onOpenSettings = { if (active()) binding.onOpenSettings() },
+            extensionCount = binding.extensionCountProvider(),
+            historyCount = binding.historyCountProvider(),
+            hasPendingPrivateHolds = binding.hasPendingPrivateHoldsProvider(),
         )
     }
 

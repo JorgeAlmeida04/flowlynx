@@ -426,6 +426,9 @@ class FlowlynxApp : Application() {
 
     fun pendingExpiryUptime(): Long = pendingExpiryUptime
 
+    fun hasPendingDismissForWorkspace(workspaceId: UUID): Boolean =
+        pendingDismissals.any { it.workspaceId == workspaceId }
+
     /** Exact pinned engine build checkpoint support is enabled for. */
     val engineBuild: String = SessionCheckpointSanitizer.SUPPORTED_ENGINE_BUILD
 
@@ -4242,12 +4245,125 @@ class FlowlynxApp : Application() {
     }
 
     /**
-     * Close All: dismiss every visible entry in the active workspace only as
-     * one rolling batch. An empty workspace stays usable with URL focus.
+     * Batch close selected visible tabs in the active workspace through the
+     * single serialized rolling Undo authority. Returns count closed.
+     */
+    fun closeTabs(tabIds: List<UUID>): Int {
+        requireMainThread()
+        val workspace = activeWorkspace()
+        if (workspace.id in movingWorkspaceIds || workspace.id in purgingWorkspaceIds ||
+            tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return 0
+        val idSet = tabIds.toSet()
+        if (idSet.isEmpty()) return 0
+        val entries = workspace.tabs.mapIndexedNotNull { index, tab ->
+            if (tab.id in idSet && !tab.pendingDelete && !tab.pendingDismiss && tab.id !in movingTabIds) {
+                tab to index
+            } else {
+                null
+            }
+        }
+        if (entries.isEmpty()) return 0
+        dismissTabsForUndo(workspace, entries)
+        return entries.size
+    }
+
+    /**
+     * Reload the active tab via main-thread coordinator authorities (live
+     * session reload, crashed/offline recovery, or suspended admission).
+     * Returns false when no active tab or safe URL exists, or when fenced.
+     */
+    fun reloadActiveTab(): Boolean {
+        requireMainThread()
+        val workspace = activeWorkspace()
+        if (workspace.id in movingWorkspaceIds || workspace.id in purgingWorkspaceIds ||
+            tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return false
+        val tab = workspace.activeTabOrNull() ?: return false
+        if (tab.pendingDelete || tab.pendingDismiss || tab.id in movingTabIds) return false
+        if (tab.isCrashed) return reloadCrashedTab(tab.id)
+        if (tab.isOffline) return retryOffline(tab.id)
+        if (tab.loadFailed) {
+            if (tab.retryInFlight) return false
+            retryDestination(tab.id)
+            return true
+        }
+        val currentSafe = SafeNavigationUrl.produce(tab.currentUrl)
+        val fallbackSafe = SafeNavigationUrl.revalidate(tab.recoveryFallbackUrl.ifEmpty { null })
+        if (currentSafe == null && fallbackSafe == null) return false
+        val session = tab.session
+        return if (session != null && currentSafe != null) {
+            permissionDocumentChanged(session)
+            runCatching {
+                session.reload()
+                true
+            }.getOrDefault(false)
+        } else {
+            retryDestination(tab.id)
+            true
+        }
+    }
+
+    /**
+     * Close All:
+     * - Standard workspaces dismiss every visible entry in the active workspace
+     *   as one rolling Undo batch.
+     * - Private workspaces wipe live sessions, RAM previews, and workspace RAM
+     *   holds immediately with zero Undo and zero disk writes.
      */
     fun closeAllTabs() {
         requireMainThread()
         val workspace = activeWorkspace()
+        if (workspace.isPrivate) {
+            if (workspace.id in movingWorkspaceIds || workspace.id in purgingWorkspaceIds ||
+                tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return
+            val liveTabs = workspace.tabs.filterNot { it.id in movingTabIds }
+            val heldEntries = pendingDismissals.filter {
+                it.workspaceId == workspace.id && it.tab.id !in movingTabIds
+            }
+            if (liveTabs.isEmpty() && heldEntries.isEmpty()) {
+                if (workspace.tabs.isEmpty()) uiCallbacks?.onFocusUrlInput()
+                return
+            }
+            val victims = (liveTabs + heldEntries.map { it.tab }).distinctBy { it.id }
+            val victimIds = victims.map { it.id }.toSet()
+            for (tab in victims) {
+                runCatching { pauseAndReleasePinForClosing(tab.id) }
+                tab.generation += 1
+                tab.pendingDelete = true
+                tab.pendingDismiss = false
+                tab.latestStateCopy = null
+                pendingCheckpoints.remove(tab.id)
+                tab.session?.let { session ->
+                    runCatching { cancelRecovery(session) }
+                    runCatching { session.setActive(false) }
+                    runCatching { session.close() }
+                }
+                tab.session = null
+                clearNavigationAbility(tab.id)
+                dropTabPreview(tab.id)
+                runCatching { recoveryStorage?.delete(tab.id.toString()) }
+            }
+            workspace.tabs.removeAll { it.id in victimIds }
+            workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(0, (workspace.tabs.size - 1).coerceAtLeast(0))
+            pendingDismissals.removeAll { it.workspaceId == workspace.id && it.tab.id in victimIds }
+            if (pendingDismissals.none { it.workspaceId == workspace.id }) {
+                pendingWorkspaceOrders.remove(workspace.id)
+            }
+            if (pendingDismissals.isEmpty()) {
+                pendingTimerJob?.cancel()
+                pendingTimerJob = null
+                pendingExpiryUptime = 0L
+                tabCoordinator.invalidateDismissBatch()
+                pendingBatchEpoch = tabCoordinator.currentDismissEpoch()
+            }
+            activateForeground()
+            notifyToolbarState()
+            uiCallbacks?.onEmptyRecoveryChanged(false)
+            uiCallbacks?.onRecoveryLoading(null)
+            uiCallbacks?.onErrorSurfaceChanged()
+            uiCallbacks?.onUrlChanged(workspace.activeTabOrNull()?.currentUrl ?: "")
+            if (workspace.tabs.isEmpty()) uiCallbacks?.onFocusUrlInput()
+            return
+        }
         if (workspace.tabs.isEmpty()) {
             uiCallbacks?.onFocusUrlInput()
             return
