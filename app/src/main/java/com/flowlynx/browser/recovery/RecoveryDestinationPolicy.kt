@@ -23,9 +23,29 @@ object RecoveryDestinationPolicy {
         val host = uri.host.lowercase()
         val path = uri.rawPath.orEmpty()
         val query = uri.rawQuery ?: return null
-        if (query.toByteArray(Charsets.UTF_8).size > 2048 || '&' in query || ';' in query ||
-            !query.startsWith("$key=") || query.count { it == '=' } != 1) return null
-        val term = decode(query.substring(key.length + 1)) ?: return null
+        if (query.toByteArray(Charsets.UTF_8).size > 2048 || ';' in query) return null
+        val allowedExtras = allowedExtraParams(host)
+        var rawTerm: String? = null
+        for (part in query.split('&')) {
+            if (part.isEmpty()) return null
+            val eq = part.indexOf('=')
+            if (eq <= 0 || part.indexOf('=', eq + 1) != -1) return null
+            val paramName = part.substring(0, eq)
+            val paramValue = part.substring(eq + 1)
+            when {
+                paramName == key -> {
+                    if (rawTerm != null) return null // duplicate search key rejected
+                    rawTerm = paramValue
+                }
+                paramName in allowedExtras -> {
+                    // Benign engine presentation/UI flag (e.g. DuckDuckGo t=h_, ia=web);
+                    // validated and stripped during canonicalization so only the search term persists.
+                    if (paramValue.length > 256) return null
+                }
+                else -> return null
+            }
+        }
+        val term = decode(rawTerm ?: return null) ?: return null
         // Check controls before trimming: a leading newline is still prohibited input.
         if (term.codePoints().anyMatch { Character.isISOControl(it) || Character.getType(it) == Character.FORMAT.toInt() }) return null
         val trimmed = term.trim()
@@ -63,6 +83,13 @@ object RecoveryDestinationPolicy {
         val samePathStateChange = before == after &&
             ('?' in previous || '#' in previous || '?' in current || '#' in current)
         return samePathStateChange
+    }
+
+    private fun allowedExtraParams(host: String): Set<String> = when (host) {
+        "duckduckgo.com" -> setOf("t", "ia", "iax", "iai", "atb", "va", "kl", "kp", "df")
+        "www.google.com" -> setOf("ie", "oe", "hl", "gl", "source", "sourceid", "client", "oq", "gs_lcrp", "sclient", "sca_esv", "ei", "udm", "tbm")
+        "www.startpage.com" -> setOf("pl", "t", "lui", "language", "cat", "sc")
+        else -> emptySet()
     }
 
     private fun searchKey(uri: URI): String? {

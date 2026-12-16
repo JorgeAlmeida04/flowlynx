@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -22,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -56,6 +58,7 @@ import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.toolbar.SafeChromeOverlay
 import com.flowlynx.browser.workspaces.WorkspaceTheme
+import com.flowlynx.ui.theme.FlowlynxIcons
 import com.flowlynx.ui.theme.FlowlynxMonoStyle
 import com.flowlynx.ui.theme.Flowlynx_Theme
 import com.flowlynx.ui.theme.LocalFlowlynxRadii
@@ -105,21 +108,48 @@ class HistorySheet : BottomSheetDialogFragment() {
         }
     }
 
-    override fun onCreateDialog(savedInstanceState: Bundle?) = super.onCreateDialog(savedInstanceState).also { dialog ->
-        if (isPrivateWorkspace) {
-            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    override fun onCreateDialog(savedInstanceState: Bundle?): android.app.Dialog {
         val systemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         val resolvedDark = resolveDarkTheme(themeMode, systemDark)
         val lightBars = !isPrivateWorkspace && !resolvedDark
-        dialog.window?.let { win ->
-            androidx.core.view.WindowCompat.getInsetsController(win, win.decorView).apply {
+        val surfaceArgb = com.flowlynx.ui.theme.surfaceColorForTheme(workspaceTheme, isPrivateWorkspace, resolvedDark)
+        fun applyBars(win: android.view.Window?) {
+            val window = win ?: return
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(surfaceArgb))
+            window.decorView.setBackgroundColor(surfaceArgb)
+            androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
                 isAppearanceLightStatusBars = lightBars
                 isAppearanceLightNavigationBars = lightBars
             }
         }
+        val dialog = object : BottomSheetDialog(requireContext(), getTheme()) {
+            override fun onAttachedToWindow() {
+                super.onAttachedToWindow()
+                findViewById<View>(com.google.android.material.R.id.container)?.apply {
+                    fitsSystemWindows = false
+                    setPadding(0, 0, 0, 0)
+                }
+                findViewById<View>(com.google.android.material.R.id.coordinator)?.apply {
+                    fitsSystemWindows = false
+                    setPadding(0, 0, 0, 0)
+                }
+                findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
+                    background = null
+                    setPadding(0, 0, 0, 0)
+                    androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(this, null)
+                }
+                applyBars(window)
+                window?.decorView?.post { if (isAdded) applyBars(window) }
+            }
+        }
+        if (isPrivateWorkspace) {
+            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        applyBars(dialog.window)
+        return dialog
     }
 
     override fun onDismiss(dialog: DialogInterface) {
@@ -132,15 +162,25 @@ class HistorySheet : BottomSheetDialogFragment() {
 
     override fun onStart() {
         super.onStart()
-        dialog?.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
-            ?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        dialog?.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.let { sheet ->
+            sheet.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            sheet.layoutParams = sheet.layoutParams.apply {
+                width = ViewGroup.LayoutParams.MATCH_PARENT
+                height = ViewGroup.LayoutParams.MATCH_PARENT
+            }
+        }
+        dialog?.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         (dialog as? BottomSheetDialog)?.behavior?.apply {
+            maxWidth = ViewGroup.LayoutParams.MATCH_PARENT
+            isDraggable = false
             state = BottomSheetBehavior.STATE_EXPANDED
             skipCollapsed = true
         }
         try {
             if (!OverviewMotion.enabled(requireContext())) {
                 dialog?.window?.setWindowAnimations(0)
+            } else {
+                dialog?.window?.setWindowAnimations(R.style.Animation_Flowlynx_Panel)
             }
         } catch (_: Exception) {
         }
@@ -163,17 +203,12 @@ class HistorySheet : BottomSheetDialogFragment() {
                 extraExpressiveRadii = extraExpressiveRadii,
             ) {
                 val radii = LocalFlowlynxRadii.current
-                SafeChromeOverlay(preferRight = false, avoidIme = false) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .fillMaxHeight(),
-                        shape = RoundedCornerShape(topStart = radii.sheet, topEnd = radii.sheet),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        ExpressivePanelEntry(Modifier.fillMaxWidth()) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    SafeChromeOverlay(preferRight = false, avoidIme = false) {
+                        ExpressivePanelEntry(Modifier.fillMaxSize()) {
                             HistoryPanelContent(
                                 snapshot = snapshot,
                                 isPrivate = isPrivateWorkspace,
@@ -289,17 +324,6 @@ internal fun HistoryPanelContent(
             .testTag("history-panel"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            Modifier.fillMaxWidth().heightIn(min = 24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Surface(
-                Modifier.size(36.dp, 4.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.outlineVariant,
-            ) {}
-        }
-
         ExpressivePanelHeader(
             title = stringResource(R.string.history_sheet_title),
             subtitle = if (snapshot.entries.isEmpty()) {
@@ -347,7 +371,7 @@ internal fun HistoryPanelContent(
                                 .testTag("history-filter-clear")
                                 .semantics { contentDescription = "Clear filter" },
                         ) {
-                            Text("×", style = MaterialTheme.typography.titleMedium)
+                            Icon(FlowlynxIcons.Close, null, Modifier.size(18.dp))
                         }
                     }
                 } else {
@@ -411,17 +435,12 @@ private fun HistoryEntryCard(
     val containerColor = if (item.isCurrent) {
         MaterialTheme.colorScheme.primaryContainer
     } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
+        MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val contentColor = if (item.isCurrent) {
         MaterialTheme.colorScheme.onPrimaryContainer
     } else {
         MaterialTheme.colorScheme.onSurface
-    }
-    val borderColor = if (item.isCurrent) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
     }
 
     Surface(
@@ -437,7 +456,6 @@ private fun HistoryEntryCard(
         shape = RoundedCornerShape(20.dp),
         color = containerColor,
         contentColor = contentColor,
-        border = BorderStroke(1.dp, borderColor),
     ) {
         Row(
             modifier = Modifier

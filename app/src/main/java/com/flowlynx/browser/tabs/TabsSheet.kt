@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
@@ -216,7 +217,12 @@ class TabsSheet(
 
     private fun syncDialogSystemBars(win: android.view.Window? = dialog?.window, target: Presentation = presentation) {
         val window = win ?: return
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         val lightBars = !isPresentationPrivate(target) && !isResolvedDarkUi(target)
+        // Keep the native dialog window transparent so the live GeckoView webpage
+        // remains visible underneath until the Compose backdrop & hero card animate in.
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+        window.decorView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = lightBars
             isAppearanceLightNavigationBars = lightBars
@@ -227,7 +233,8 @@ class TabsSheet(
         target: Presentation = presentation,
         win: android.view.Window? = dialog?.window,
     ) {
-        win?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(baseColor(target)))
+        win?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+        win?.decorView?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
     }
     private var motionTabId by mutableStateOf(initialPresentation.activeTabId?.let { runCatching { java.util.UUID.fromString(it) }.getOrNull() })
     private var motionBitmap by mutableStateOf<android.graphics.Bitmap?>(null)
@@ -270,8 +277,6 @@ class TabsSheet(
             val flags = dialog?.window?.attributes?.flags ?: return null
             if (!presentation.privatePreviewsSecure || flags and android.view.WindowManager.LayoutParams.FLAG_SECURE == 0) return null
         }
-        // A narrow side-sheet cannot contain the browser's full viewport.
-        if (context?.resources?.configuration?.screenWidthDp?.let(::isWideLayout) != false) return null
         return TabPreviewCache.get(id)
     }
     internal var pageCardFrame: Rect? = null
@@ -379,6 +384,35 @@ class TabsSheet(
 
     override fun onCreateDialog(savedInstanceState: Bundle?): android.app.Dialog =
         object : com.google.android.material.bottomsheet.BottomSheetDialog(requireContext(), getTheme()) {
+            override fun onAttachedToWindow() {
+                super.onAttachedToWindow()
+                findViewById<View>(com.google.android.material.R.id.container)?.apply {
+                    fitsSystemWindows = false
+                    setPadding(0, 0, 0, 0)
+                }
+                findViewById<View>(com.google.android.material.R.id.coordinator)?.apply {
+                    fitsSystemWindows = false
+                    setPadding(0, 0, 0, 0)
+                }
+                findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
+                    background = null
+                    setPadding(0, 0, 0, 0)
+                    layoutParams = layoutParams.apply {
+                        width = ViewGroup.LayoutParams.MATCH_PARENT
+                        height = ViewGroup.LayoutParams.MATCH_PARENT
+                    }
+                    androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(this, null)
+                }
+                behavior.maxWidth = ViewGroup.LayoutParams.MATCH_PARENT
+                behavior.isDraggable = false
+                behavior.skipCollapsed = true
+                behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+                syncDialogSystemBars(window, presentation)
+                window?.decorView?.post {
+                    if (isAdded) syncDialogSystemBars(window, presentation)
+                }
+            }
+
             override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
                 if (this@TabsSheet.handleCrossSearchKeyEvent(event)) return true
                 return super.dispatchKeyEvent(event)
@@ -396,6 +430,7 @@ class TabsSheet(
             // Expand before the first native layout; setting this after show can
             // start a second, independent slide underneath the page/card motion.
             it.behavior.skipCollapsed = true
+            it.behavior.isDraggable = false
             it.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
             // This native dialog resizes its content for IME; Compose must not
             // subtract the same IME inset again inside that resized viewport.
@@ -759,17 +794,12 @@ class TabsSheet(
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View =
         androidx.compose.ui.platform.ComposeView(requireContext()).apply {
             isSaveEnabled = false
+            clearPageBackground(presentation)
             if (presentation.pageViewport != null) {
                 motionBitmap = motionTabId?.let(::snapshotFor)
-                motionBitmap?.let { bitmap ->
-                    dialog?.window?.setBackgroundDrawable(PageSnapshotDrawable(bitmap, {
-                        val origin = IntArray(2)
-                        dialog?.window?.decorView?.getLocationOnScreen(origin)
-                        presentation.pageViewport!!.translate(-Offset(origin[0].toFloat(), origin[1].toFloat()))
-                    }, baseColor()))
-                } ?: clearPageBackground(presentation)
-            } else {
-                clearPageBackground(presentation)
+                if (motionBitmap != null && OverviewMotion.enabled(requireContext())) {
+                    heroOverlayActive = true
+                }
             }
             setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
@@ -825,17 +855,21 @@ class TabsSheet(
                     }
                     if (motion && !closing && viewport != null && id != null) {
                         if (heroProgressState.floatValue <= 0f) {
-                            motionBitmap = motionTabId?.let(::snapshotFor)
+                            if (motionBitmap == null) motionBitmap = motionTabId?.let(::snapshotFor)
                             if (motionBitmap != null) {
-                                snapshotFlow {
-                                    previewBoundsRevision; coordinatorRevision
-                                    id in previewLayouts || motionTabId != id ||
-                                        current.tabs.none { it.id == id && !it.pendingDelete && !it.pendingDismiss }
-                                }.first { it }
+                                heroOverlayActive = true
+                                kotlinx.coroutines.withTimeoutOrNull(320L) {
+                                    snapshotFlow {
+                                        previewBoundsRevision; coordinatorRevision
+                                        id in previewLayouts || motionTabId != id ||
+                                            current.tabs.none { it.id == id && !it.pendingDelete && !it.pendingDismiss }
+                                    }.first { it }
+                                }
                                 motionTarget = previewBounds[id]
                                 if (motionTarget == null || snapshotFor(id) == null) {
                                     motionBitmap = null
                                     motionTarget = null
+                                    heroOverlayActive = false
                                 }
                             }
                         } else if (motionBitmap == null && heroProgress() < 1f) {
@@ -847,11 +881,6 @@ class TabsSheet(
                             }
                         }
                         heroOverlayActive = motionBitmap != null && motionTarget != null
-                        if (heroOverlayActive && heroProgress() < 1f) {
-                            // Present the source and warm its texture before starting the clock.
-                            withFrameNanos { }
-                            withFrameNanos { }
-                        }
                     }
                     if (!motion) heroOverlayActive = false
                     val target = if (closing) 0f else 1f
@@ -863,14 +892,15 @@ class TabsSheet(
                                 animate(
                                     initialValue = heroProgressState.floatValue,
                                     targetValue = target,
-                                    animationSpec = OverviewMotion.spatialSpring(),
+                                    animationSpec = OverviewMotion.smoothSpring(),
                                 ) { value, _ -> heroProgressState.floatValue = value }
                             }
                             launch {
                                 if (morph) contentScale.snapTo(1f)
                                 else {
                                     val duration = if (closing) OverviewMotion.EXIT_MS else OverviewMotion.ENTER_MS
-                                    contentScale.animateTo(scaleTarget, tween(duration, easing = FastOutSlowInEasing))
+                                    val easing = if (closing) OverviewMotion.EMPHASIZED_ACCELERATE else OverviewMotion.EMPHASIZED_DECELERATE
+                                    contentScale.animateTo(scaleTarget, tween(duration, easing = easing))
                                 }
                             }
                         }
@@ -899,11 +929,11 @@ class TabsSheet(
                     val target = if (bitmap != null) motionTarget else null
                     val source = current.pageViewport?.translate(-windowOrigin - canvasOrigin)
                     val morph = motion && bitmap != null && source != null && !source.isEmpty && target != null
-                    val overlayVisible = morph && heroOverlayActive
-                    // Hero header/neighbor choreography is compact/Phone snapshot only;
-                    // wide side sheets and missing-preview fallback keep identity layout.
+                    // Keep the hero snapshot visible from Frame 1 (at source rect while p == 0)
+                    // so the live webpage never flashes blank while waiting for target bounds.
+                    val overlayVisible = motion && bitmap != null && source != null && !source.isEmpty && heroOverlayActive
                     val overviewHeroProgress: () -> Float =
-                        if (morph && !isWideLayout(resources.configuration.screenWidthDp)) {
+                        if (morph || overlayVisible) {
                             { heroProgress() }
                         } else {
                             { 1f }
@@ -911,12 +941,24 @@ class TabsSheet(
                     SideEffect { pageCardRunning = overlayVisible; if (!overlayVisible) pageCardFrame = null }
                     val background by animateColorAsState(androidx.compose.material3.MaterialTheme.colorScheme.surface,
                         tween(if (motion) OverviewMotion.WORKSPACE_MS else 0), label = "Overview background")
-                    androidx.compose.material3.Surface(androidx.compose.ui.Modifier.fillMaxSize().onGloballyPositioned {
-                        canvasOrigin = it.positionInWindow()
-                        val location = IntArray(2)
-                        dialog?.window?.decorView?.getLocationOnScreen(location)
-                        windowOrigin = Offset(location[0].toFloat(), location[1].toFloat())
-                    }, color = background) {
+                    androidx.compose.material3.Surface(
+                        androidx.compose.ui.Modifier.fillMaxSize().drawBehind {
+                            val alpha = if (motion) {
+                                (heroProgress() * 1.35f).coerceIn(0f, 1f)
+                            } else if (closing) {
+                                0f
+                            } else {
+                                1f
+                            }
+                            if (alpha > 0.001f) drawRect(background.copy(alpha = alpha))
+                        }.onGloballyPositioned {
+                            canvasOrigin = it.positionInWindow()
+                            val location = IntArray(2)
+                            dialog?.window?.decorView?.getLocationOnScreen(location)
+                            windowOrigin = Offset(location[0].toFloat(), location[1].toFloat())
+                        },
+                        color = androidx.compose.ui.graphics.Color.Transparent,
+                    ) {
                         com.flowlynx.browser.toolbar.SafeChromeOverlay(preferRight = false, avoidIme = false) {
                             androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().clipToBounds()) {
                                 val transition = updateTransition(current.workspaceId, label = "Overview workspace")
@@ -924,24 +966,39 @@ class TabsSheet(
                                 SideEffect { workspaceTransitionRunning = running }
                                 transition.AnimatedContent(
                                     modifier = androidx.compose.ui.Modifier.fillMaxSize().graphicsLayer {
-                                        compositingStrategy = CompositingStrategy.Offscreen
-                                        // Render the incoming layer under the opaque source before
-                                        // starting its clock; alpha zero would skip GPU preparation.
                                         val p = heroProgress()
+                                        val isTransitioning = motion && (overlayVisible || p < 0.999f || closing)
+                                        // Only allocate an offscreen layer while alpha-compositing a transition;
+                                        // settled scrolling stays on Auto so scrolling runs at full GPU speed.
+                                        compositingStrategy = if (isTransitioning) {
+                                            CompositingStrategy.Offscreen
+                                        } else {
+                                            CompositingStrategy.Auto
+                                        }
+                                        // Keep the incoming overview composed at 0.001f on Frame 1 so
+                                        // preview bounds measure immediately without flashing visibly.
                                         alpha = if (motion) {
-                                            if (overlayVisible && p == 0f) .01f else p
+                                            if (overlayVisible && p == 0f) 0.001f else p
                                         } else if (closing) 0f else 1f
-                                        val scale = if (motion && !morph) {
+                                        val scale = if (motion && !morph && !overlayVisible) {
                                             if (scrubControlled) 0.96f + 0.04f * p else contentScale.value
                                         } else 1f
                                         scaleX = scale; scaleY = scale
                                     },
                                     contentKey = { it },
                                     transitionSpec = {
-                                        (fadeIn(tween(if (motion) OverviewMotion.WORKSPACE_MS else 0, easing = FastOutSlowInEasing)) +
-                                            scaleIn(tween(if (motion) OverviewMotion.WORKSPACE_MS else 0, easing = FastOutSlowInEasing), initialScale = .975f)) togetherWith
-                                            (fadeOut(tween(if (motion) OverviewMotion.WORKSPACE_MS else 0, easing = FastOutSlowInEasing)) +
-                                                scaleOut(tween(if (motion) OverviewMotion.WORKSPACE_MS else 0), targetScale = 1.015f))
+                                        val enterMs = if (motion) 230 else 0
+                                        val exitMs = if (motion) 160 else 0
+                                        (fadeIn(tween(enterMs, easing = OverviewMotion.EMPHASIZED_DECELERATE)) +
+                                            scaleIn(
+                                                tween(enterMs, easing = OverviewMotion.EMPHASIZED_DECELERATE),
+                                                initialScale = .975f,
+                                            )) togetherWith
+                                            (fadeOut(tween(exitMs, easing = OverviewMotion.EMPHASIZED_ACCELERATE)) +
+                                                scaleOut(
+                                                    tween(exitMs, easing = OverviewMotion.EMPHASIZED_ACCELERATE),
+                                                    targetScale = 1.015f,
+                                                ))
                                     },
                                 ) { workspace ->
                                     var previous by remember(workspace) { mutableStateOf(current) }
@@ -955,7 +1012,12 @@ class TabsSheet(
                                                     while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
                                                 }
                                             })) {
-                                        RenderOverview(binding, overviewHeroProgress, dockIndicatorMemory)
+                                        RenderOverview(
+                                            binding = binding,
+                                            heroProgress = overviewHeroProgress,
+                                            dockIndicatorMemory = dockIndicatorMemory,
+                                            hiddenHeroTabId = if (overlayVisible) motionTabId else null,
+                                        )
                                     }
                                 }
                                 com.flowlynx.browser.toolbar.SafeUndoHost { undoHost = it }
@@ -963,7 +1025,8 @@ class TabsSheet(
                         }
                         if (overlayVisible) PageCardSnapshot(bitmap!!, {
                             val page = current.pageViewport!!.translate(-windowOrigin - canvasOrigin)
-                            val destination = motionTarget?.translate(-canvasOrigin) ?: page
+                            val liveTarget = motionTabId?.let { previewBounds[it] } ?: motionTarget
+                            val destination = liveTarget?.translate(-canvasOrigin) ?: page
                             PageCardGeometry.frame(page, destination, heroProgress()).also { if (!retired) pageCardFrame = it }
                         }, cornerRadius = {
                             PageCardGeometry.cornerRadius(heroProgress(), radius20Px)
@@ -978,6 +1041,7 @@ class TabsSheet(
         binding: Presentation,
         heroProgress: () -> Float,
         dockIndicatorMemory: WorkspaceDockIndicatorMemory,
+        hiddenHeroTabId: java.util.UUID? = null,
     ) {
         fun active() = !retired && isAdded && !isRemoving && dialog?.isShowing == true &&
             binding === presentation && !closing && binding.isCurrentOwner()
@@ -1010,6 +1074,7 @@ class TabsSheet(
             } },
             onClose = { id -> withBoundTab(id, binding.onTabClosed) },
             onNew = { if (active()) { dismissNow(); binding.onNewTabClicked() } },
+            onDismissOverview = { if (active()) dismiss() },
             onDuplicate = { id -> withBoundTab(id, binding.onTabDuplicated) },
             onPin = { id, pin -> withBoundTab(id, if (pin) binding.onPinTab else binding.onUnpinTab) },
             onRetry = { id -> withBoundTab(id, binding.onRetryTab) },
@@ -1089,6 +1154,7 @@ class TabsSheet(
             extensionCount = binding.extensionCountProvider(),
             historyCount = binding.historyCountProvider(),
             hasPendingPrivateHolds = binding.hasPendingPrivateHoldsProvider(),
+            hiddenHeroTabId = hiddenHeroTabId,
         )
     }
 
@@ -1137,13 +1203,21 @@ class TabsSheet(
 
     override fun onStart() {
         super.onStart()
+        dialog?.findViewById<View>(com.google.android.material.R.id.container)?.fitsSystemWindows = false
+        dialog?.findViewById<View>(com.google.android.material.R.id.coordinator)?.fitsSystemWindows = false
         dialog?.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.let { sheet ->
-            sheet.layoutParams = sheet.layoutParams.apply { height = ViewGroup.LayoutParams.MATCH_PARENT }
+            sheet.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            sheet.layoutParams = sheet.layoutParams.apply {
+                width = ViewGroup.LayoutParams.MATCH_PARENT
+                height = ViewGroup.LayoutParams.MATCH_PARENT
+            }
         }
         applyAdaptivePresentation()
         if (privatePreviewsSecure && (isPrivateWorkspace || workspaces.any { it.isPrivate } || tabs.any { it.isPrivate }))
             dialog?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         (dialog as? com.google.android.material.bottomsheet.BottomSheetDialog)?.behavior?.apply {
+            maxWidth = ViewGroup.LayoutParams.MATCH_PARENT
+            isDraggable = false
             state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
             skipCollapsed = true
         }
@@ -1193,12 +1267,9 @@ class TabsSheet(
      */
     private fun applyAdaptivePresentation() {
         try {
-            val widthDp = resources.configuration.screenWidthDp
-            if (!isWideLayout(widthDp)) return
             val window = dialog?.window ?: return
-            val widthPx = (400 * resources.displayMetrics.density).toInt()
-            window.setLayout(widthPx, ViewGroup.LayoutParams.MATCH_PARENT)
-            window.setGravity(Gravity.END)
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            window.setGravity(Gravity.FILL)
         } catch (_: Exception) {
         }
     }

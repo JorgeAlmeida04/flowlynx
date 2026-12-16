@@ -1,57 +1,105 @@
 package com.flowlynx.browser.extensions
 
+import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.flowlynx.R
 import com.flowlynx.browser.panels.ExpressiveDestructivePill
 import com.flowlynx.browser.panels.ExpressiveMonoBadge
 import com.flowlynx.browser.panels.ExpressivePanelEntry
 import com.flowlynx.browser.panels.ExpressivePanelHeader
 import com.flowlynx.browser.panels.ExpressiveSectionLabel
-import com.flowlynx.browser.panels.ExpressiveSwitchRow
 import com.flowlynx.browser.panels.ExpressiveTonalCard
+import com.flowlynx.browser.tabs.OverviewMotion
+import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
+import com.flowlynx.ui.theme.FlowlynxIcons
+import com.flowlynx.ui.theme.FlowlynxMonoStyle
+import com.flowlynx.ui.theme.OutfitFontFamily
+import kotlinx.coroutines.delay
+import java.util.Locale
+
+private enum class ExtensionsTab {
+    INSTALLED,
+    STORE,
+}
 
 /**
- * CAP-7 Material 3 Expressive Extensions panel.
+ * CAP-7 Material 3 Expressive Extensions panel with Installed manager and
+ * Mozilla Add-ons (AMO) Store discovery.
  *
- * Hosts strictly real GeckoView extensions: installed `22dp` cards with real
- * `WebExtensionController.enable`/`disable(EnableSource.USER)` switches,
- * uninstall confirmation, `Open` popup triggers, direct HTTPS `.xpi` URL
- * install, local `.xpi` file picker, and bundled uBlock Origin offline install.
- * Omits all mockup UI (`Morf Store`, simulated extensions).
+ * Strictly engine-backed: every installed card shows its real GeckoView icon,
+ * real `enable`/`disable(EnableSource.USER)` switch, `Open` popup action, and
+ * uninstall flow; the Store tab queries Mozilla Add-ons for Android-compatible
+ * extensions and installs verified HTTPS `.xpi` packages through GeckoView's
+ * native consent flow (plus offline bundled uBlock Origin).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -59,6 +107,7 @@ fun ExtensionsPanel(
     state: ExtensionsPanelState.Snapshot,
     isPrivate: Boolean,
     installActive: Boolean,
+    installedIcons: Map<String, Bitmap> = emptyMap(),
     onBack: () -> Unit,
     onToggleEnabled: (extensionId: String, targetEnabled: Boolean) -> Unit,
     onOpenPopup: (extensionId: String) -> Unit,
@@ -71,10 +120,40 @@ fun ExtensionsPanel(
     onInstallBundledUblock: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // RAM-only input draft; retained on validation failure so the user can fix it.
+    val motionEnabled = rememberOverviewMotionEnabled()
+    var activeTab by remember { mutableStateOf(ExtensionsTab.INSTALLED) }
+
+    // RAM-only input drafts.
     var urlDraft by remember { mutableStateOf("") }
     var urlError by remember { mutableStateOf<String?>(null) }
+    var manualInstallExpanded by remember { mutableStateOf(false) }
     val invalidUrlMessage = stringResource(R.string.extensions_invalid_url)
+
+    // RAM-only AMO Store state.
+    var storeQuery by remember { mutableStateOf("") }
+    var storeItems by remember { mutableStateOf(AmoExtensionStore.curatedFallback) }
+    var storeLoading by remember { mutableStateOf(false) }
+    var storeFromNetwork by remember { mutableStateOf(false) }
+    var storeLoadedOnce by remember { mutableStateOf(false) }
+
+    // Live AMO fetch when Store tab is open or search query changes (debounced).
+    LaunchedEffect(activeTab, storeQuery) {
+        if (activeTab != ExtensionsTab.STORE) return@LaunchedEffect
+        val q = storeQuery.trim()
+        if (q.isNotEmpty()) {
+            delay(280)
+        } else if (storeLoadedOnce && storeFromNetwork) {
+            return@LaunchedEffect
+        }
+        storeLoading = true
+        val result = AmoExtensionFetcher.fetchStoreExtensions(q)
+        storeItems = result.items
+        storeFromNetwork = result.fromNetwork
+        storeLoadedOnce = true
+        storeLoading = false
+    }
+
+    val installedIds = remember(state.items) { state.items.map { it.id }.toSet() }
 
     fun submitUrl() {
         if (installActive) return
@@ -98,7 +177,7 @@ fun ExtensionsPanel(
             ExpressivePanelHeader(
                 title = stringResource(R.string.extensions_title),
                 subtitle = if (state.items.isEmpty()) {
-                    stringResource(R.string.extensions_no_installed)
+                    "Browse Mozilla Add-ons or install an .xpi"
                 } else {
                     "${state.items.size} installed • ${state.enabledCount} active"
                 },
@@ -118,6 +197,42 @@ fun ExtensionsPanel(
                 },
             )
 
+            // V4 Segmented Mode Switcher: Installed | Store
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("extensions-tab-switcher"),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectableGroup()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ExtensionsTabButton(
+                        label = if (state.items.isEmpty()) "Installed" else "Installed (${state.items.size})",
+                        icon = FlowlynxIcons.Extension,
+                        selected = activeTab == ExtensionsTab.INSTALLED,
+                        onClick = { activeTab = ExtensionsTab.INSTALLED },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("extensions-tab-installed"),
+                    )
+                    ExtensionsTabButton(
+                        label = "Store",
+                        icon = FlowlynxIcons.Storefront,
+                        selected = activeTab == ExtensionsTab.STORE,
+                        onClick = { activeTab = ExtensionsTab.STORE },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("extensions-tab-store"),
+                    )
+                }
+            }
+
             if (isPrivate) {
                 ExpressiveTonalCard(
                     cornerRadius = 20.dp,
@@ -132,133 +247,471 @@ fun ExtensionsPanel(
                 }
             }
 
-            ExpressiveSectionLabel("Installed")
+            AnimatedContent(
+                targetState = activeTab,
+                transitionSpec = {
+                    if (!motionEnabled) {
+                        fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                    } else {
+                        val toStore = targetState == ExtensionsTab.STORE
+                        val enter = slideInHorizontally(
+                            animationSpec = tween(220, easing = OverviewMotion.EMPHASIZED_DECELERATE),
+                            initialOffsetX = { if (toStore) it / 5 else -it / 5 },
+                        ) + fadeIn(tween(200, easing = OverviewMotion.EMPHASIZED_DECELERATE))
+                        val exit = slideOutHorizontally(
+                            animationSpec = tween(150, easing = OverviewMotion.EMPHASIZED_ACCELERATE),
+                            targetOffsetX = { if (toStore) -it / 6 else it / 6 },
+                        ) + fadeOut(tween(140, easing = OverviewMotion.EMPHASIZED_ACCELERATE))
+                        enter togetherWith exit
+                    }
+                },
+                label = "extensions-tab-content",
+            ) { tab ->
+                when (tab) {
+                    ExtensionsTab.INSTALLED -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            ExpressiveSectionLabel("Installed")
 
-            if (state.items.isEmpty()) {
-                ExpressiveTonalCard(cornerRadius = 22.dp) {
-                    Text(
-                        text = stringResource(R.string.extensions_no_installed),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("extensions-empty-state"),
-                    )
-                }
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    for (item in state.items) {
-                        val isBusy = item.id in state.inFlightIds
-                        val confirmingUninstall = state.pendingUninstallId == item.id
-                        InstalledExtensionCard(
-                            item = item,
-                            busy = isBusy,
-                            confirmingUninstall = confirmingUninstall,
-                            onToggleEnabled = { next -> onToggleEnabled(item.id, next) },
-                            onOpenPopup = { onOpenPopup(item.id) },
-                            onRequestUninstall = { onRequestUninstall(item.id) },
-                            onCancelUninstall = onCancelUninstall,
-                            onConfirmUninstall = { onConfirmUninstall(item.id) },
-                        )
+                            if (state.items.isEmpty()) {
+                                ExpressiveTonalCard(cornerRadius = 26.dp, verticalSpacing = 12.dp) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Surface(
+                                            modifier = Modifier.size(44.dp),
+                                            shape = RoundedCornerShape(15.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(FlowlynxIcons.Extension, null, Modifier.size(22.dp))
+                                            }
+                                        }
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = "No extensions yet",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.extensions_no_installed),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.testTag("extensions-empty-state"),
+                                            )
+                                        }
+                                    }
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Button(
+                                            onClick = { activeTab = ExtensionsTab.STORE },
+                                            modifier = Modifier.heightIn(min = 46.dp),
+                                        ) {
+                                            Icon(FlowlynxIcons.Storefront, null, Modifier.size(18.dp))
+                                            Spacer(Modifier.width(7.dp))
+                                            Text("Browse Store")
+                                        }
+                                        if (!state.ublockInstalled) {
+                                            FilledTonalButton(
+                                                onClick = onInstallBundledUblock,
+                                                enabled = !installActive,
+                                                modifier = Modifier
+                                                    .heightIn(min = 46.dp)
+                                                    .testTag("extensions-install-ublock-button"),
+                                            ) {
+                                                Icon(FlowlynxIcons.ShieldLock, null, Modifier.size(17.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(stringResource(R.string.extensions_install_ublock))
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    for (item in state.items) {
+                                        val isBusy = item.id in state.inFlightIds
+                                        val confirmingUninstall = state.pendingUninstallId == item.id
+                                        InstalledExtensionCard(
+                                            item = item,
+                                            iconBitmap = installedIcons[item.id],
+                                            busy = isBusy,
+                                            confirmingUninstall = confirmingUninstall,
+                                            onToggleEnabled = { next -> onToggleEnabled(item.id, next) },
+                                            onOpenPopup = { onOpenPopup(item.id) },
+                                            onRequestUninstall = { onRequestUninstall(item.id) },
+                                            onCancelUninstall = onCancelUninstall,
+                                            onConfirmUninstall = { onConfirmUninstall(item.id) },
+                                        )
+                                    }
+                                }
+
+                                // Quick prompt to discover more extensions
+                                Surface(
+                                    onClick = { activeTab = ExtensionsTab.STORE },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Icon(FlowlynxIcons.Storefront, null, Modifier.size(20.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Get more extensions",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                            )
+                                            Text(
+                                                text = "Browse Android add-ons from Mozilla Add-ons",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                            )
+                                        }
+                                        Icon(FlowlynxIcons.ChevronRight, null, Modifier.size(20.dp))
+                                    }
+                                }
+                            }
+
+                            // Collapsible Advanced Manual Install (.xpi URL / Local File)
+                            ExpressiveTonalCard(cornerRadius = 24.dp, verticalSpacing = 10.dp) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(role = Role.Button) {
+                                            manualInstallExpanded = !manualInstallExpanded
+                                        }
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = FlowlynxIcons.FolderOpen,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Install from .xpi URL or file",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Text(
+                                            text = "Direct HTTPS .xpi package or local file",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (manualInstallExpanded) FlowlynxIcons.ExpandLess else FlowlynxIcons.ExpandMore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+
+                                AnimatedVisibility(
+                                    visible = manualInstallExpanded,
+                                    enter = if (motionEnabled) {
+                                        expandVertically(tween(200, easing = OverviewMotion.EMPHASIZED_DECELERATE)) +
+                                            fadeIn(tween(180))
+                                    } else {
+                                        fadeIn(tween(0))
+                                    },
+                                    exit = if (motionEnabled) {
+                                        shrinkVertically(tween(160, easing = OverviewMotion.EMPHASIZED_ACCELERATE)) +
+                                            fadeOut(tween(120))
+                                    } else {
+                                        fadeOut(tween(0))
+                                    },
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        OutlinedTextField(
+                                            value = urlDraft,
+                                            onValueChange = { next ->
+                                                urlDraft = next
+                                                if (urlError != null) urlError = null
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("extensions-url-input"),
+                                            singleLine = true,
+                                            placeholder = { Text(stringResource(R.string.extensions_url_hint)) },
+                                            isError = urlError != null,
+                                            supportingText = urlError?.let { err -> { Text(err) } },
+                                            keyboardOptions = KeyboardOptions(
+                                                keyboardType = KeyboardType.Uri,
+                                                imeAction = ImeAction.Done,
+                                            ),
+                                            keyboardActions = KeyboardActions(onDone = { if (!installActive) submitUrl() }),
+                                        )
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Button(
+                                                onClick = { submitUrl() },
+                                                enabled = !installActive,
+                                                modifier = Modifier
+                                                    .heightIn(min = 46.dp)
+                                                    .testTag("extensions-install-url-button"),
+                                            ) {
+                                                Text(stringResource(R.string.extensions_install))
+                                            }
+                                            FilledTonalButton(
+                                                onClick = onPickFile,
+                                                enabled = !installActive,
+                                                modifier = Modifier
+                                                    .heightIn(min = 46.dp)
+                                                    .testTag("extensions-pick-file-button"),
+                                            ) {
+                                                Text(stringResource(R.string.extensions_pick_file))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ExtensionsTab.STORE -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("extensions-store-tab"),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            // Store Search Pill
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp),
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(start = 14.dp, end = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = FlowlynxIcons.Search,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                    Box(
+                                        modifier = Modifier.weight(1f),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        if (storeQuery.isEmpty()) {
+                                            Text(
+                                                text = "Search Mozilla Add-ons…",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = storeQuery,
+                                            onValueChange = { storeQuery = it.take(AmoExtensionStore.MAX_QUERY_LENGTH) },
+                                            singleLine = true,
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("extensions-store-search"),
+                                        )
+                                    }
+                                    if (storeQuery.isNotEmpty()) {
+                                        Surface(
+                                            onClick = { storeQuery = "" },
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .semantics { contentDescription = "Clear store search" },
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            contentColor = MaterialTheme.colorScheme.onSurface,
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(FlowlynxIcons.Close, null, Modifier.size(15.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (storeLoading) {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(3.dp)
+                                        .clip(CircleShape),
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                ExpressiveSectionLabel(
+                                    if (storeQuery.isBlank()) "Popular for Android" else "Search Results",
+                                )
+                                ExpressiveMonoBadge(
+                                    text = if (storeFromNetwork) "AMO LIVE" else "CURATED",
+                                    highlighted = storeFromNetwork,
+                                )
+                            }
+
+                            if (storeItems.isEmpty() && !storeLoading) {
+                                ExpressiveTonalCard(cornerRadius = 22.dp) {
+                                    Text(
+                                        text = "No matching Android extensions found. Try another search or install a direct .xpi URL from the Installed tab.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    for (storeItem in storeItems) {
+                                        val isInstalled = storeItem.id in installedIds
+                                        StoreExtensionCard(
+                                            item = storeItem,
+                                            installed = isInstalled,
+                                            installActive = installActive,
+                                            onInstall = {
+                                                if (storeItem.isBundledUblock) {
+                                                    onInstallBundledUblock()
+                                                } else {
+                                                    onInstallFromUrl(storeItem.xpiUrl)
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+}
 
-            ExpressiveSectionLabel("Install .xpi")
+@Composable
+private fun ExtensionsTabButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .height(42.dp)
+            .selectable(
+                selected = selected,
+                role = Role.Tab,
+                onClick = onClick,
+            ),
+        shape = CircleShape,
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        ) {
+            Icon(icon, null, Modifier.size(17.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontFamily = OutfitFontFamily,
+                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
 
-            ExpressiveTonalCard(cornerRadius = 26.dp) {
-                Text(
-                    text = stringResource(R.string.extensions_intro),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = urlDraft,
-                    onValueChange = { next ->
-                        urlDraft = next
-                        if (urlError != null) urlError = null
-                    },
+@Composable
+private fun ExtensionIconBadge(
+    bitmap: Bitmap?,
+    isUblock: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.size(40.dp),
+        shape = RoundedCornerShape(13.dp),
+        color = if (bitmap != null) {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        } else {
+            MaterialTheme.colorScheme.primaryContainer
+        },
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(if (bitmap != null) 5.dp else 0.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (bitmap != null && !bitmap.isRecycled) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("extensions-url-input"),
-                    singleLine = true,
-                    placeholder = { Text(stringResource(R.string.extensions_url_hint)) },
-                    isError = urlError != null,
-                    supportingText = urlError?.let { err -> { Text(err) } },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        imeAction = ImeAction.Done,
-                    ),
-                    keyboardActions = KeyboardActions(onDone = { if (!installActive) submitUrl() }),
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(8.dp)),
                 )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = { submitUrl() },
-                        enabled = !installActive,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("extensions-install-url-button"),
-                    ) {
-                        Text(stringResource(R.string.extensions_install))
-                    }
-                    FilledTonalButton(
-                        onClick = onPickFile,
-                        enabled = !installActive,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("extensions-pick-file-button"),
-                    ) {
-                        Text(stringResource(R.string.extensions_pick_file))
-                    }
-                }
-            }
-
-            ExpressiveSectionLabel("Bundled")
-
-            ExpressiveTonalCard(cornerRadius = 22.dp) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = "uBlock Origin",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = stringResource(R.string.extensions_ublock_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (state.ublockInstalled) {
-                        ExpressiveMonoBadge(
-                            text = stringResource(R.string.extensions_ublock_installed).uppercase(),
-                            highlighted = true,
-                        )
-                    }
-                }
-                if (!state.ublockInstalled) {
-                    FilledTonalButton(
-                        onClick = onInstallBundledUblock,
-                        enabled = !installActive,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("extensions-install-ublock-button"),
-                    ) {
-                        Text(stringResource(R.string.extensions_install_ublock))
-                    }
-                }
+            } else {
+                Icon(
+                    imageVector = if (isUblock) FlowlynxIcons.ShieldLock else FlowlynxIcons.Extension,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
     }
@@ -268,6 +721,7 @@ fun ExtensionsPanel(
 @Composable
 private fun InstalledExtensionCard(
     item: ExtensionsPanelState.InstalledExtensionItem,
+    iconBitmap: Bitmap?,
     busy: Boolean,
     confirmingUninstall: Boolean,
     onToggleEnabled: (Boolean) -> Unit,
@@ -279,28 +733,81 @@ private fun InstalledExtensionCard(
     val openLabel = stringResource(R.string.extensions_open_popup)
     val openDesc = stringResource(R.string.extensions_popup_open_desc, item.name)
     val uninstallLabel = stringResource(R.string.extensions_uninstall)
-    val summaryText = buildString {
-        if (item.version.isNotEmpty()) append("v").append(item.version)
-        if (item.description.isNotEmpty()) {
-            if (isNotEmpty()) append(" • ")
-            append(item.description)
-        }
-    }.ifEmpty { null }
+    val contentAlpha = if (!busy) 1f else 0.5f
 
     ExpressiveTonalCard(
         modifier = Modifier.testTag("extension-card-${item.id}"),
-        cornerRadius = 22.dp,
+        cornerRadius = 24.dp,
         verticalSpacing = 10.dp,
     ) {
-        ExpressiveSwitchRow(
-            title = item.name,
-            summary = summaryText,
-            checked = item.enabled,
-            enabled = !busy,
-            badge = if (item.enabled) "ON" else "OFF",
-            onCheckedChange = onToggleEnabled,
-            modifier = Modifier.testTag("extension-switch-${item.id}"),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .toggleable(
+                    value = item.enabled,
+                    enabled = !busy,
+                    role = Role.Switch,
+                    onValueChange = onToggleEnabled,
+                )
+                .semantics(mergeDescendants = true) {
+                    stateDescription = if (item.enabled) "On" else "Off"
+                }
+                .testTag("extension-switch-${item.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ExtensionIconBadge(
+                bitmap = iconBitmap,
+                isUblock = ExtensionInstaller.isUblockId(item.id),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontFamily = OutfitFontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    ExpressiveMonoBadge(
+                        text = if (item.enabled) "ON" else "OFF",
+                        highlighted = item.enabled,
+                    )
+                }
+                val metaLine = buildString {
+                    if (item.version.isNotEmpty()) append("v").append(item.version)
+                    if (item.description.isNotEmpty()) {
+                        if (isNotEmpty()) append(" • ")
+                        append(item.description)
+                    }
+                }
+                if (metaLine.isNotEmpty()) {
+                    Text(
+                        text = metaLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Switch(
+                checked = item.enabled,
+                enabled = !busy,
+                onCheckedChange = null,
+            )
+        }
 
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -310,11 +817,14 @@ private fun InstalledExtensionCard(
             FilledTonalButton(
                 onClick = onOpenPopup,
                 enabled = item.enabled && !busy && item.hasPopupAction,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 modifier = Modifier
-                    .heightIn(min = 48.dp)
+                    .heightIn(min = 42.dp)
                     .testTag("extension-open-${item.id}")
                     .semantics { contentDescription = openDesc },
             ) {
+                Icon(FlowlynxIcons.OpenInNew, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
                 Text(openLabel)
             }
             ExpressiveDestructivePill(
@@ -356,7 +866,7 @@ private fun InstalledExtensionCard(
                         TextButton(
                             onClick = onCancelUninstall,
                             enabled = !busy,
-                            modifier = Modifier.heightIn(min = 48.dp),
+                            modifier = Modifier.heightIn(min = 44.dp),
                         ) {
                             Text(
                                 text = stringResource(android.R.string.cancel),
@@ -367,7 +877,7 @@ private fun InstalledExtensionCard(
                             onClick = onConfirmUninstall,
                             enabled = !busy,
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
+                                .heightIn(min = 44.dp)
                                 .testTag("extension-confirm-uninstall-${item.id}"),
                         ) {
                             Text(uninstallLabel)
@@ -375,6 +885,133 @@ private fun InstalledExtensionCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun StoreExtensionCard(
+    item: AmoExtensionStore.StoreExtensionItem,
+    installed: Boolean,
+    installActive: Boolean,
+    onInstall: () -> Unit,
+) {
+    var iconBitmap by remember(item.iconUrl) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(item.iconUrl) {
+        iconBitmap = AmoExtensionFetcher.loadRemoteIcon(item.iconUrl)
+    }
+
+    val usersLabel = AmoExtensionStore.formatUsersCount(item.dailyUsers)
+    val ratingLabel = if (item.averageRating > 0.0) {
+        String.format(Locale.US, "%.1f", item.averageRating)
+    } else {
+        ""
+    }
+
+    ExpressiveTonalCard(
+        modifier = Modifier.testTag("store-extension-card-${item.slug.ifEmpty { item.id }}"),
+        cornerRadius = 24.dp,
+        verticalSpacing = 10.dp,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ExtensionIconBadge(
+                bitmap = iconBitmap,
+                isUblock = item.isBundledUblock,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontFamily = OutfitFontFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (ratingLabel.isNotEmpty()) {
+                        Icon(
+                            imageVector = FlowlynxIcons.Star,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = ratingLabel,
+                            style = FlowlynxMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (usersLabel.isNotEmpty()) {
+                        Text(
+                            text = if (item.isBundledUblock && !installed) "• $usersLabel" else "• $usersLabel users",
+                            style = FlowlynxMonoStyle.copy(fontSize = 11.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (item.isBundledUblock && !installed) {
+                        ExpressiveMonoBadge(text = "OFFLINE", highlighted = true)
+                    }
+                }
+            }
+            if (installed) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(FlowlynxIcons.Check, null, Modifier.size(15.dp))
+                        Text(
+                            text = "Installed",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            } else {
+                Button(
+                    onClick = onInstall,
+                    enabled = !installActive,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.heightIn(min = 40.dp),
+                ) {
+                    Icon(FlowlynxIcons.Download, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = if (installActive) "Busy" else "Install",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        if (item.summary.isNotEmpty()) {
+            Text(
+                text = item.summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

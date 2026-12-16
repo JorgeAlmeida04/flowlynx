@@ -266,6 +266,14 @@ class ToolbarFragment : Fragment() {
         handleHeight = CompactHandle.height(height)
     }
 
+    /** Apply and persist bubble/handle edge + vertical position from Settings. */
+    fun applyHandlePosition(side: String, height: Float) {
+        handleSide = AppPreferences.sanitizeSideRailPosition(side) ?: AppPreferences.SIDE_RAIL_RIGHT
+        handleHeight = CompactHandle.height(height)
+        handlePositionRevision++
+        onHandlePosition(handleSide, handleHeight)
+    }
+
     fun configureBubbleSettings(autoMorph: Boolean, magneticSnap: Boolean) {
         chrome.autoMorphEnabled = autoMorph
         bubbleMagneticSnap = magneticSnap

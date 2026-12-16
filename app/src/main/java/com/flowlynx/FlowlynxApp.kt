@@ -25,6 +25,7 @@ import com.flowlynx.browser.storage.BrowsingDataPurge
 import com.flowlynx.browser.storage.MetadataRepository
 import com.flowlynx.browser.storage.PermissionStore
 import com.flowlynx.browser.recovery.RecoveryDestinationPolicy
+import com.flowlynx.browser.recovery.RecoveryJson
 import com.flowlynx.browser.storage.SafeNavigationUrl
 import com.flowlynx.browser.storage.TabSnapshot
 import com.flowlynx.browser.storage.WorkspaceEntity
@@ -809,8 +810,11 @@ class FlowlynxApp : Application() {
     fun checkpointAllResident() {
         requireMainThread()
         for (workspace in workspaces) {
+            if (workspace.isPrivate) continue
             for (tab in workspace.tabs) {
-                if (!tab.latestStateCopy.isNullOrEmpty() && !tab.pendingDelete && !tab.isPrivate) {
+                if (tab.pendingDelete || tab.pendingDismiss || tab.isPrivate) continue
+                ensureCheckpointSeedForCurrentUrl(tab)
+                if (!tab.latestStateCopy.isNullOrEmpty()) {
                     pendingCheckpoints.add(tab.id)
                 }
             }
@@ -821,6 +825,33 @@ class FlowlynxApp : Application() {
                 tabCoordinator.serialized { commitPendingCheckpoints() }
             }
         }
+    }
+
+    /**
+     * When the user closes or backgrounds the app right after navigating/searching
+     * (before GeckoView emits an async `onSessionStateChange` for the new URL),
+     * seed a minimal valid single-entry SessionState JSON for the live URL so the
+     * encrypted checkpoint pipeline still persists the exact search/page destination.
+     */
+    private fun ensureCheckpointSeedForCurrentUrl(tab: Tab) {
+        if (tab.isPrivate || tab.pendingDelete || tab.pendingDismiss) return
+        val url = tab.currentUrl.trim()
+        if (url.isEmpty() || SafeNavigationUrl.produce(url) == null) return
+        val existing = tab.latestStateCopy
+        if (!existing.isNullOrEmpty()) {
+            val parsed = RecoveryJson.parseObject(existing)
+            val history = parsed?.let { SessionCheckpointSanitizer.engineHistory(it) }
+            val existingUrl = (history?.entries?.getOrNull(history.currentOffset) as? Map<*, *>)?.get("url") as? String
+            if (RecoveryDestinationPolicy.sameLiveDocument(url, existingUrl)) return
+        }
+        tab.latestStateCopy = RecoveryJson.stringify(
+            linkedMapOf(
+                "history" to linkedMapOf(
+                    "entries" to listOf(linkedMapOf("url" to url)),
+                    "index" to 1,
+                ),
+            ),
+        )
     }
 
     /** Queue recovery work while this Activity still owns the foreground lifecycle. */
@@ -1069,7 +1100,12 @@ class FlowlynxApp : Application() {
                 startupStorageBoundary?.invoke()
                 val repository = checkNotNull(metadataRepository)
                 val seed = withContext(Dispatchers.Main) { workspaces.firstOrNull() }
-                repository.seedDefaultWorkspace(seed?.id?.toString(), seed?.name ?: "Default", seed?.emoji ?: "💼")
+                repository.seedDefaultWorkspace(
+                    seed?.id?.toString(),
+                    seed?.name ?: "Personal",
+                    seed?.emoji ?: "♥",
+                    theme = seed?.theme ?: com.flowlynx.browser.workspaces.WorkspaceTheme.INDIGO_BLOOM.key,
+                )
                 appPreferences?.ensureActiveWorkspacePointer(seed?.id?.toString())
             }
             hydrateWorkspacesFromMetadata()
@@ -1199,7 +1235,10 @@ class FlowlynxApp : Application() {
             val seed = workspaces.firstOrNull() ?: return
             try {
                 metadataRepository?.seedDefaultWorkspace(
-                    seed.id.toString(), seed.name, seed.emoji,
+                    seed.id.toString(),
+                    seed.name,
+                    seed.emoji,
+                    theme = seed.theme,
                 )
             } catch (_: Exception) {
             }
@@ -1562,8 +1601,9 @@ class FlowlynxApp : Application() {
         requireMainThread()
         if (workspaces.isNotEmpty()) return
         val default = Workspace(
-            name = "Default",
-            emoji = "\uD83D\uDCBC",
+            name = "Personal",
+            emoji = "♥",
+            theme = com.flowlynx.browser.workspaces.WorkspaceTheme.INDIGO_BLOOM.key,
             tabs = mutableListOf(),
             activeTabIndex = 0,
         )

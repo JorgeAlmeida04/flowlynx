@@ -1,12 +1,48 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.Flowlynx" parent="Theme.Material3.DayNight.NoActionBar" />
+    <style name="Theme.Flowlynx" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="bottomSheetDialogTheme">@style/ThemeOverlay.Flowlynx.Sheet</item>
+    </style>
 
-    <!-- Overview motion runs inside Compose. Its native window stays opaque
-         and nonanimated so transitions never expose the document underneath. -->
+    <style name="Animation.Flowlynx.Panel" parent="">
+        <item name="android:windowEnterAnimation">@anim/flowlynx_panel_enter</item>
+        <item name="android:windowExitAnimation">@anim/flowlynx_panel_exit</item>
+    </style>
+
+    <style name="Animation.Flowlynx.Drawer" parent="">
+        <item name="android:windowEnterAnimation">@anim/flowlynx_drawer_enter</item>
+        <item name="android:windowExitAnimation">@anim/flowlynx_drawer_exit</item>
+    </style>
+
+    <style name="ThemeOverlay.Flowlynx.Sheet" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="enableEdgeToEdge">true</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.42</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@style/Animation.Flowlynx.Drawer</item>
+        <item name="bottomSheetStyle">@style/Widget.Flowlynx.BottomSheet.Modal</item>
+    </style>
+
+    <style name="Widget.Flowlynx.BottomSheet.Modal" parent="Widget.Material3.BottomSheet.Modal">
+        <item name="android:background">@android:color/transparent</item>
+        <item name="backgroundTint">@android:color/transparent</item>
+    </style>
+
+    <!-- Overview motion runs inside Compose. Its native window stays transparent
+         and nonanimated so the live webpage minimizes directly into its tab card
+         with zero Frame-0 flash. -->
     <style name="ThemeOverlay.Flowlynx.TabOverview" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="enableEdgeToEdge">true</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowAnimationStyle">@null</item>
-        <item name="android:windowBackground">?attr/colorSurface</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="bottomSheetStyle">@style/Widget.Flowlynx.BottomSheet.Modal</item>
     </style>
 </resources>

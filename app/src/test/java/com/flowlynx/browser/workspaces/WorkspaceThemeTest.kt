@@ -704,10 +704,10 @@ class WorkspaceThemeTest {
         assertEquals(androidx.compose.foundation.shape.RoundedCornerShape(extra.card), extraShapes.large)
         assertEquals(androidx.compose.foundation.shape.RoundedCornerShape(extra.sheet), extraShapes.extraLarge)
 
-        // FlowlynxMonoStyle uses platform FontFamily.Monospace with no external/network fonts.
-        assertEquals(androidx.compose.ui.text.font.FontFamily.Monospace, com.flowlynx.ui.theme.FlowlynxMonoStyle.fontFamily)
-        assertEquals(12f, com.flowlynx.ui.theme.FlowlynxMonoStyle.fontSize.value)
-        assertEquals(16f, com.flowlynx.ui.theme.FlowlynxMonoStyle.lineHeight.value)
+        // FlowlynxMonoStyle uses offline bundled JetBrains Mono (zero network fetches).
+        assertEquals(com.flowlynx.ui.theme.JetBrainsMonoFontFamily, com.flowlynx.ui.theme.FlowlynxMonoStyle.fontFamily)
+        assertEquals(11f, com.flowlynx.ui.theme.FlowlynxMonoStyle.fontSize.value)
+        assertEquals(15f, com.flowlynx.ui.theme.FlowlynxMonoStyle.lineHeight.value)
     }
 
     // --- TalkBack labels ---

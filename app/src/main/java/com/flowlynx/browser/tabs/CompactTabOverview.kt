@@ -1,11 +1,16 @@
 package com.flowlynx.browser.tabs
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -25,17 +30,22 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -57,9 +67,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.flowlynx.R
 import com.flowlynx.browser.history.HistoryInspector
@@ -67,8 +79,10 @@ import com.flowlynx.browser.menu.OverviewScopedMenu
 import com.flowlynx.browser.storage.SafeNavigationUrl
 import com.flowlynx.browser.workspaces.Workspace
 import com.flowlynx.browser.workspaces.WorkspaceManager
+import com.flowlynx.ui.theme.FlowlynxIcons
 import com.flowlynx.ui.theme.FlowlynxMonoStyle
 import com.flowlynx.ui.theme.LocalFlowlynxRadii
+import com.flowlynx.ui.theme.OutfitFontFamily
 import com.flowlynx.ui.theme.PrivateModeBadge
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
@@ -118,6 +132,8 @@ fun CompactTabOverview(
     extensionCount: Int = 0,
     historyCount: Int = 0,
     hasPendingPrivateHolds: Boolean = false,
+    onDismissOverview: () -> Unit = {},
+    hiddenHeroTabId: UUID? = null,
 ) {
     val focus = LocalFocusManager.current
     val motionEnabled = rememberOverviewMotionEnabled()
@@ -351,7 +367,7 @@ fun CompactTabOverview(
         var headerHeight by remember { mutableIntStateOf(0) }
         var footerHeight by remember { mutableIntStateOf(0) }
         var dockHeight by remember { mutableIntStateOf(0) }
-        val cardLayoutReady = headerHeight > 0 && footerHeight > 0 && dockHeight > 0
+        val cardLayoutReady = headerHeight > 0 && dockHeight > 0
         val measuredChromeDp = with(density) { (headerHeight + footerHeight + dockHeight).toDp() }
         val cardHeight = (maxHeight - measuredChromeDp - 24.dp)
             .coerceAtLeast(260.dp * density.fontScale)
@@ -401,8 +417,8 @@ fun CompactTabOverview(
                 indicatorPlaced = true
             } else {
                 coroutineScope {
-                    launch { indicatorX.animateTo(frame.translationX, OverviewMotion.spatialSpring()) }
-                    launch { indicatorScale.animateTo(frame.scaleX, OverviewMotion.spatialSpring()) }
+                    launch { indicatorX.animateTo(frame.translationX, OverviewMotion.snappySpring()) }
+                    launch { indicatorScale.animateTo(frame.scaleX, OverviewMotion.snappySpring()) }
                 }
             }
         }
@@ -448,145 +464,277 @@ fun CompactTabOverview(
             washNonce++
         }
 
-        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        val activeWsEmoji = workspaces.firstOrNull { it.id == workspaceId }?.emoji.orEmpty()
+        Column(Modifier.fillMaxSize()) {
             Column(
-                Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).testTag("overview-content"),
+                Modifier.fillMaxWidth().weight(1f).testTag("overview-content"),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Column(Modifier.fillMaxWidth().onSizeChanged { headerHeight = it.height }, horizontalAlignment = Alignment.CenterHorizontally) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).onSizeChanged { headerHeight = it.height },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    // V4 Top Dismiss Handle
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp, bottom = 4.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Spacer(Modifier.size(48.dp))
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                        Box(
+                            modifier = Modifier
+                                .size(width = 40.dp, height = 5.dp)
+                                .background(
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                    shape = CircleShape,
+                                ),
+                        )
+                    }
+
+                    // V4 Clean 1-Line Header: Workspace Icon Box + Outfit Title + Tab Badge + Search / Menu / Close
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Surface(
+                            modifier = Modifier.size(40.dp),
+                            shape = RoundedCornerShape(15.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         ) {
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                itemVerticalAlignment = Alignment.CenterVertically,
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = FlowlynxIcons.workspaceIcon(activeWsEmoji, isPrivate),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = workspaceName,
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             ) {
                                 Text(
-                                    workspaceName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    textAlign = TextAlign.Center,
+                                    text = if (owned.size == 1) "1 tab" else "${owned.size} tabs",
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = 0.sp,
+                                    ),
+                                    maxLines = 1,
                                 )
-                                if (isPrivate) {
-                                    PrivateModeBadge()
-                                }
                             }
-                            Text(
-                                if (owned.size == 1) "1 tab" else "${owned.size} tabs",
-                                modifier = Modifier.padding(top = 2.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            if (isPrivate) {
+                                PrivateModeBadge()
+                            }
                         }
-                        IconButton(
-                            onClick = { if (interactive) { focus.clearFocus(force = true); more = !more } },
-                            modifier = Modifier
-                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .testTag("overview-menu-button")
-                                .semantics {
-                                    contentDescription = "Overview menu"
-                                    stateDescription = if (more) "Expanded" else "Collapsed"
-                                },
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Surface(
-                                modifier = Modifier.size(36.dp),
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text("⋮", style = MaterialTheme.typography.titleMedium)
-                                }
-                            }
-                        }
-                    }
-                    FlowRow(horizontalArrangement = Arrangement.Center) {
-                        TextButton(
-                            onClick = {
-                                if (searchOpen) closeSearch() else {
-                                    searchOpen = true
-                                    searchQuery = ""
-                                }
-                            },
-                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .testTag("overview-search-button")
-                                .semantics {
-                                    contentDescription = "Search tabs, pins, and history"
-                                    stateDescription = if (searchOpen) "Expanded" else "Collapsed"
-                                },
-                        ) { Text("Search") }
-                        TextButton(onClick = { expanded = !expanded; if (expanded) focus.clearFocus() }) {
-                            Text(if (expanded) "Hide workspaces" else "All workspaces")
-                        }
-                    }
-                    if (expanded) {
-                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 200.dp).testTag("named-workspace-list")) {
-                            items(namedWorkspaces, key = { it.id }) { ws ->
-                                val description = pluralStringResource(
-                                    if (ws.id == workspaceId) R.plurals.workspace_tab_count_selected else R.plurals.workspace_tab_count,
-                                    ws.visibleCount(), ws.name, ws.visibleCount(),
-                                )
-                                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable {
-                                    resetLocalTransient()
-                                    onWorkspace(ws.id)
-                                }.padding(8.dp).semantics {
-                                    selected = ws.id == workspaceId
-                                    contentDescription = if (ws.isPrivate) "Private workspace. $description" else description
-                                }, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("${if (ws.isPrivate) "🔒 " else ""}${ws.emoji.ifBlank { "◈" }}", Modifier.padding(end = 8.dp))
-                                    Text(if (ws.id == workspaceId) "✓ ${ws.name}" else ws.name, Modifier.weight(1f))
-                                    Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
-                                        Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(4.dp), contentAlignment = Alignment.Center) { Text(ws.visibleCount().toString()) }
+                            if (isPrivate && owned.isNotEmpty()) {
+                                Surface(
+                                    onClick = { if (interactive) mutate(onCloseAll) },
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .testTag("overview-close-all-private")
+                                        .semantics { contentDescription = "Close All Private Tabs" },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = FlowlynxIcons.DeleteSweep,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
                                     }
                                 }
                             }
+                            Surface(
+                                onClick = {
+                                    if (!interactive) return@Surface
+                                    if (searchOpen) closeSearch() else {
+                                        searchOpen = true
+                                        searchQuery = ""
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("overview-search-button")
+                                    .semantics {
+                                        contentDescription = "Search tabs, pins, and history"
+                                        stateDescription = if (searchOpen) "Expanded" else "Collapsed"
+                                    },
+                                shape = CircleShape,
+                                color = if (searchOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = if (searchOpen) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = FlowlynxIcons.Search,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = { if (interactive) { focus.clearFocus(force = true); more = !more } },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("overview-menu-button")
+                                    .semantics {
+                                        contentDescription = "Overview menu"
+                                        stateDescription = if (more) "Expanded" else "Collapsed"
+                                    },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = FlowlynxIcons.MoreVert,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = { if (interactive) onDismissOverview() },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("overview-close-button")
+                                    .semantics { contentDescription = "Close Tab Manager" },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = FlowlynxIcons.Close,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
                         }
                     }
-                    OutlinedTextField(value = query, onValueChange = { query = it.take(TabsSheet.FILTER_MAX_LENGTH) },
-                        enabled = interactive,
-                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search tabs in current workspace" },
-                        shape = RoundedCornerShape(28.dp), singleLine = true,
-                        label = { Text("Search tabs") }, trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { query = "" }) { Text("Clear") } })
 
-                    if (searchOpen) {
+                    // V4 Expandable Cross-Workspace Search Pill (hidden by default until tapped)
+                    AnimatedVisibility(
+                        visible = searchOpen,
+                        enter = if (motionEnabled) {
+                            expandVertically(tween(220, easing = OverviewMotion.EMPHASIZED_DECELERATE)) +
+                                fadeIn(tween(180, easing = OverviewMotion.EMPHASIZED_DECELERATE))
+                        } else {
+                            fadeIn(tween(0))
+                        },
+                        exit = if (motionEnabled) {
+                            shrinkVertically(tween(170, easing = OverviewMotion.EMPHASIZED_ACCELERATE)) +
+                                fadeOut(tween(130, easing = OverviewMotion.EMPHASIZED_ACCELERATE))
+                        } else {
+                            fadeOut(tween(0))
+                        },
+                    ) {
                         val emptySearchMessage = TabSearch.resultMessage(searchResults, searchQuery)
                         Column(
-                            Modifier.fillMaxWidth().padding(top = 8.dp).testTag("cross-workspace-search-panel")
+                            Modifier.fillMaxWidth().padding(bottom = 8.dp).testTag("cross-workspace-search-panel")
                                 .semantics {
                                     stateDescription = if (isPrivate) "Private search" else "All workspaces search"
                                 },
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it.take(TabSearch.QUERY_MAX_LENGTH) },
-                                enabled = interactive,
-                                modifier = Modifier.fillMaxWidth()
-                                    .focusRequester(searchFocus)
-                                    .testTag("cross-workspace-search")
-                                    .semantics { contentDescription = "Search all workspaces, pins, and history" },
-                                shape = RoundedCornerShape(28.dp),
-                                singleLine = true,
-                                label = { Text("Search all workspaces, pins & history") },
-                                trailingIcon = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (searchQuery.isNotEmpty()) {
-                                            TextButton(onClick = { searchQuery = "" }) { Text("Clear") }
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp),
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(start = 14.dp, end = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = FlowlynxIcons.Search,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Box(
+                                        modifier = Modifier.weight(1f),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        if (searchQuery.isEmpty()) {
+                                            Text(
+                                                text = "Search all workspaces, pins & history…",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
-                                        TextButton(
-                                            onClick = { closeSearch() },
-                                            modifier = Modifier.semantics { contentDescription = "Close tab search" },
-                                        ) { Text("Close") }
+                                        BasicTextField(
+                                            value = searchQuery,
+                                            onValueChange = { searchQuery = it.take(TabSearch.QUERY_MAX_LENGTH) },
+                                            enabled = interactive,
+                                            singleLine = true,
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .focusRequester(searchFocus)
+                                                .testTag("cross-workspace-search")
+                                                .semantics { contentDescription = "Search all workspaces, pins, and history" },
+                                        )
                                     }
-                                },
-                            )
+                                    Surface(
+                                        onClick = { closeSearch() },
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .semantics { contentDescription = "Close tab search" },
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = FlowlynxIcons.Close,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(24.dp),
@@ -630,15 +778,24 @@ fun CompactTabOverview(
                                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                                     .clickable { openResult() }
                                                     .semantics { contentDescription = resultDesc },
-                                                shape = RoundedCornerShape(18.dp),
+                                                shape = RoundedCornerShape(16.dp),
                                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                             ) {
                                                 Row(
-                                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                 ) {
+                                                    Icon(
+                                                        imageVector = when (result.kind) {
+                                                            TabSearch.Kind.PIN -> FlowlynxIcons.PushPin
+                                                            TabSearch.Kind.HISTORY -> FlowlynxIcons.History
+                                                            TabSearch.Kind.TAB -> FlowlynxIcons.Language
+                                                        },
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
                                                     Column(Modifier.weight(1f)) {
                                                         Text(result.title, style = MaterialTheme.typography.titleSmall,
                                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -655,8 +812,8 @@ fun CompactTabOverview(
                                                     ) {
                                                         Text(
                                                             TabSearch.labelFor(result),
-                                                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                            style = FlowlynxMonoStyle,
+                                                            Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                            style = MaterialTheme.typography.labelSmall,
                                                             maxLines = 1,
                                                         )
                                                     }
@@ -669,23 +826,33 @@ fun CompactTabOverview(
                         }
                     }
 
-                    // Breathable Shared Pins chip strip above the carousel; absent in Private Mode.
+                    // V4 Breathable Shared Pins chip strip above the carousel; absent in Private Mode.
                     if (sharedPins.isNotEmpty()) {
-                        Text(
-                            "Shared Pins",
-                            Modifier.fillMaxWidth().padding(top = 8.dp),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = FlowlynxIcons.PushPin,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                "SHARED PINS",
+                                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                            )
+                        }
                         LazyRow(
-                            Modifier.fillMaxWidth().testTag("shared-pins"),
+                            Modifier.fillMaxWidth().testTag("shared-pins").padding(bottom = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(vertical = 6.dp),
                         ) {
                             items(sharedPins, key = { it.tabId }) { pin ->
                                 val label = WorkspaceManager.sharedPinLabel(pin)
                                 Surface(
-                                    modifier = Modifier.heightIn(min = 48.dp)
+                                    modifier = Modifier
                                         .clickable { if (interactive) onOpenPin(pin.tabId) }
                                         .semantics { contentDescription = "Open pinned tab $label in its owning workspace" },
                                     shape = RoundedCornerShape(LocalFlowlynxRadii.current.pinChip),
@@ -693,27 +860,71 @@ fun CompactTabOverview(
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 ) {
                                     Row(
-                                        Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                                         verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                                     ) {
-                                        Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis)
+                                        Icon(
+                                            imageVector = FlowlynxIcons.PushPin,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Text(
+                                            label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
                                 }
                             }
                         }
                     }
                 }
-                BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 12.dp).height(cardHeight)) {
+                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(vertical = 8.dp)) {
+                    val actualCardHeight = maxHeight.coerceAtLeast(220.dp)
                     val localEmptyMessage = when {
                         query.isBlank() -> "No tabs in this workspace"
                         else -> TabSearch.localFilterEmptyMessage(query, filtered.size, sharedPins.size)
                     }
                     if (filtered.isEmpty() && localEmptyMessage != null) {
-                        Text(localEmptyMessage, Modifier.align(Alignment.Center).padding(16.dp))
+                        Column(
+                            modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Surface(
+                                modifier = Modifier.size(56.dp),
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isPrivate) FlowlynxIcons.ShieldLock else FlowlynxIcons.Explore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                localEmptyMessage,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                "Tap New Tab below to start browsing",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
-                    val cardWidth = (maxWidth * 0.90f).coerceAtMost(480.dp)
-                    val cardHeightPx = with(density) { cardHeight.toPx() }
+                    val cardWidth = (maxWidth * 0.78f).coerceAtMost(360.dp)
+                    val horizontalEdgePadding = ((maxWidth - cardWidth) / 2f).coerceAtLeast(24.dp)
+                    val cardHeightPx = with(density) { actualCardHeight.toPx() }
                     val dropSlopPx = with(density) { TabCardMotion.DROP_TARGET_SLOP_DP.dp.toPx() }
                     val activeCardIndex = filtered.indexOfFirst { it.id.toString() == activeId }
                     val cardState = remember(query) { LazyListState(if (query.isBlank()) filtered.indexOfFirst { it.id.toString() == activeId }.coerceAtLeast(0) else 0, 0) }
@@ -733,9 +944,13 @@ fun CompactTabOverview(
                             dragProxyTab = null
                         }
                     }
-                    LazyRow(Modifier.fillMaxSize().testTag("compact-tab-cards"), state = cardState,
-                        flingBehavior = rememberSnapFlingBehavior(cardState), horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    LazyRow(
+                        Modifier.fillMaxSize().testTag("compact-tab-cards"),
+                        state = cardState,
+                        flingBehavior = rememberSnapFlingBehavior(cardState),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(horizontal = horizontalEdgePadding),
+                    ) {
                         itemsIndexed(filtered, key = { _, tab -> tab.id }) { cardIndex, tab ->
                             val neighborDirection = when {
                                 activeCardIndex < 0 -> 0
@@ -946,7 +1161,7 @@ fun CompactTabOverview(
                                                                     animate(
                                                                         initialValue = startY,
                                                                         targetValue = 0f,
-                                                                        animationSpec = OverviewMotion.spatialSpring(),
+                                                                        animationSpec = OverviewMotion.snappySpring(),
                                                                     ) { value, _ -> dragOffsetYPx = value }
                                                                 }
                                                             }
@@ -965,161 +1180,213 @@ fun CompactTabOverview(
                                             val dragCardScale = if (draggingDownWithProxy) 1f else TabCardMotion.dragCardScale(dragDp, reducedMotion = !motionEnabled)
                                             val dragAlpha = if (draggingDownWithProxy) 0.3f else TabCardMotion.swipeUpAlpha(dragDp)
                                             val effectiveOffsetY = if (draggingDownWithProxy) 0f else dragOffsetYPx
+                                            // Pure-GPU center-focus depth parallax while swiping through the carousel.
+                                            // Keep settled 1:1 scale during hero transition so target rect matches seamlessly.
+                                            val heroSettled = heroProgress() >= 0.99f
+                                            val layoutInfo = cardState.layoutInfo
+                                            val viewportSpan = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).toFloat()
+                                            val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == tab.id }
+                                            val focusFraction = if (motionEnabled && heroSettled && itemInfo != null && viewportSpan > 0f && !isDraggingVertical) {
+                                                val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2f
+                                                val itemCenter = itemInfo.offset + itemInfo.size / 2f
+                                                val distance = kotlin.math.abs(itemCenter - viewportCenter)
+                                                (distance / (itemInfo.size.toFloat().coerceAtLeast(1f))).coerceIn(0f, 1f)
+                                            } else {
+                                                0f
+                                            }
+                                            val carouselScale = 1f - 0.055f * focusFraction
+                                            val carouselAlpha = 1f - 0.16f * focusFraction
                                             if (neighborDirection != 0) {
                                                 val p = heroProgress()
                                                 translationX = PageCardGeometry.neighborTranslationX(p, neighborDirection, neighborPartPx)
                                                 translationY = PageCardGeometry.neighborTranslationY(p, neighborLiftPx) + effectiveOffsetY
-                                                val scale = PageCardGeometry.neighborScale(p) * dragCardScale
+                                                val scale = PageCardGeometry.neighborScale(p) * dragCardScale * carouselScale
                                                 scaleX = scale
                                                 scaleY = scale
-                                                alpha = PageCardGeometry.neighborAlpha(p) * dragAlpha
+                                                alpha = PageCardGeometry.neighborAlpha(p) * dragAlpha * carouselAlpha
                                             } else {
                                                 translationX = 0f
                                                 translationY = effectiveOffsetY
-                                                scaleX = dragCardScale
-                                                scaleY = dragCardScale
-                                                alpha = dragAlpha
+                                                val scale = dragCardScale * carouselScale
+                                                scaleX = scale
+                                                scaleY = scale
+                                                alpha = dragAlpha * carouselAlpha
                                             }
                                         }
                                         .semantics { selected = highlighted },
                                     shape = RoundedCornerShape(LocalFlowlynxRadii.current.card),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                    ),
                                     border = BorderStroke(
-                                        if (highlighted) 2.dp else 1.dp,
+                                        if (highlighted) 3.dp else 1.dp,
                                         if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                                     ),
                                 ) {
-                                    val stackedHeader = cardWidth < 200.dp * LocalDensity.current.fontScale
-                                    FlowRow(
-                                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp)
-                                            .graphicsLayer {
-                                                alpha = if (isActiveCard) PageCardGeometry.headerAlpha(heroProgress()) else 1f
-                                            },
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        itemVerticalAlignment = Alignment.CenterVertically,
+                                    Column(
+                                        modifier = Modifier.fillMaxSize().padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Box(
-                                            (if (stackedHeader) Modifier.fillMaxWidth() else Modifier.weight(1f))
-                                                .testTag("tab-identity-${tab.id}"),
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .graphicsLayer {
+                                                    alpha = if (isActiveCard) PageCardGeometry.headerAlpha(heroProgress()) else 1f
+                                                },
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            Column(
-                                                Modifier.fillMaxWidth().testTag("tab-title-${tab.id}").clickable {
-                                                    if (selecting) selection = if (tab.id in currentSelection) selection - tab.id else selection + tab.id else onSelect(tab.id)
-                                                }.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
-                                                    .padding(vertical = 6.dp).padding(end = 4.dp),
+                                            Surface(
+                                                modifier = Modifier.size(30.dp),
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                             ) {
-                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    if (isCurrent) Box(
-                                                        Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape)
-                                                            .testTag("tab-current-${tab.id}").semantics { contentDescription = "Current tab" },
-                                                    )
-                                                    Text(
-                                                        label,
-                                                        Modifier.weight(1f).testTag("tab-label-${tab.id}"),
-                                                        style = MaterialTheme.typography.titleSmall,
-                                                        maxLines = 2,
-                                                        overflow = TextOverflow.Ellipsis,
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = if (cardIsPrivate) FlowlynxIcons.ShieldLock else FlowlynxIcons.Language,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp),
                                                     )
                                                 }
-                                                if (domain.isNotBlank() && domain != label) Text(
-                                                    domain,
-                                                    Modifier.testTag("tab-domain-${tab.id}"),
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            }
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("tab-identity-${tab.id}")
+                                                    .testTag("tab-title-${tab.id}")
+                                                    .clickable {
+                                                        if (selecting) selection = if (tab.id in currentSelection) selection - tab.id else selection + tab.id else onSelect(tab.id)
+                                                    },
+                                            ) {
+                                                Text(
+                                                    label,
+                                                    Modifier.testTag("tab-label-${tab.id}"),
+                                                    style = MaterialTheme.typography.titleSmall.copy(
+                                                        fontFamily = OutfitFontFamily,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                    ),
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
+                                                if (domain.isNotBlank() && domain != label) {
+                                                    Text(
+                                                        domain,
+                                                        Modifier.testTag("tab-domain-${tab.id}"),
+                                                        style = FlowlynxMonoStyle.copy(fontSize = 10.sp),
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
                                             }
-                                        }
-                                        if (!selecting) {
-                                            Box {
-                                                IconButton(
-                                                    onClick = { menu = true },
-                                                    modifier = Modifier
-                                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                                        .testTag("tab-menu-${tab.id}")
-                                                        .semantics { contentDescription = "Actions for tab $label" },
+                                            if (!selecting) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 ) {
+                                                    Box {
+                                                        Surface(
+                                                            onClick = { menu = true },
+                                                            modifier = Modifier
+                                                                .size(32.dp)
+                                                                .testTag("tab-menu-${tab.id}")
+                                                                .semantics { contentDescription = "Actions for tab $label" },
+                                                            shape = CircleShape,
+                                                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                            contentColor = MaterialTheme.colorScheme.onSurface,
+                                                        ) {
+                                                            Box(contentAlignment = Alignment.Center) {
+                                                                Icon(
+                                                                    imageVector = FlowlynxIcons.MoreVert,
+                                                                    contentDescription = null,
+                                                                    modifier = Modifier.size(18.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                        DropdownMenu(
+                                                            expanded = menu && interactive,
+                                                            onDismissRequest = { menu = false },
+                                                            shape = RoundedCornerShape(22.dp),
+                                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                        ) {
+                                                            fun command(action: () -> Unit) { menu = false; mutate(action) }
+                                                            if (!cardIsPrivate) {
+                                                                DropdownMenuItem(
+                                                                    modifier = Modifier.semantics { contentDescription = "${if (tab.isSharedPinned) "Unpin" else "Pin"} tab $label" },
+                                                                    leadingIcon = { Icon(FlowlynxIcons.PushPin, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) },
+                                                                    text = { Text(if (tab.isSharedPinned) "Unpin" else "Pin", style = MaterialTheme.typography.titleSmall) },
+                                                                    onClick = { command { onPin(tab.id, !tab.isSharedPinned) } },
+                                                                )
+                                                                DropdownMenuItem(
+                                                                    modifier = Modifier.semantics { contentDescription = "Move tab $label" },
+                                                                    leadingIcon = { Icon(FlowlynxIcons.DriveFileMove, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) },
+                                                                    text = { Text("Move to workspace", style = MaterialTheme.typography.titleSmall) },
+                                                                    onClick = { command { onMove(listOf(tab.id)) } },
+                                                                )
+                                                            }
+                                                            DropdownMenuItem(
+                                                                modifier = Modifier.semantics { contentDescription = "Duplicate tab $label" },
+                                                                leadingIcon = { Icon(FlowlynxIcons.Duplicate, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) },
+                                                                text = { Text("Duplicate", style = MaterialTheme.typography.titleSmall) },
+                                                                onClick = { command { onDuplicate(tab.id) } },
+                                                            )
+                                                            DropdownMenuItem(
+                                                                modifier = Modifier.semantics { contentDescription = "Select multiple tabs starting with $label" },
+                                                                leadingIcon = { Icon(FlowlynxIcons.Checklist, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) },
+                                                                text = { Text("Select Multiple…", style = MaterialTheme.typography.titleSmall) },
+                                                                onClick = {
+                                                                    menu = false
+                                                                    selecting = true
+                                                                    selection = setOf(tab.id)
+                                                                },
+                                                            )
+                                                            DropdownMenuItem(
+                                                                modifier = Modifier.semantics { contentDescription = "Move earlier tab $label" },
+                                                                text = { Text("Move earlier", style = MaterialTheme.typography.bodyMedium) },
+                                                                enabled = query.isBlank() && owned.indexOf(tab) > 0,
+                                                                onClick = { command { onReorder(tab.id, -1) } },
+                                                            )
+                                                            DropdownMenuItem(
+                                                                modifier = Modifier.semantics { contentDescription = "Move later tab $label" },
+                                                                text = { Text("Move later", style = MaterialTheme.typography.bodyMedium) },
+                                                                enabled = query.isBlank() && owned.indexOf(tab) < owned.lastIndex,
+                                                                onClick = { command { onReorder(tab.id, 1) } },
+                                                            )
+                                                        }
+                                                    }
                                                     Surface(
-                                                        modifier = Modifier.size(36.dp),
+                                                        onClick = { mutate { onClose(tab.id) } },
+                                                        modifier = Modifier
+                                                            .size(32.dp)
+                                                            .testTag("tab-close-${tab.id}")
+                                                            .semantics { contentDescription = "Close tab $label" },
                                                         shape = CircleShape,
-                                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                        contentColor = MaterialTheme.colorScheme.onSurface,
                                                     ) {
-                                                        Box(contentAlignment = Alignment.Center) { Text("⋮") }
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                imageVector = FlowlynxIcons.Close,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(17.dp),
+                                                            )
+                                                        }
                                                     }
                                                 }
-                                                DropdownMenu(expanded = menu && interactive, onDismissRequest = { menu = false }) {
-                                                    fun command(action: () -> Unit) { menu = false; mutate(action) }
-                                                    if (!cardIsPrivate) {
-                                                        DropdownMenuItem(
-                                                            modifier = Modifier.semantics { contentDescription = "${if (tab.isSharedPinned) "Unpin" else "Pin"} tab $label" },
-                                                            text = { Text(if (tab.isSharedPinned) "Unpin" else "Pin") },
-                                                            onClick = { command { onPin(tab.id, !tab.isSharedPinned) } },
-                                                        )
-                                                        DropdownMenuItem(
-                                                            modifier = Modifier.semantics { contentDescription = "Move tab $label" },
-                                                            text = { Text("Move to workspace") },
-                                                            onClick = { command { onMove(listOf(tab.id)) } },
-                                                        )
-                                                    }
-                                                    DropdownMenuItem(
-                                                        modifier = Modifier.semantics { contentDescription = "Duplicate tab $label" },
-                                                        text = { Text("Duplicate") },
-                                                        onClick = { command { onDuplicate(tab.id) } },
-                                                    )
-                                                    DropdownMenuItem(
-                                                        modifier = Modifier.semantics { contentDescription = "Select multiple tabs starting with $label" },
-                                                        text = { Text("Select Multiple…") },
-                                                        onClick = {
-                                                            menu = false
-                                                            selecting = true
-                                                            selection = setOf(tab.id)
-                                                        },
-                                                    )
-                                                    DropdownMenuItem(
-                                                        modifier = Modifier.semantics { contentDescription = "Move earlier tab $label" },
-                                                        text = { Text("Move earlier") },
-                                                        enabled = query.isBlank() && owned.indexOf(tab) > 0,
-                                                        onClick = { command { onReorder(tab.id, -1) } },
-                                                    )
-                                                    DropdownMenuItem(
-                                                        modifier = Modifier.semantics { contentDescription = "Move later tab $label" },
-                                                        text = { Text("Move later") },
-                                                        enabled = query.isBlank() && owned.indexOf(tab) < owned.lastIndex,
-                                                        onClick = { command { onReorder(tab.id, 1) } },
-                                                    )
-                                                }
-                                            }
-                                            IconButton(
-                                                onClick = { mutate { onClose(tab.id) } },
-                                                modifier = Modifier
-                                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                                    .testTag("tab-close-${tab.id}")
-                                                    .semantics { contentDescription = "Close tab $label" },
-                                            ) {
+                                            } else {
                                                 Surface(
-                                                    modifier = Modifier.size(36.dp),
-                                                    shape = CircleShape,
-                                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) { Text("×") }
-                                                }
-                                            }
-                                        } else {
-                                            IconButton(
-                                                onClick = {
-                                                    selection = if (tab.id in currentSelection) selection - tab.id else selection + tab.id
-                                                },
-                                                modifier = Modifier
-                                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                                    .testTag("tab-checkbox-${tab.id}")
-                                                    .semantics {
-                                                        contentDescription = if (highlighted) "Deselect tab $label" else "Select tab $label"
-                                                        selected = highlighted
+                                                    onClick = {
+                                                        selection = if (tab.id in currentSelection) selection - tab.id else selection + tab.id
                                                     },
-                                            ) {
-                                                Surface(
-                                                    modifier = Modifier.size(28.dp),
+                                                    modifier = Modifier
+                                                        .size(30.dp)
+                                                        .testTag("tab-checkbox-${tab.id}")
+                                                        .semantics {
+                                                            contentDescription = if (highlighted) "Deselect tab $label" else "Select tab $label"
+                                                            selected = highlighted
+                                                        },
                                                     shape = CircleShape,
                                                     color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
                                                     contentColor = if (highlighted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1127,79 +1394,151 @@ fun CompactTabOverview(
                                                 ) {
                                                     Box(contentAlignment = Alignment.Center) {
                                                         if (highlighted) {
-                                                            Text(
-                                                                "✓",
-                                                                Modifier.testTag("tab-batch-${tab.id}").semantics {
-                                                                    contentDescription = "Selected for batch"
-                                                                },
-                                                                style = MaterialTheme.typography.labelLarge,
-                                                                color = MaterialTheme.colorScheme.onPrimary,
+                                                            Icon(
+                                                                imageVector = FlowlynxIcons.Check,
+                                                                contentDescription = "Selected for batch",
+                                                                tint = MaterialTheme.colorScheme.onPrimary,
+                                                                modifier = Modifier.size(17.dp).testTag("tab-batch-${tab.id}"),
                                                             )
                                                         }
                                                     }
                                                 }
                                             }
                                         }
-                                    }
-                                    Column(
-                                        Modifier.fillMaxWidth().weight(1f).onGloballyPositioned {
-                                            val visible = it.boundsInWindow()
-                                            val full = it.boundsInWindow(clipBounds = false)
-                                            // The first pass measures header/footer; its provisional
-                                            // card is taller than the final viewport and must not retire the morph.
-                                            if (cardLayoutReady) onPreviewBounds(
-                                                tab.id,
-                                                full.takeIf {
-                                                    !visible.isEmpty &&
-                                                        visible.width >= full.width - 1f && visible.height >= full.height - 1f
+                                        Box(
+                                            Modifier.fillMaxWidth().weight(1f).onGloballyPositioned {
+                                                val visible = it.boundsInWindow()
+                                                val full = it.boundsInWindow(clipBounds = false)
+                                                if (!visible.isEmpty && full.width > 48f && full.height > 48f) {
+                                                    onPreviewBounds(tab.id, full)
+                                                }
+                                            }.graphicsLayer {
+                                                shape = previewClipShape
+                                                clip = true
+                                                // Hide the underlying card preview while the hero snapshot is flying into it
+                                                // so the live webpage minimizes cleanly into the card with zero ghosting.
+                                                alpha = if (hiddenHeroTabId == tab.id) 0f else 1f
+                                            }.background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                                                .testTag("tab-preview-${tab.id}").clickable {
+                                                    if (selecting) selection = if (tab.id in currentSelection) selection - tab.id else selection + tab.id else onSelect(tab.id)
+                                                }.semantics {
+                                                    contentDescription = TabsSheet.cardContentDescription(label, status, owned.indexOf(tab) + 1, owned.size, highlighted)
+                                                    selected = highlighted
                                                 },
-                                            )
-                                        }.graphicsLayer {
-                                            shape = previewClipShape
-                                            clip = true
-                                        }.testTag("tab-preview-${tab.id}").clickable {
-                                            if (selecting) selection = if (tab.id in currentSelection) selection - tab.id else selection + tab.id else onSelect(tab.id)
-                                        }.semantics {
-                                            contentDescription = TabsSheet.cardContentDescription(label, status, owned.indexOf(tab) + 1, owned.size, highlighted)
-                                            selected = highlighted
-                                        },
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center,
-                                    ) {
-                                        val bitmap = if (!tab.isPrivate || secure) TabPreviewCache.get(tab.id) else null
-                                        if (bitmap != null && !bitmap.isRecycled) Image(bitmap.asImageBitmap(), "Page preview for $domain", Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
-                                        else {
-                                            Icon(painterResource(R.drawable.ic_site), null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Text("Preview unavailable", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            val bitmap = if (!tab.isPrivate || secure) TabPreviewCache.get(tab.id) else null
+                                            if (bitmap != null && !bitmap.isRecycled) {
+                                                Image(
+                                                    bitmap.asImageBitmap(),
+                                                    "Page preview for $domain",
+                                                    Modifier.fillMaxSize(),
+                                                    contentScale = ContentScale.Crop,
+                                                    alignment = Alignment.TopCenter,
+                                                )
+                                            } else {
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (cardIsPrivate) FlowlynxIcons.ShieldLock else FlowlynxIcons.Language,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(34.dp),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                                    )
+                                                    Text(
+                                                        domain.ifBlank { "New tab" },
+                                                        style = FlowlynxMonoStyle,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                                    )
+                                                }
+                                            }
+                                            // V4 bottom-left status badge inside framed preview
+                                            val pillText = when {
+                                                selecting && highlighted -> "Selected"
+                                                isCurrent -> "Active"
+                                                else -> domain.ifBlank { "Tab" }
+                                            }
+                                            Surface(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(10.dp),
+                                                shape = CircleShape,
+                                                color = if (isCurrent || (selecting && highlighted)) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                                },
+                                                contentColor = if (isCurrent || (selecting && highlighted)) {
+                                                    MaterialTheme.colorScheme.onPrimary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                ) {
+                                                    if (isCurrent) {
+                                                        Box(
+                                                            Modifier
+                                                                .size(6.dp)
+                                                                .background(MaterialTheme.colorScheme.onPrimary, CircleShape)
+                                                                .testTag("tab-current-${tab.id}")
+                                                                .semantics { contentDescription = "Current tab" },
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = pillText,
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            letterSpacing = 0.sp,
+                                                        ),
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
                                         }
-                                    }
-                                    // Resident status remains in accessibility announcements; only useful
-                                    // recovery/error information consumes preview space.
-                                    if (status != "Active") Column(Modifier.fillMaxWidth().padding(12.dp).testTag("tab-status-${tab.id}")) {
-                                        Text(
-                                            status,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        if (needsRecovery && !selecting) TextButton(
-                                            onClick = { onSelect(tab.id) },
-                                            modifier = Modifier.semantics { contentDescription = "Open to recover tab $label" },
-                                        ) { Text("Open to recover") }
-                                        if (tab.loadFailed && !needsRecovery && !selecting) TextButton(
-                                            onClick = { mutate { onRetry(tab.id) } },
-                                            enabled = !tab.retryInFlight,
-                                            modifier = Modifier.semantics { contentDescription = "Retry tab $label" },
-                                        ) { Text("Retry") }
+                                        if (status != "Active") {
+                                            Row(
+                                                Modifier.fillMaxWidth().padding(horizontal = 4.dp).testTag("tab-status-${tab.id}"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Text(
+                                                    status,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                if (needsRecovery && !selecting) TextButton(
+                                                    onClick = { onSelect(tab.id) },
+                                                    modifier = Modifier.semantics { contentDescription = "Open to recover tab $label" },
+                                                ) { Text("Open to recover") }
+                                                if (tab.loadFailed && !needsRecovery && !selecting) TextButton(
+                                                    onClick = { mutate { onRetry(tab.id) } },
+                                                    enabled = !tab.retryInFlight,
+                                                    modifier = Modifier.semantics { contentDescription = "Retry tab $label" },
+                                                ) { Text("Retry") }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-                Column(Modifier.fillMaxWidth().onSizeChanged { footerHeight = it.height }, horizontalAlignment = Alignment.CenterHorizontally) {
-                    FlowRow(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.Center) {
-                        FilledTonalButton(onClick = onNew) { Text("New tab") }
-                    }
+                if (filtered.isNotEmpty()) {
+                    Text(
+                        text = "Swipe up to close · Drag down to a workspace to move",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        textAlign = TextAlign.Center,
+                    )
                 }
             }
 
@@ -1208,7 +1547,7 @@ fun CompactTabOverview(
                 val allFilteredSelected = filtered.isNotEmpty() && filtered.all { it.id in currentSelection }
                 Column(
                     Modifier.fillMaxWidth().navigationBarsPadding().onSizeChanged { dockHeight = it.height }
-                        .padding(top = 8.dp, bottom = 4.dp),
+                        .padding(horizontal = 16.dp).padding(top = 6.dp, bottom = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Surface(
@@ -1216,101 +1555,139 @@ fun CompactTabOverview(
                         shape = RoundedCornerShape(26.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shadowElevation = 6.dp,
                     ) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            itemVerticalAlignment = Alignment.CenterVertically,
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            IconButton(
-                                onClick = { selecting = false; selection = emptySet() },
-                                modifier = Modifier
-                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                    .testTag("batch-exit-button")
-                                    .semantics { contentDescription = "Cancel selection" },
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("×", style = MaterialTheme.typography.titleMedium)
-                            }
-                            Text(
-                                text = "${currentSelection.size} selected",
-                                modifier = Modifier.padding(horizontal = 4.dp).testTag("batch-count-label"),
-                                style = MaterialTheme.typography.titleSmall,
-                            )
-                            TextButton(
-                                onClick = {
-                                    selection = if (allFilteredSelected) emptySet() else selection + filtered.map { it.id }
-                                },
-                                enabled = filtered.isNotEmpty(),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("batch-select-all-button"),
-                            ) {
-                                Text(if (allFilteredSelected) "Deselect all" else "Select all")
-                            }
-                            if (!isPrivate) {
-                                val moveDescription = pluralStringResource(
-                                    R.plurals.move_tab_count,
-                                    currentSelection.size,
-                                    currentSelection.size,
-                                )
-                                FilledTonalButton(
-                                    onClick = { onMove(currentSelection.toList()) },
-                                    enabled = currentSelection.isNotEmpty(),
+                                Surface(
+                                    onClick = { selecting = false; selection = emptySet() },
                                     modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("batch-move-button")
-                                        .semantics { contentDescription = moveDescription },
+                                        .size(36.dp)
+                                        .testTag("batch-exit-button")
+                                        .semantics { contentDescription = "Cancel selection" },
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
                                 ) {
-                                    Text("Move")
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(FlowlynxIcons.Close, null, Modifier.size(18.dp))
+                                    }
+                                }
+                                Column {
+                                    Text(
+                                        text = "${currentSelection.size} selected",
+                                        modifier = Modifier.testTag("batch-count-label"),
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontFamily = OutfitFontFamily,
+                                            fontWeight = FontWeight.ExtraBold,
+                                        ),
+                                    )
+                                    Text(
+                                        text = if (allFilteredSelected) "Deselect all" else "Select all",
+                                        modifier = Modifier
+                                            .clickable(enabled = filtered.isNotEmpty()) {
+                                                selection = if (allFilteredSelected) emptySet() else selection + filtered.map { it.id }
+                                            }
+                                            .testTag("batch-select-all-button"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
                                 }
                             }
-                            Button(
-                                onClick = {
-                                    val ids = currentSelection.toList()
-                                    selecting = false
-                                    selection = emptySet()
-                                    mutate { onBatchClose(ids) }
-                                },
-                                enabled = currentSelection.isNotEmpty(),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                ),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("batch-close-button")
-                                    .semantics { contentDescription = "Close ${currentSelection.size} selected tabs" },
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text("Close")
+                                if (!isPrivate) {
+                                    val moveDescription = pluralStringResource(
+                                        R.plurals.move_tab_count,
+                                        currentSelection.size,
+                                        currentSelection.size,
+                                    )
+                                    Button(
+                                        onClick = { onMove(currentSelection.toList()) },
+                                        enabled = currentSelection.isNotEmpty(),
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .height(38.dp)
+                                            .testTag("batch-move-button")
+                                            .semantics { contentDescription = moveDescription },
+                                    ) {
+                                        Icon(FlowlynxIcons.DriveFileMove, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Move", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        val ids = currentSelection.toList()
+                                        selecting = false
+                                        selection = emptySet()
+                                        mutate { onBatchClose(ids) }
+                                    },
+                                    enabled = currentSelection.isNotEmpty(),
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                    ),
+                                    modifier = Modifier
+                                        .height(38.dp)
+                                        .testTag("batch-close-button")
+                                        .semantics { contentDescription = "Close ${currentSelection.size} selected tabs" },
+                                ) {
+                                    Icon(FlowlynxIcons.Delete, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Close", style = MaterialTheme.typography.labelMedium)
+                                }
                             }
                         }
                     }
                 }
             } else {
-                // Bottom-anchored Workspace Dock: sliding indicator, wash, private pills/entry.
+                // V4 Bottom Zen Workspace Dock: Named pills + smooth rounded pill indicator + New Workspace / New Tab footer
                 Column(
                     Modifier.fillMaxWidth().navigationBarsPadding().onSizeChanged { dockHeight = it.height }
-                        .padding(top = 8.dp, bottom = 4.dp).testTag("workspace-dock"),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                        .padding(horizontal = 16.dp).padding(top = 6.dp, bottom = 14.dp).testTag("workspace-dock"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    val indicatorColor = MaterialTheme.colorScheme.primary
                     Box(Modifier.fillMaxWidth().clipToBounds()) {
+                        // Zero-relayout GPU-drawn active workspace pill indicator.
                         Box(
-                            Modifier.align(Alignment.CenterStart).width(1.dp).height(activePillHeightDp)
-                                .graphicsLayer {
-                                    transformOrigin = TransformOrigin(0f, 0.5f)
-                                    translationX = indicatorX.value
-                                    scaleX = indicatorScale.value
-                                    alpha = if (activePillSlot != null && indicatorScale.value > 0f) 1f else 0f
+                            Modifier
+                                .align(Alignment.CenterStart)
+                                .fillMaxWidth()
+                                .height(activePillHeightDp)
+                                .drawBehind {
+                                    val w = (indicatorScale.value * indicatorBasePx).coerceAtLeast(0f)
+                                    if (activePillSlot != null && w > 0.5f) {
+                                        val h = size.height
+                                        val radius = h / 2f
+                                        drawRoundRect(
+                                            color = indicatorColor,
+                                            topLeft = Offset(indicatorX.value, 0f),
+                                            size = Size(w, h),
+                                            cornerRadius = CornerRadius(radius, radius),
+                                        )
+                                    }
                                 }
-                                .background(MaterialTheme.colorScheme.primary, CircleShape)
                                 .testTag("workspace-dock-indicator"),
                         )
                         LazyRow(
                             Modifier.fillMaxWidth().testTag("compact-workspace-selector"),
                             state = selectorState,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                            contentPadding = PaddingValues(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = 2.dp),
                         ) {
                             items(visibleWorkspaces, key = { it.id }) { ws ->
                                 val chosen = ws.id == workspaceId
@@ -1338,7 +1715,7 @@ fun CompactTabOverview(
                                     contentColor = when {
                                         isDropHovered -> MaterialTheme.colorScheme.onPrimaryContainer
                                         chosen -> MaterialTheme.colorScheme.onPrimary
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        else -> MaterialTheme.colorScheme.onSurface
                                     },
                                     border = when {
                                         isDropHovered -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
@@ -1346,8 +1723,9 @@ fun CompactTabOverview(
                                         else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                                     },
                                 ) {
-                                    Box(
-                                        Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    Row(
+                                        Modifier
+                                            .height(40.dp)
                                             .onGloballyPositioned { coords ->
                                                 pillBounds[ws.id.toString()] = coords.boundsInRoot()
                                                 if (chosen && coords.size.height > 0) {
@@ -1369,10 +1747,43 @@ fun CompactTabOverview(
                                                 contentDescription = a11y
                                                 selected = chosen
                                             }
-                                            .padding(horizontal = 12.dp),
-                                        contentAlignment = Alignment.Center,
+                                            .padding(horizontal = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                                     ) {
-                                        Text("${if (ws.isPrivate) "🔒 " else ""}${ws.emoji.ifBlank { "◈" }}")
+                                        Icon(
+                                            imageVector = FlowlynxIcons.workspaceIcon(ws.emoji, ws.isPrivate),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = ws.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (chosen) {
+                                                MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.2f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerHighest
+                                            },
+                                        ) {
+                                            Text(
+                                                text = ws.visibleCount().toString(),
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    letterSpacing = 0.sp,
+                                                ),
+                                                color = if (chosen) {
+                                                    MaterialTheme.colorScheme.onPrimary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1384,8 +1795,9 @@ fun CompactTabOverview(
                                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     ) {
-                                        Box(
-                                            Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        Row(
+                                            Modifier
+                                                .height(40.dp)
                                                 .onGloballyPositioned { coords ->
                                                     pillBounds["__private_entry__"] = coords.boundsInRoot()
                                                 }
@@ -1401,32 +1813,85 @@ fun CompactTabOverview(
                                                     onLongClick = { if (interactive) onCreatePrivateWorkspace() },
                                                 )
                                                 .semantics { contentDescription = "Private"; selected = false }
-                                                .padding(horizontal = 12.dp),
-                                            contentAlignment = Alignment.Center,
+                                                .padding(horizontal = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            ) {
-                                                Text("🔒")
-                                                Text("Private")
-                                            }
+                                            Icon(
+                                                imageVector = FlowlynxIcons.ShieldLock,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                "Private",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                    FlowRow(
-                        Modifier.fillMaxWidth().padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TextButton(
+                        Surface(
                             onClick = { if (interactive) onManage(true) },
-                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier
+                                .height(44.dp)
                                 .semantics { contentDescription = "Create workspace" },
-                        ) { Text("Create workspace") }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Icon(
+                                    imageVector = FlowlynxIcons.CreateNewFolder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    "New Workspace",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = onNew,
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.height(44.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 20.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = FlowlynxIcons.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    if (isPrivate) "New Private Tab" else "New Tab",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontFamily = OutfitFontFamily,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    ),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
                 }
             }

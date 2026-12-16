@@ -5,6 +5,8 @@ import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
@@ -21,6 +23,11 @@ internal object OverviewMotion {
     const val SPRING_DAMPING_RATIO = 0.78f
     const val SPRING_STIFFNESS = Spring.StiffnessMediumLow
 
+    /** Material 3 Emphasized curves for silky, non-bouncy spatial transitions. */
+    val EMPHASIZED_DECELERATE: Easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+    val EMPHASIZED_ACCELERATE: Easing = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
+    val STANDARD_EASING: Easing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+
     /** Upward Phone scrub geometry: p = (upDp - 10) / 210, clamped 0..1. */
     const val SCRUB_START_DP = 10f
     const val SCRUB_RANGE_DP = 210f
@@ -35,6 +42,18 @@ internal object OverviewMotion {
     fun spatialSpring(): SpringSpec<Float> = spring(
         dampingRatio = SPRING_DAMPING_RATIO,
         stiffness = SPRING_STIFFNESS,
+    )
+
+    /** Near-critically damped smooth spring for hero & sheet transitions (zero overshoot stutter). */
+    fun smoothSpring(): SpringSpec<Float> = spring(
+        dampingRatio = 0.90f,
+        stiffness = 480f,
+    )
+
+    /** Responsive snappy spring for micro-interactions (dock pill, bubble snap, card settle). */
+    fun snappySpring(): SpringSpec<Float> = spring(
+        dampingRatio = 0.88f,
+        stiffness = 560f,
     )
 
     /** Clamp progress into 0..1; non-finite input falls back to the page end. */

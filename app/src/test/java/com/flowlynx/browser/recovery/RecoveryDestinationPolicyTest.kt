@@ -63,6 +63,28 @@ class RecoveryDestinationPolicyTest {
         assertNotNull(RecoveryDestinationPolicy.eligibleSearch(google("a".repeat(31))))
     }
 
+    @Test fun canonicalizesRealWorldDuckDuckGoAndGoogleSearchUrlsWithUiParams() {
+        assertEquals(
+            "https://duckduckgo.com/?q=Wikipedia",
+            RecoveryDestinationPolicy.eligibleSearch("https://duckduckgo.com/?q=Wikipedia&t=h_&ia=web"),
+        )
+        assertEquals(
+            "https://duckduckgo.com/?q=Wikipedia",
+            RecoveryDestinationPolicy.eligibleSearch("https://duckduckgo.com/?t=ffab&q=Wikipedia&ia=web"),
+        )
+        assertEquals(
+            "https://www.google.com/search?q=Wikipedia",
+            RecoveryDestinationPolicy.eligibleSearch("https://www.google.com/search?q=Wikipedia&ie=UTF-8&hl=en&sourceid=chrome"),
+        )
+        // Switching from clean omnibox search to DDG's redirected UI URL stays same search authority.
+        assertFalse(
+            RecoveryDestinationPolicy.requiresAuthorityInvalidation(
+                "https://duckduckgo.com/?q=Wikipedia",
+                "https://duckduckgo.com/?q=Wikipedia&t=h_&ia=web",
+            ),
+        )
+    }
+
     @Test fun recognizableSecretVariantsNeverRetainSearchTerms() {
         for (term in listOf(
             "https%3A%2F%2Fexample.com", "http%3A+%2F%2Fexample.com", "www.example.com", "person%40example.com",

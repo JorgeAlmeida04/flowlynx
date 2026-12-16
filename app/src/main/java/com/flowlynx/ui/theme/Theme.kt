@@ -6,8 +6,10 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -179,18 +181,23 @@ fun PrivateModeBadge(
         shape = CircleShape,
         color = PrivateObsidianPrimaryContainer,
         contentColor = PrivateObsidianOnPrimaryContainer,
-        border = BorderStroke(1.dp, PrivateObsidianOutlineVariant),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Icon(
+                imageVector = FlowlynxIcons.ShieldLock,
+                contentDescription = null,
+                tint = PrivateObsidianOnPrimaryContainer,
+                modifier = Modifier.size(12.dp),
+            )
             Text(
-                text = "🔒 $label",
-                style = FlowlynxMonoStyle.copy(
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.6.sp,
+                text = label.uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.8.sp,
                 ),
                 color = PrivateObsidianOnPrimaryContainer,
                 maxLines = 1,

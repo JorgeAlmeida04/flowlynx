@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.flowlynx.browser.storage.AppPreferences
+import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -489,18 +491,14 @@ fun CompactChrome(
         val paneWidthPx = with(density) { maxWidth.toPx() }
         val paneHeightPx = with(density) { maxHeight.toPx() }
 
-        val spatialSpring = remember {
-            spring<Float>(
-                dampingRatio = BubbleGeometry.SPATIAL_SPRING_DAMPING,
-                stiffness = Spring.StiffnessMediumLow,
-            )
-        }
-        val animatedMorph by animateFloatAsState(
+        val spatialSpring = remember { OverviewMotion.snappySpring() }
+        val animatedMorphState = animateFloatAsState(
             targetValue = if (hidden) 1f else 0f,
             animationSpec = spatialSpring,
             label = "compact-chrome-morph",
         )
-        val morphProgress = if (motionEnabled) animatedMorph else if (hidden) 1f else 0f
+        fun currentMorphProgress(): Float =
+            if (motionEnabled) animatedMorphState.value else if (hidden) 1f else 0f
 
         var freeBubbleXPx by remember { mutableStateOf<Float?>(null) }
         var lastLocalPersistedSide by remember { mutableStateOf(handleSide) }
@@ -643,7 +641,9 @@ fun CompactChrome(
         }
 
         // Layer 1: Phone Pill / Wide Rail (compositor-only morph toward bubble center).
-        val showBarLayer = !hidden || (motionEnabled && morphProgress < 0.99f)
+        val showBarLayer by remember(hidden, motionEnabled) {
+            derivedStateOf { !hidden || (motionEnabled && animatedMorphState.value < 0.99f) }
+        }
         if (showBarLayer) {
             val barModifier = Modifier
                 .onGloballyPositioned { coords ->
@@ -656,19 +656,20 @@ fun CompactChrome(
                     }
                 }
                 .graphicsLayer {
-                    val p = morphProgress
+                    val p = currentMorphProgress()
                     translationX = morphVector.dxPx * p
                     translationY = morphVector.dyPx * p
                     scaleX = lerp(1f, morphVector.scaleX, p).coerceAtLeast(0.05f)
                     scaleY = lerp(1f, morphVector.scaleY, p).coerceAtLeast(0.05f)
                     alpha = (1f - p).coerceIn(0f, 1f)
-                    clip = true
                 }
             barContent(barModifier, !hidden)
         }
 
         // Layer 2: 56dp Movable Expand Bubble (springs in from bar vector, tracks drag via graphicsLayer).
-        val showBubbleLayer = hidden || (motionEnabled && morphProgress > 0.01f)
+        val showBubbleLayer by remember(hidden, motionEnabled) {
+            derivedStateOf { hidden || (motionEnabled && animatedMorphState.value > 0.01f) }
+        }
         if (showBubbleLayer) {
             MovableExpandBubble(
                 wide = wide,
@@ -678,7 +679,7 @@ fun CompactChrome(
                 magneticSnap = magneticSnap,
                 motionEnabled = motionEnabled,
                 visible = hidden,
-                morphProgress = morphProgress,
+                morphProgress = currentMorphProgress(),
                 morphVector = morphVector,
                 bubblePos = clampedBubblePos,
                 bubbleSizePx = bubbleSizePx,

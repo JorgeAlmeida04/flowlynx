@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -27,6 +28,8 @@ import com.flowlynx.browser.panels.ExpressiveSegmentedPills
 import com.flowlynx.browser.panels.ExpressiveSwitchRow
 import com.flowlynx.browser.panels.ExpressiveTonalCard
 import com.flowlynx.browser.storage.AppPreferences
+import com.flowlynx.browser.toolbar.CompactHandle
+import kotlin.math.roundToInt
 
 /**
  * CAP-7 Material 3 Expressive Settings panel.
@@ -258,7 +261,6 @@ fun SettingsPanel(
                 cornerRadius = 26.dp,
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                borderColor = MaterialTheme.colorScheme.outlineVariant,
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -289,6 +291,77 @@ fun SettingsPanel(
                     ExpressiveMonoBadge(text = "M3 Expressive", highlighted = false)
                 }
             }
+        }
+    }
+}
+
+/**
+ * V4 Compose sub-page for Movable Bubble / Handle edge and vertical position.
+ * Replaces the legacy modal AlertDialog so editing happens smoothly inside Settings.
+ */
+@Composable
+fun HandlePositionSettingsContent(
+    side: String,
+    heightFraction: Float,
+    onSideChange: (String) -> Unit,
+    onHeightChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val sideOptions = listOf(
+        AppPreferences.SIDE_RAIL_LEFT to stringResource(R.string.handle_position_left_edge),
+        AppPreferences.SIDE_RAIL_RIGHT to stringResource(R.string.handle_position_right_edge),
+    )
+    val clampedHeight = CompactHandle.height(heightFraction)
+    ExpressiveTonalCard(
+        modifier = modifier.testTag("settings-handle-position-card"),
+        cornerRadius = 26.dp,
+        verticalSpacing = 14.dp,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Docked edge",
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            ExpressiveSegmentedPills(
+                options = sideOptions,
+                selected = if (side == AppPreferences.SIDE_RAIL_LEFT) {
+                    AppPreferences.SIDE_RAIL_LEFT
+                } else {
+                    AppPreferences.SIDE_RAIL_RIGHT
+                },
+                onSelect = onSideChange,
+                testTagPrefix = "handle-edge",
+            )
+        }
+        ExpressiveCardDivider()
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Vertical height",
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                ExpressiveMonoBadge(
+                    text = "${(clampedHeight * 100f).roundToInt()}%",
+                    highlighted = true,
+                )
+            }
+            Text(
+                text = "Lower values sit near the top edge; higher values sit near the thumb zone.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Slider(
+                value = clampedHeight,
+                onValueChange = { onHeightChange(CompactHandle.height(it)) },
+                valueRange = 0f..1f,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

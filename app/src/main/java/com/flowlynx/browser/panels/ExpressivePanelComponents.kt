@@ -1,6 +1,7 @@
 package com.flowlynx.browser.panels
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +22,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -46,8 +48,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
+import com.flowlynx.ui.theme.FlowlynxIcons
 import com.flowlynx.ui.theme.FlowlynxMonoStyle
 import com.flowlynx.ui.theme.PrivateModeBadge
 
@@ -98,11 +102,14 @@ fun ExpressivePanelEntry(
 ) {
     val motionEnabled = rememberOverviewMotionEnabled()
     val progress = remember { Animatable(if (motionEnabled) 0f else 1f) }
-    val enterOffsetPx = with(LocalDensity.current) { 18.dp.toPx() }
+    val enterOffsetPx = with(LocalDensity.current) { 8.dp.toPx() }
     LaunchedEffect(motionEnabled) {
         if (motionEnabled) {
             if (progress.value < 1f) {
-                progress.animateTo(1f, OverviewMotion.spatialSpring())
+                progress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 200, easing = OverviewMotion.EMPHASIZED_DECELERATE),
+                )
             }
         } else {
             progress.snapTo(1f)
@@ -139,33 +146,26 @@ fun ExpressivePanelHeader(
     backTestTag: String? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
-    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val resolvedBackGlyph = when {
-        backGlyph != "←" -> backGlyph
-        rtl -> "→"
-        else -> backGlyph
-    }
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().padding(bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Surface(
             modifier = Modifier
-                .size(48.dp)
+                .size(40.dp)
                 .then(if (backTestTag != null) Modifier.testTag(backTestTag) else Modifier)
                 .clickable(role = Role.Button, onClick = onBack)
                 .semantics { contentDescription = backContentDescription },
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = MaterialTheme.colorScheme.onSurface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Text(
-                    text = resolvedBackGlyph,
-                    modifier = Modifier.clearAndSetSemantics {},
-                    style = MaterialTheme.typography.titleMedium,
+                Icon(
+                    imageVector = if (backGlyph == "×") FlowlynxIcons.Close else FlowlynxIcons.ArrowBack,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp).clearAndSetSemantics {},
                 )
             }
         }
@@ -214,23 +214,26 @@ fun ExpressiveSectionLabel(
     modifier: Modifier = Modifier,
 ) {
     Text(
-        text = text,
-        modifier = modifier.padding(horizontal = 4.dp),
-        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+        text = text.uppercase(),
+        modifier = modifier.padding(horizontal = 6.dp),
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 0.9.sp,
+        ),
         color = MaterialTheme.colorScheme.primary,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
 }
 
-/** Opaque V4 tonal card (`26dp` default corner radius) with `1dp` `outlineVariant` border. */
+/** Opaque V4 tonal card (`26dp` default corner radius) on `surface`. */
 @Composable
 fun ExpressiveTonalCard(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 26.dp,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
-    borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
+    borderColor: Color? = null,
     contentPaddingHorizontal: Dp = 16.dp,
     contentPaddingVertical: Dp = 14.dp,
     verticalSpacing: Dp = 10.dp,
@@ -241,7 +244,7 @@ fun ExpressiveTonalCard(
         shape = RoundedCornerShape(cornerRadius),
         color = containerColor,
         contentColor = contentColor,
-        border = BorderStroke(1.dp, borderColor),
+        border = borderColor?.let { BorderStroke(1.dp, it) },
     ) {
         Column(
             modifier = Modifier
@@ -259,7 +262,7 @@ fun ExpressiveCardDivider(modifier: Modifier = Modifier) {
     HorizontalDivider(
         modifier = modifier.fillMaxWidth(),
         thickness = 1.dp,
-        color = MaterialTheme.colorScheme.outlineVariant,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
     )
 }
 
@@ -385,7 +388,6 @@ fun ExpressiveActionRow(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Text(
                     text = valueBadge,
@@ -397,12 +399,11 @@ fun ExpressiveActionRow(
             }
         }
         if (trailingChevron) {
-            val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-            Text(
-                text = if (rtl) "‹" else "›",
-                modifier = Modifier.clearAndSetSemantics {},
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha),
+            Icon(
+                imageVector = FlowlynxIcons.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha * 0.7f),
+                modifier = Modifier.size(19.dp).clearAndSetSemantics {},
             )
         }
     }
@@ -428,14 +429,10 @@ fun ExpressiveMonoBadge(
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
-        border = BorderStroke(
-            1.dp,
-            if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-        ),
     ) {
         Text(
             text = text,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
             style = FlowlynxMonoStyle.copy(fontWeight = FontWeight.Bold),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -444,8 +441,8 @@ fun ExpressiveMonoBadge(
 }
 
 /**
- * Opaque segmented choice pills (`>=48dp` targets, `selectableGroup`) for
- * mutually exclusive options like Theme Mode (`System` / `Light` / `Dark`).
+ * Opaque segmented choice pills (`selectableGroup`) for mutually exclusive
+ * options like Theme Mode (`System` / `Light` / `Dark`).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -467,24 +464,19 @@ fun <T> ExpressiveSegmentedPills(
         for ((value, label) in options) {
             val isSelected = value == selected
             val containerColor = if (isSelected) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerHighest
-            }
-            val contentColor = if (isSelected) {
-                MaterialTheme.colorScheme.onPrimaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            }
-            val borderColor = if (isSelected) {
                 MaterialTheme.colorScheme.primary
             } else {
-                MaterialTheme.colorScheme.outlineVariant
+                MaterialTheme.colorScheme.surfaceContainerLow
+            }
+            val contentColor = if (isSelected) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
             }
             val effectiveContent = if (enabled) contentColor else contentColor.copy(alpha = 0.45f)
             Surface(
                 modifier = Modifier
-                    .heightIn(min = 48.dp)
+                    .heightIn(min = 40.dp)
                     .then(
                         if (testTagPrefix != null) {
                             Modifier.testTag("$testTagPrefix-${value.toString().lowercase()}")
@@ -501,14 +493,13 @@ fun <T> ExpressiveSegmentedPills(
                 shape = CircleShape,
                 color = containerColor,
                 contentColor = effectiveContent,
-                border = BorderStroke(1.dp, borderColor),
             ) {
                 Box(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (isSelected) "✓ $label" else label,
+                        text = label,
                         style = MaterialTheme.typography.labelLarge,
                         color = effectiveContent,
                         maxLines = 1,

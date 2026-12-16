@@ -2,9 +2,19 @@ package com.flowlynx.browser.toolbar
 
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -104,7 +114,9 @@ import com.flowlynx.R
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
+import com.flowlynx.ui.theme.FlowlynxIcons
 import com.flowlynx.ui.theme.FlowlynxMonoStyle
+import com.flowlynx.ui.theme.OutfitFontFamily
 import com.flowlynx.ui.theme.LocalFlowlynxRadii
 import kotlin.math.abs
 
@@ -583,7 +595,21 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shadowElevation = 6.dp,
     ) {
-        if (state.expanded) {
+        AnimatedContent(
+            targetState = state.expanded,
+            transitionSpec = {
+                if (!motionEnabled) {
+                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                } else {
+                    (fadeIn(tween(190, easing = OverviewMotion.EMPHASIZED_DECELERATE)) +
+                        scaleIn(tween(190, easing = OverviewMotion.EMPHASIZED_DECELERATE), initialScale = 0.96f)) togetherWith
+                        (fadeOut(tween(120, easing = OverviewMotion.EMPHASIZED_ACCELERATE)) +
+                            scaleOut(tween(120, easing = OverviewMotion.EMPHASIZED_ACCELERATE), targetScale = 0.98f))
+                }
+            },
+            label = "phone-pill-omnibox",
+        ) { isExpanded ->
+        if (isExpanded) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -642,14 +668,14 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 4.dp, start = 4.dp, end = 4.dp),
+                    .padding(top = 6.dp, bottom = 7.dp, start = 8.dp, end = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 // Top drag handle bar
                 Box(
                     modifier = Modifier
                         .testTag(ChromeTestTags.DRAG_BAR)
-                        .padding(bottom = 2.dp)
+                        .padding(bottom = 5.dp)
                         .size(width = 36.dp, height = 4.dp)
                         .background(
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
@@ -661,12 +687,12 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                         .fillMaxWidth()
                         .then(if (narrowPane) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     // 1. Back
                     HistoryNavButton(
                         tag = ChromeTestTags.BTN_BACK,
-                        icon = ChromeIcons.ArrowBack,
+                        icon = FlowlynxIcons.ArrowBack,
                         description = stringResource(R.string.tooltip_back_history),
                         historyActionLabel = historyLabel,
                         canGo = state.canGoBack,
@@ -675,13 +701,13 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                         onClick = callbacks.onBackClick,
                         onLongPress = callbacks.onBackLongPress,
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(width = 36.dp, height = 40.dp)
                             .recordRectInBar(barRootOrigin) { buttonRects["back"] = it },
                     )
                     // 2. Forward
                     HistoryNavButton(
                         tag = ChromeTestTags.BTN_FORWARD,
-                        icon = ChromeIcons.ArrowForward,
+                        icon = FlowlynxIcons.ArrowForward,
                         description = stringResource(R.string.tooltip_forward_history),
                         historyActionLabel = historyLabel,
                         canGo = state.canGoForward,
@@ -690,21 +716,20 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                         onClick = callbacks.onForwardClick,
                         onLongPress = callbacks.onForwardLongPress,
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(width = 36.dp, height = 40.dp)
                             .recordRectInBar(barRootOrigin) { buttonRects["forward"] = it },
                     )
                     // 3. URL Pill + inline lock/shield security icon + volatile scrub preview
                     val urlPillModifier = if (narrowPane) {
-                        Modifier.widthIn(min = 112.dp).height(48.dp)
+                        Modifier.widthIn(min = 124.dp).height(40.dp)
                     } else {
-                        Modifier.weight(1f).widthIn(min = 48.dp).height(48.dp)
+                        Modifier.weight(1f).widthIn(min = 80.dp).height(40.dp)
                     }
                     Surface(
                         modifier = urlPillModifier
                             .recordRectInBar(barRootOrigin) { pillRectInBar = it },
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         Box(
                             modifier = Modifier.fillMaxSize(),
@@ -713,14 +738,15 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                             Row(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(horizontal = 4.dp),
+                                    .padding(start = 6.dp, end = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 // Inline security/shield-lock target
                                 Box(
                                     modifier = Modifier
                                         .testTag(ChromeTestTags.BTN_SECURITY)
-                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                        .size(width = 30.dp, height = 40.dp)
                                         .clickable(
                                             enabled = actionsEnabled,
                                             role = Role.Button,
@@ -731,11 +757,27 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    SecurityGlyphIcon(
-                                        isPrivate = state.isPrivate,
-                                        lockState = lockState,
-                                        isEditor = false,
-                                    )
+                                    if (state.isPrivate) {
+                                        Icon(
+                                            imageVector = FlowlynxIcons.ShieldLock,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    } else if (state.url.isBlank()) {
+                                        Icon(
+                                            imageVector = FlowlynxIcons.Search,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    } else {
+                                        SecurityGlyphIcon(
+                                            isPrivate = false,
+                                            lockState = lockState,
+                                            isEditor = false,
+                                        )
+                                    }
                                 }
                                 // Domain capsule click area
                                 Box(
@@ -762,8 +804,7 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                                                     true
                                                 },
                                             )
-                                        }
-                                        .padding(end = 10.dp),
+                                        },
                                     contentAlignment = Alignment.CenterStart,
                                 ) {
                                     Text(
@@ -828,7 +869,7 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                         onPreviousWorkspace = callbacks.onPreviousWorkspace,
                         onNextWorkspace = callbacks.onNextWorkspace,
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(width = 40.dp, height = 40.dp)
                             .recordRectInBar(barRootOrigin) { buttonRects["tabs"] = it },
                     )
                     // 5. Overflow Menu
@@ -839,18 +880,19 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                         onClick = callbacks.onMenuClick,
                         focusRequester = menuFocus,
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(width = 36.dp, height = 40.dp)
                             .recordRectInBar(barRootOrigin) { buttonRects["menu"] = it },
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_menu),
+                            imageVector = FlowlynxIcons.MoreVert,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(21.dp),
                         )
                     }
                 }
             }
+        }
         }
     }
 }
@@ -1003,10 +1045,10 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = ChromeIcons.DragHandle,
+                    imageVector = FlowlynxIcons.DragIndicator,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(19.dp),
                 )
             }
 
@@ -1014,7 +1056,7 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
             Surface(
                 modifier = Modifier
                     .testTag(ChromeTestTags.BTN_RAIL_SWAP)
-                    .size(width = 48.dp, height = 48.dp)
+                    .size(width = 40.dp, height = 34.dp)
                     .clickable(
                         enabled = actionsEnabled,
                         role = Role.Button,
@@ -1036,7 +1078,7 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = ChromeIcons.SwapHoriz,
+                        imageVector = FlowlynxIcons.SwapHoriz,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
@@ -1046,7 +1088,7 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
             // 3. Back & Forward
             HistoryNavButton(
                 tag = ChromeTestTags.BTN_BACK,
-                icon = ChromeIcons.ArrowBack,
+                icon = FlowlynxIcons.ArrowBack,
                 description = stringResource(R.string.tooltip_back_history),
                 historyActionLabel = historyLabel,
                 canGo = state.canGoBack,
@@ -1054,11 +1096,11 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
                 focusRequester = backFocus,
                 onClick = callbacks.onBackClick,
                 onLongPress = callbacks.onBackLongPress,
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(width = 44.dp, height = 38.dp),
             )
             HistoryNavButton(
                 tag = ChromeTestTags.BTN_FORWARD,
-                icon = ChromeIcons.ArrowForward,
+                icon = FlowlynxIcons.ArrowForward,
                 description = stringResource(R.string.tooltip_forward_history),
                 historyActionLabel = historyLabel,
                 canGo = state.canGoForward,
@@ -1066,7 +1108,7 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
                 focusRequester = forwardFocus,
                 onClick = callbacks.onForwardClick,
                 onLongPress = callbacks.onForwardLongPress,
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(width = 44.dp, height = 38.dp),
             )
 
             // 4. Vertical -90° Rotated Domain Capsule
@@ -1099,11 +1141,27 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        SecurityGlyphIcon(
-                            isPrivate = state.isPrivate,
-                            lockState = lockState,
-                            isEditor = false,
-                        )
+                        if (state.isPrivate) {
+                            Icon(
+                                imageVector = FlowlynxIcons.ShieldLock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        } else if (state.url.isBlank()) {
+                            Icon(
+                                imageVector = FlowlynxIcons.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        } else {
+                            SecurityGlyphIcon(
+                                isPrivate = false,
+                                lockState = lockState,
+                                isEditor = false,
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -1190,9 +1248,9 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.ic_extension),
+                        imageVector = FlowlynxIcons.Extension,
                         contentDescription = null,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                     if (state.extensionCount > 0) {
                         Text(
@@ -1217,7 +1275,7 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
                 modifier = Modifier.size(48.dp),
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_menu),
+                    imageVector = FlowlynxIcons.MoreVert,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(22.dp),
@@ -1227,20 +1285,42 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
     }
 
     // Horizontal Omnibox Popout beside the Wide Rail (<=350dp, <=74% width, Copy + Close)
-    if (state.expanded && interactive) {
-        val railClearanceDp = BubbleGeometry.WIDE_RAIL_WIDTH_DP + BubbleGeometry.WIDE_RAIL_INSET_DP + 10f
-        val popoutWidth = BubbleGeometry.omniboxPopoutWidthDp(maxWidth.value).dp
-            .coerceAtMost((maxWidth - (railClearanceDp + 12f).dp).coerceAtLeast(160.dp))
-        val popoutAlignment = if (state.railRight) AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft
-        val popoutPadding = if (state.railRight) {
-            Modifier.padding(end = railClearanceDp.dp, start = 12.dp)
+    val wideMotionEnabled = rememberOverviewMotionEnabled()
+    val railClearanceDp = BubbleGeometry.WIDE_RAIL_WIDTH_DP + BubbleGeometry.WIDE_RAIL_INSET_DP + 10f
+    val popoutWidth = BubbleGeometry.omniboxPopoutWidthDp(maxWidth.value).dp
+        .coerceAtMost((maxWidth - (railClearanceDp + 12f).dp).coerceAtLeast(160.dp))
+    val popoutAlignment = if (state.railRight) AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft
+    val popoutPadding = if (state.railRight) {
+        Modifier.padding(end = railClearanceDp.dp, start = 12.dp)
+    } else {
+        Modifier.padding(start = railClearanceDp.dp, end = 12.dp)
+    }
+    AnimatedVisibility(
+        visible = state.expanded && interactive,
+        modifier = Modifier
+            .align(popoutAlignment)
+            .then(popoutPadding),
+        enter = if (wideMotionEnabled) {
+            fadeIn(tween(200, easing = OverviewMotion.EMPHASIZED_DECELERATE)) +
+                slideInHorizontally(
+                    animationSpec = tween(220, easing = OverviewMotion.EMPHASIZED_DECELERATE),
+                    initialOffsetX = { if (state.railRight) it / 4 else -it / 4 },
+                )
         } else {
-            Modifier.padding(start = railClearanceDp.dp, end = 12.dp)
-        }
+            fadeIn(tween(0))
+        },
+        exit = if (wideMotionEnabled) {
+            fadeOut(tween(140, easing = OverviewMotion.EMPHASIZED_ACCELERATE)) +
+                slideOutHorizontally(
+                    animationSpec = tween(150, easing = OverviewMotion.EMPHASIZED_ACCELERATE),
+                    targetOffsetX = { if (state.railRight) it / 5 else -it / 5 },
+                )
+        } else {
+            fadeOut(tween(0))
+        },
+    ) {
         Surface(
             modifier = Modifier
-                .align(popoutAlignment)
-                .then(popoutPadding)
                 .width(popoutWidth)
                 .heightIn(min = 56.dp)
                 .testTag(ChromeTestTags.OMNIBOX_POPOUT),
@@ -1455,7 +1535,6 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
                 scaleX = morphScale * dragScale
                 scaleY = morphScale * dragScale
                 alpha = morphProgress.coerceIn(0f, 1f)
-                clip = true
             }
             .size(BubbleGeometry.BUBBLE_SIZE_DP.dp)
             .testTag(ChromeTestTags.BUBBLE)
@@ -1488,16 +1567,16 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
             }
             .then(interactiveModifier),
         shape = RoundedCornerShape(radii.bubble),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 6.dp,
+        color = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
+        border = BorderStroke(2.dp, MaterialTheme.colorScheme.primaryContainer),
+        shadowElevation = 8.dp,
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
-                imageVector = ChromeIcons.ArrowUpward,
+                imageVector = FlowlynxIcons.ArrowUpward,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                tint = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier
                     .size(26.dp)
                     .graphicsLayer { rotationZ = arrowDegrees },
@@ -1636,16 +1715,27 @@ private fun TabsCountButton(
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            modifier = Modifier.size(width = 40.dp, height = 36.dp),
+            modifier = Modifier.size(width = 40.dp, height = 40.dp),
             shape = RoundedCornerShape(cornerRadius),
             color = MaterialTheme.colorScheme.primaryContainer,
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize()) {
                 Text(
                     text = count.toString(),
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                    modifier = Modifier.align(Alignment.Center),
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontFamily = OutfitFontFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                    ),
                     maxLines = 1,
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 6.dp, end = 6.dp)
+                        .size(6.dp)
+                        .background(MaterialTheme.colorScheme.primary, CircleShape),
                 )
             }
         }

@@ -17,8 +17,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -29,10 +32,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.tabs.TabsSheet
 import com.flowlynx.browser.toolbar.SafeChromeOverlay
+import com.flowlynx.ui.theme.FlowlynxIcons
 import com.flowlynx.ui.theme.FlowlynxMonoStyle
 import com.flowlynx.ui.theme.Flowlynx_Theme
 import com.flowlynx.ui.theme.LocalFlowlynxRadii
@@ -303,20 +308,59 @@ class BrowserSurfaceSheet(
 ) : BottomSheetDialogFragment() {
     private fun syncDialogSystemBars(win: android.view.Window?, resolvedDark: Boolean) {
         val window = win ?: return
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         val lightBars = !private && !resolvedDark
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = lightBars
             isAppearanceLightNavigationBars = lightBars
         }
+        if (fullHeight) {
+            val surfaceArgb = com.flowlynx.ui.theme.surfaceColorForTheme(theme, private, resolvedDark)
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(surfaceArgb))
+            window.decorView.setBackgroundColor(surfaceArgb)
+        } else {
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+            window.decorView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window.setDimAmount(0.42f)
+        }
     }
 
-    override fun onCreateDialog(savedInstanceState: Bundle?) = super.onCreateDialog(savedInstanceState).also {
-        if (private) it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        it.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    override fun onCreateDialog(savedInstanceState: Bundle?): android.app.Dialog {
         val systemDark = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val dialog = object : com.google.android.material.bottomsheet.BottomSheetDialog(requireContext(), getTheme()) {
+            override fun onAttachedToWindow() {
+                super.onAttachedToWindow()
+                val activeThemeMode = themeModeProvider?.invoke() ?: themeMode
+                val resolvedDark = resolveDarkTheme(activeThemeMode, systemDark)
+                syncDialogSystemBars(window, resolvedDark)
+                findViewById<android.view.View>(com.google.android.material.R.id.container)?.apply {
+                    fitsSystemWindows = false
+                    setPadding(0, 0, 0, 0)
+                }
+                findViewById<android.view.View>(com.google.android.material.R.id.coordinator)?.apply {
+                    fitsSystemWindows = false
+                    setPadding(0, 0, 0, 0)
+                }
+                findViewById<android.view.View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
+                    background = null
+                    setPadding(0, 0, 0, 0)
+                    androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(this, null)
+                }
+                window?.decorView?.post {
+                    if (isAdded) {
+                        val latestMode = themeModeProvider?.invoke() ?: themeMode
+                        syncDialogSystemBars(window, resolveDarkTheme(latestMode, systemDark))
+                    }
+                }
+            }
+        }
+        if (private) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         val activeThemeMode = themeModeProvider?.invoke() ?: themeMode
-        syncDialogSystemBars(it.window, resolveDarkTheme(activeThemeMode, systemDark))
+        syncDialogSystemBars(dialog.window, resolveDarkTheme(activeThemeMode, systemDark))
+        return dialog
     }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?) =
@@ -339,15 +383,30 @@ class BrowserSurfaceSheet(
                     extraExpressiveRadii = activeExtraRadii,
                 ) {
                     val radii = LocalFlowlynxRadii.current
-                    SafeChromeOverlay(preferRight = false, avoidIme = false) {
+                    if (fullHeight) {
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.surface,
+                        ) {
+                            SafeChromeOverlay(preferRight = false, avoidIme = false) {
+                                Column(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    content()
+                                }
+                            }
+                        }
+                    } else {
+                        // Compact modal drawer: wraps content height cleanly so the live webpage
+                        // or Start Screen stays visible and dimmed (unfocused) behind it.
                         Surface(
                             modifier = Modifier
-                                .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .then(
-                                    if (fullHeight) Modifier.fillMaxHeight()
-                                    else Modifier.heightIn(max = maxHeight * 0.92f),
-                                ),
+                                .wrapContentHeight(),
                             shape = RoundedCornerShape(topStart = radii.sheet, topEnd = radii.sheet),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -355,26 +414,28 @@ class BrowserSurfaceSheet(
                             Column(
                                 Modifier
                                     .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .nestedScroll(rememberNestedScrollInteropConnection())
                                     .verticalScroll(rememberScrollState())
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Box(
-                                    Modifier.fillMaxWidth().height(48.dp),
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable(
+                                            role = Role.Button,
+                                            onClick = { dismiss() },
+                                        )
+                                        .semantics { contentDescription = "Dismiss panel" }
+                                        .padding(vertical = 4.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    TextButton(
-                                        onClick = { dismiss() },
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .semantics { contentDescription = "Dismiss panel" },
-                                    ) {
-                                        Surface(
-                                            Modifier.size(36.dp, 4.dp),
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.outlineVariant,
-                                        ) {}
-                                    }
+                                    Surface(
+                                        Modifier.size(38.dp, 4.dp),
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                    ) {}
                                 }
                                 content()
                             }
@@ -386,15 +447,34 @@ class BrowserSurfaceSheet(
 
     override fun onStart() {
         super.onStart()
-        dialog?.findViewById<android.view.View>(com.google.android.material.R.id.design_bottom_sheet)
-            ?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        dialog?.findViewById<android.view.View>(com.google.android.material.R.id.container)?.fitsSystemWindows = false
+        dialog?.findViewById<android.view.View>(com.google.android.material.R.id.coordinator)?.fitsSystemWindows = false
+        dialog?.findViewById<android.view.View>(com.google.android.material.R.id.design_bottom_sheet)?.let { sheet ->
+            sheet.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            if (fullHeight) {
+                sheet.layoutParams = sheet.layoutParams.apply {
+                    width = ViewGroup.LayoutParams.MATCH_PARENT
+                    height = ViewGroup.LayoutParams.MATCH_PARENT
+                }
+            }
+        }
+        if (fullHeight) {
+            dialog?.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
         (dialog as? com.google.android.material.bottomsheet.BottomSheetDialog)?.behavior?.apply {
+            if (fullHeight) maxWidth = ViewGroup.LayoutParams.MATCH_PARENT
+            isDraggable = !fullHeight
             state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
             skipCollapsed = true
         }
         try {
             if (!OverviewMotion.enabled(requireContext())) {
                 dialog?.window?.setWindowAnimations(0)
+            } else {
+                dialog?.window?.setWindowAnimations(
+                    if (fullHeight) com.flowlynx.R.style.Animation_Flowlynx_Panel
+                    else com.flowlynx.R.style.Animation_Flowlynx_Drawer,
+                )
             }
         } catch (_: Exception) {
         }
@@ -414,6 +494,10 @@ fun ScopedMenuPanelRow(
     detail: String? = null,
     enabled: Boolean = true,
     destructive: Boolean = false,
+    highlighted: Boolean = false,
+    badgeAccent: Boolean = false,
+    leadingIcon: ImageVector? = null,
+    showChevron: Boolean = badge.isNullOrBlank(),
     contentDescriptionText: String = label,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -421,22 +505,26 @@ fun ScopedMenuPanelRow(
     val radii = LocalFlowlynxRadii.current
     val containerColor = when {
         destructive -> MaterialTheme.colorScheme.errorContainer
+        highlighted -> MaterialTheme.colorScheme.primaryContainer
         else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
     val contentColor = when {
         destructive -> MaterialTheme.colorScheme.onErrorContainer
+        highlighted -> MaterialTheme.colorScheme.onPrimaryContainer
         else -> MaterialTheme.colorScheme.onSurface
     }
-    val effectiveContent = if (enabled) contentColor else contentColor.copy(alpha = 0.42f)
+    val iconTint = when {
+        destructive -> MaterialTheme.colorScheme.onErrorContainer
+        highlighted -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val effectiveContent = if (enabled) contentColor else contentColor.copy(alpha = 0.4f)
+    val effectiveIcon = if (enabled) iconTint else iconTint.copy(alpha = 0.4f)
     val effectiveSubtle = if (enabled) {
         if (destructive) MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
         else MaterialTheme.colorScheme.onSurfaceVariant
     } else {
-        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
-    }
-    val borderColor = when {
-        destructive -> MaterialTheme.colorScheme.error.copy(alpha = if (enabled) 0.5f else 0.2f)
-        else -> MaterialTheme.colorScheme.outlineVariant
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
     }
     Surface(
         modifier = modifier
@@ -447,20 +535,27 @@ fun ScopedMenuPanelRow(
         shape = RoundedCornerShape(radii.actionRow),
         color = containerColor,
         contentColor = effectiveContent,
-        border = BorderStroke(1.dp, borderColor),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = effectiveIcon,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontWeight = if (destructive) FontWeight.SemiBold else FontWeight.Medium,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
                     ),
                     color = effectiveContent,
                     maxLines = 2,
@@ -479,16 +574,31 @@ fun ScopedMenuPanelRow(
             if (!badge.isNullOrBlank()) {
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    color = if (badgeAccent) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    },
+                    contentColor = if (badgeAccent) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                 ) {
                     Text(
                         text = badge,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        style = FlowlynxMonoStyle.copy(fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                         maxLines = 1,
                     )
                 }
+            } else if (showChevron) {
+                Icon(
+                    imageVector = FlowlynxIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = effectiveContent.copy(alpha = 0.6f),
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }
@@ -549,55 +659,78 @@ fun PageScopedMenu(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            Surface(
+                modifier = Modifier.size(34.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = FlowlynxIcons.workspaceIcon(workspaceEmoji, isPrivate),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
             Text(
-                text = "${workspaceEmoji.ifBlank { "◈" }} ${workspaceName.ifBlank { "Workspace" }}",
+                text = workspaceName.ifBlank { "Workspace" },
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             if (isPrivate) PrivateModeBadge()
-            IconButton(
+            Surface(
                 onClick = onCloseMenu,
                 modifier = Modifier
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .size(36.dp)
                     .testTag("page-menu-close")
                     .semantics { contentDescription = "Close menu" },
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
-                Text("×", style = MaterialTheme.typography.titleMedium)
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = FlowlynxIcons.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
 
-        Text(
-            text = "Quick actions",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             for (item in model.quickActions) {
-                val tileBg = if (item.active) {
+                val isPrivateTile = item.id == ScopedMenus.PageQuickActionId.PRIVATE
+                val accentTile = item.active || isPrivateTile
+                val tileBg = if (accentTile) {
                     MaterialTheme.colorScheme.primaryContainer
                 } else {
                     MaterialTheme.colorScheme.surfaceContainerLow
                 }
-                val tileFg = if (item.active) {
+                val tileFg = if (accentTile) {
                     MaterialTheme.colorScheme.onPrimaryContainer
                 } else {
                     MaterialTheme.colorScheme.onSurface
                 }
-                val effectiveFg = if (item.enabled) tileFg else tileFg.copy(alpha = 0.42f)
-                val border = if (item.active) {
-                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-                } else {
-                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                val effectiveFg = if (item.enabled) tileFg else tileFg.copy(alpha = 0.38f)
+                val tileIcon = when (item.id) {
+                    ScopedMenus.PageQuickActionId.RELOAD -> FlowlynxIcons.Refresh
+                    ScopedMenus.PageQuickActionId.PIN -> FlowlynxIcons.PushPin
+                    ScopedMenus.PageQuickActionId.COPY_URL -> FlowlynxIcons.ContentCopy
+                    ScopedMenus.PageQuickActionId.PRIVATE -> FlowlynxIcons.ShieldLock
                 }
                 Surface(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 64.dp)
+                        .heightIn(min = 66.dp)
                         .testTag("page-quick-${item.id.name.lowercase()}")
                         .clickable(enabled = item.enabled, role = Role.Button) {
                             when (item.id) {
@@ -608,29 +741,31 @@ fun PageScopedMenu(
                             }
                         }
                         .semantics { contentDescription = item.contentDescription },
-                    shape = RoundedCornerShape(radii.actionRow),
+                    shape = RoundedCornerShape(20.dp),
                     color = tileBg,
                     contentColor = effectiveFg,
-                    border = border,
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                            .padding(horizontal = 6.dp, vertical = 11.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                        verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
                     ) {
-                        Text(
-                            text = item.iconGlyph,
-                            modifier = Modifier.clearAndSetSemantics {},
-                            style = MaterialTheme.typography.titleMedium,
-                            color = effectiveFg,
+                        Icon(
+                            imageVector = tileIcon,
+                            contentDescription = null,
+                            tint = effectiveFg,
+                            modifier = Modifier.size(20.dp).clearAndSetSemantics {},
                         )
                         Text(
                             text = item.label,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.sp,
+                            ),
                             color = effectiveFg,
-                            maxLines = 2,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
                         )
@@ -641,15 +776,24 @@ fun PageScopedMenu(
 
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             for (panel in model.panels) {
+                val panelIcon = when (panel.id) {
+                    ScopedMenus.PagePanelId.HISTORY -> FlowlynxIcons.History
+                    ScopedMenus.PagePanelId.EXTENSIONS -> FlowlynxIcons.Extension
+                    ScopedMenus.PagePanelId.MOVE_TAB -> FlowlynxIcons.DriveFileMove
+                    ScopedMenus.PagePanelId.SITE_SETTINGS -> FlowlynxIcons.Tune
+                    ScopedMenus.PagePanelId.SETTINGS -> FlowlynxIcons.Settings
+                }
                 ScopedMenuPanelRow(
                     label = panel.label,
                     badge = panel.badge,
                     detail = panel.detail,
                     enabled = panel.enabled,
                     destructive = panel.destructive,
+                    badgeAccent = panel.id == ScopedMenus.PagePanelId.EXTENSIONS,
+                    leadingIcon = panelIcon,
                     contentDescriptionText = panel.contentDescription,
                     modifier = Modifier.testTag("page-panel-${panel.id.name.lowercase()}"),
                     onClick = {
@@ -668,7 +812,7 @@ fun PageScopedMenu(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp)
+                .heightIn(min = 50.dp)
                 .testTag("page-desktop-site-row")
                 .toggleable(
                     value = model.desktopSiteChecked,
@@ -682,23 +826,32 @@ fun PageScopedMenu(
                 },
             shape = RoundedCornerShape(radii.actionRow),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Icon(
+                    imageVector = FlowlynxIcons.DesktopWindows,
+                    contentDescription = null,
+                    tint = if (model.desktopSiteEnabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                    },
+                    modifier = Modifier.size(20.dp),
+                )
                 Text(
                     text = "Desktop site",
                     modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
                     color = if (model.desktopSiteEnabled) {
                         MaterialTheme.colorScheme.onSurface
                     } else {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f)
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
                     },
                 )
                 Surface(
@@ -716,8 +869,8 @@ fun PageScopedMenu(
                 ) {
                     Text(
                         text = if (model.desktopSiteChecked) "ON" else "OFF",
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        style = FlowlynxMonoStyle.copy(fontWeight = FontWeight.Bold),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                     )
                 }
                 Switch(
@@ -789,31 +942,44 @@ fun OverviewScopedMenu(
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = model.headerTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                Text(
+                    text = model.headerTitle.uppercase(),
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ) {
                     Text(
                         text = model.countLabel,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        maxLines = 1,
                     )
                 }
-                if (isPrivate) PrivateModeBadge()
             }
 
             for (action in model.actions) {
+                val actionIcon = when (action.id) {
+                    ScopedMenus.OverviewActionId.SELECT_BATCH -> FlowlynxIcons.Checklist
+                    ScopedMenus.OverviewActionId.MANAGE_WORKSPACES -> FlowlynxIcons.Palette
+                    ScopedMenus.OverviewActionId.CLOSE_ALL -> FlowlynxIcons.DeleteSweep
+                }
                 ScopedMenuPanelRow(
                     label = action.label,
                     badge = action.badge,
                     detail = action.detail,
                     enabled = action.enabled,
                     destructive = action.destructive,
+                    highlighted = action.id == ScopedMenus.OverviewActionId.SELECT_BATCH,
+                    leadingIcon = actionIcon,
                     contentDescriptionText = action.contentDescription,
                     modifier = Modifier.testTag("overview-action-${action.id.name.lowercase()}"),
                     onClick = {
@@ -826,18 +992,22 @@ fun OverviewScopedMenu(
                 )
             }
 
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = 2.dp),
-                color = MaterialTheme.colorScheme.outlineVariant,
-            )
+            Spacer(Modifier.height(2.dp))
 
             for (panel in model.panels) {
+                val panelIcon = when (panel.id) {
+                    ScopedMenus.OverviewPanelId.HISTORY -> FlowlynxIcons.History
+                    ScopedMenus.OverviewPanelId.EXTENSIONS -> FlowlynxIcons.Extension
+                    ScopedMenus.OverviewPanelId.SETTINGS -> FlowlynxIcons.Settings
+                }
                 ScopedMenuPanelRow(
                     label = panel.label,
                     badge = panel.badge,
                     detail = panel.detail,
                     enabled = panel.enabled,
                     destructive = panel.destructive,
+                    badgeAccent = panel.id == ScopedMenus.OverviewPanelId.EXTENSIONS,
+                    leadingIcon = panelIcon,
                     contentDescriptionText = panel.contentDescription,
                     modifier = Modifier.testTag("overview-panel-${panel.id.name.lowercase()}"),
                     onClick = {
