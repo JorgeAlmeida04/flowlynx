@@ -1,20 +1,21 @@
 package com.flowlynx.browser.settings
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -33,7 +35,7 @@ import com.flowlynx.browser.storage.AppPreferences
  * Spec 6.1 search-provider surface: DuckDuckGo (default), Startpage, Google,
  * a SearXNG endpoint, plus one custom template.
  *
- * The dialog owns persistence: this row only edits a pending valid template
+ * The host sheet owns persistence: this row only edits a pending valid template
  * and reports it via [onPendingChange]. Invalid custom/SearXNG input shows an
  * inline error and never updates the pending value, so Cancel (no write)
  * preserves the prior valid choice. [onValidityChange] mirrors whether the
@@ -109,52 +111,72 @@ fun SearchSettingsRow(
     }
 
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
-            text = "Search provider",
-            style = MaterialTheme.typography.titleSmall,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = "DuckDuckGo is the default. Custom templates need exactly one %s.",
             style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(modifier = Modifier.height(8.dp))
-        Column(Modifier.selectableGroup()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             for (provider in SearchProvider.entries) {
-                Row(
+                val isSelected = selected == provider
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 52.dp)
                         .selectable(
-                            selected = selected == provider,
+                            selected = isSelected,
                             onClick = {
                                 selected = provider
                                 commitIfValid(provider)
                             },
                             role = Role.RadioButton,
-                        )
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        ),
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    contentColor = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                    ),
                 ) {
-                    RadioButton(
-                        selected = selected == provider,
-                        onClick = null,
-                    )
-                    Text(
-                        text = provider.label,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(start = 8.dp),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        RadioButton(
+                            selected = isSelected,
+                            onClick = null,
+                        )
+                        Text(
+                            text = provider.label,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                        )
+                    }
                 }
             }
         }
         if (selected == SearchProvider.SEARXNG) {
-            Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(
                 value = searxngText,
                 onValueChange = { next ->
@@ -185,7 +207,6 @@ fun SearchSettingsRow(
             )
         }
         if (selected == SearchProvider.CUSTOM) {
-            Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(
                 value = customText,
                 onValueChange = { next ->

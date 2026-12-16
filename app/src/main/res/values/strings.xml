@@ -199,4 +199,32 @@
     <string name="setting_auto_morph_summary">Shrink bar on scroll or navigation</string>
     <string name="setting_magnetic_snap_title">Magnetic edge snap</string>
     <string name="setting_magnetic_snap_summary">Snap dragged bubble to nearest edge</string>
+    <string name="setting_appearance_section">Appearance</string>
+    <string name="setting_theme_mode_title">Theme mode</string>
+    <string name="setting_theme_system">System</string>
+    <string name="setting_theme_light">Light</string>
+    <string name="setting_theme_dark">Dark</string>
+    <string name="setting_theme_private_note">Private Mode stays dark Obsidian-Violet.</string>
+    <string name="setting_extra_radii_title">Extra-Expressive radii</string>
+    <string name="setting_extra_radii_summary">Curvier 34dp cards and 38dp sheets</string>
+    <string name="setting_nav_controls_section">Navigation &amp; Controls</string>
+    <string name="setting_search_links_section">Search &amp; Link Handling</string>
+    <string name="setting_tabs_memory_section">Tabs &amp; Memory</string>
+    <string name="setting_privacy_section">Privacy</string>
+    <string name="setting_about_section">About</string>
+    <plurals name="history_sheet_entry_count">
+        <item quantity="one">%1$d entry</item>
+        <item quantity="other">%1$d entries</item>
+    </plurals>
+    <string name="history_clear_action">Clear History</string>
+    <string name="history_filter_placeholder">Filter by domain</string>
+    <string name="history_filter_empty">No matching domains</string>
+    <string name="history_filter_clear">Clear filter</string>
+    <string name="extensions_toggle_failed">Couldn’t update extension state.</string>
+    <string name="extensions_uninstall">Uninstall</string>
+    <string name="extensions_uninstall_confirm">Uninstall %1$s?</string>
+    <string name="extensions_uninstalled_ok">Extension uninstalled.</string>
+    <string name="extensions_uninstall_failed">Couldn’t uninstall extension.</string>
+    <string name="extensions_private_notice">Extensions stay off in private browsing.</string>
+    <string name="extensions_ublock_installed">Installed</string>
 </resources>

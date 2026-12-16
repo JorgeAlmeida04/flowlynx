@@ -42,6 +42,8 @@ class AdaptiveChromeWiringTest {
     private var originalMagneticSnap = true
     private var originalSideRail: String? = null
     private var originalHandle: Pair<String, Float>? = null
+    private var originalThemeMode: String = AppPreferences.DEFAULT_THEME_MODE
+    private var originalExtraExpressiveRadii: Boolean = AppPreferences.DEFAULT_EXTRA_EXPRESSIVE_RADII
     private var originalWorkspaceId: UUID? = null
     private val createdWorkspaces = mutableListOf<UUID>()
 
@@ -66,6 +68,8 @@ class AdaptiveChromeWiringTest {
             originalMagneticSnap = prefs.bubbleMagneticSnap.first()
             originalSideRail = prefs.sideRailPosition.first()
             originalHandle = prefs.handlePosition.first()
+            originalThemeMode = prefs.themeMode.first()
+            originalExtraExpressiveRadii = prefs.extraExpressiveRadii.first()
         }
         return a
     }
@@ -120,6 +124,8 @@ class AdaptiveChromeWiringTest {
             prefs.setAutoMorphBubble(originalAutoMorph)
             prefs.setBubbleMagneticSnap(originalMagneticSnap)
             originalHandle?.let { (side, height) -> prefs.setHandlePosition(side, height) }
+            prefs.setThemeMode(originalThemeMode)
+            prefs.setExtraExpressiveRadii(originalExtraExpressiveRadii)
         }
     }
 
@@ -289,25 +295,20 @@ class AdaptiveChromeWiringTest {
         }
         compose.onNodeWithText("Settings", substring = false).performClick()
         compose.waitUntil(5000) {
-            compose.onNodeWithText("Controls", substring = false).isDisplayed()
+            compose.onAllNodesWithTag("settings-panel").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("Controls", substring = false).performClick()
         compose.waitUntil(5000) {
-            compose.onNodeWithText("Auto-morph to bubble", substring = false).isDisplayed()
+            compose.onAllNodesWithTag("settings-auto-morph-row").fetchSemanticsNodes().isNotEmpty()
         }
-        val switches = compose.onAllNodes(isToggleable())
-        compose.waitUntil(5000) { switches.fetchSemanticsNodes().size >= 2 }
-        compose.onAllNodes(isToggleable())[0].performClick()
+        compose.onNodeWithTag("settings-auto-morph-row").performScrollTo().performClick()
         compose.waitUntil(5000) {
             runBlocking { application.appPreferences!!.autoMorphBubble.first() } == false
         }
-        compose.onAllNodes(isToggleable())[1].performClick()
+        compose.onNodeWithTag("settings-magnetic-snap-row").performScrollTo().performClick()
         compose.waitUntil(5000) {
             runBlocking { application.appPreferences!!.bubbleMagneticSnap.first() } == false
         }
-        compose.onNodeWithText("Back to settings", substring = false).performScrollTo().performClick()
-        compose.waitForIdle()
-        compose.onNodeWithText("Done", substring = false).performScrollTo().performClick()
+        compose.onNodeWithTag("settings-back-button").performClick()
         compose.waitForIdle()
 
         main {
@@ -333,6 +334,46 @@ class AdaptiveChromeWiringTest {
             }
             hidden
         }
+    }
+
+    @Test
+    fun appearanceControlsPersistAndApplyThemeModeAndExtraRadii() {
+        val a = launch()
+        val application = requireNotNull(app)
+        awaitToolbar(a)
+        runBlocking {
+            application.appPreferences!!.setThemeMode(AppPreferences.THEME_MODE_SYSTEM)
+            application.appPreferences!!.setExtraExpressiveRadii(false)
+        }
+        main { a.onMenuClick() }
+        compose.waitUntil(5000) {
+            compose.onNodeWithText("Settings", substring = false).isDisplayed()
+        }
+        compose.onNodeWithText("Settings", substring = false).performClick()
+        compose.waitUntil(5000) {
+            compose.onAllNodesWithTag("settings-theme-mode-dark").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("settings-theme-mode-dark").performScrollTo().performClick()
+        compose.waitUntil(5000) {
+            runBlocking { application.appPreferences!!.themeMode.first() } == AppPreferences.THEME_MODE_DARK
+        }
+        compose.onNodeWithTag("settings-theme-mode-dark").assertIsSelected()
+        var expectedSurface = 0
+        var actualSurface = 0
+        main {
+            val ws = application.activeWorkspace()
+            expectedSurface = com.flowlynx.ui.theme.surfaceColorForTheme(ws.theme, ws.isPrivate, true)
+            actualSurface = (a.findViewById<android.view.View>(R.id.root_horizontal).background
+                as? android.graphics.drawable.ColorDrawable)?.color ?: 0
+        }
+        assertEquals(expectedSurface, actualSurface)
+        compose.onNodeWithTag("settings-extra-radii-row").performScrollTo().performClick()
+        compose.waitUntil(5000) {
+            runBlocking { application.appPreferences!!.extraExpressiveRadii.first() }
+        }
+        compose.onNodeWithTag("settings-extra-radii-row").assertIsOn()
+        compose.onNodeWithTag("settings-back-button").performClick()
+        compose.waitForIdle()
     }
 
     @Test

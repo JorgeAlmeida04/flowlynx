@@ -28,7 +28,21 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.workspaces.WorkspaceTheme
+
+/**
+ * Resolve effective dark-theme state from persisted [themeMode] (`system`,
+ * `light`, `dark`) and [systemDark]. Invalid/absent tokens fall back to
+ * [systemDark]. Private Mode always overrides to Obsidian-Violet dark in
+ * [colorSchemeForWorkspace] and [WorkspaceTheme.deriveTonalTokens].
+ */
+fun resolveDarkTheme(themeMode: String?, systemDark: Boolean): Boolean =
+    when (AppPreferences.sanitizeThemeMode(themeMode)) {
+        AppPreferences.THEME_MODE_DARK -> true
+        AppPreferences.THEME_MODE_LIGHT -> false
+        else -> systemDark
+    }
 
 private fun WorkspaceTheme.TonalSurfaceTokens.toColorScheme(isDark: Boolean): ColorScheme {
     val primaryColor = Color(primary)
@@ -187,7 +201,8 @@ fun PrivateModeBadge(
 
 @Composable
 fun Flowlynx_Theme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    themeMode: String = AppPreferences.DEFAULT_THEME_MODE,
+    darkTheme: Boolean = resolveDarkTheme(themeMode, isSystemInDarkTheme()),
     // Dynamic color is available on Android 12+
     dynamicColor: Boolean = true,
     workspaceTheme: String = WorkspaceTheme.THEME_SYSTEM,

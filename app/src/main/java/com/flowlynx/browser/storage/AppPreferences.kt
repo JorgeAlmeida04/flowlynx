@@ -47,13 +47,34 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         val HANDLE_HEIGHT = floatPreferencesKey("compact_handle_height")
         val AUTO_MORPH_BUBBLE = booleanPreferencesKey("auto_morph_bubble")
         val BUBBLE_MAGNETIC_SNAP = booleanPreferencesKey("bubble_magnetic_snap")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val EXTRA_EXPRESSIVE_RADII = booleanPreferencesKey("extra_expressive_radii")
 
         const val DEFAULT_AUTO_MORPH_BUBBLE = true
         const val DEFAULT_BUBBLE_MAGNETIC_SNAP = true
+        const val THEME_MODE_SYSTEM = "system"
+        const val THEME_MODE_LIGHT = "light"
+        const val THEME_MODE_DARK = "dark"
+        const val DEFAULT_THEME_MODE = THEME_MODE_SYSTEM
+        const val DEFAULT_EXTRA_EXPRESSIVE_RADII = false
 
         fun sanitizeHandleHeight(value: Float): Float = if (value.isFinite()) value.coerceIn(0f, 1f) else 0.6f
         fun resolveAutoMorphBubble(stored: Boolean?): Boolean = stored ?: DEFAULT_AUTO_MORPH_BUBBLE
         fun resolveBubbleMagneticSnap(stored: Boolean?): Boolean = stored ?: DEFAULT_BUBBLE_MAGNETIC_SNAP
+
+        /** Sanitize theme mode token (`system`, `light`, `dark`); unknown/blank -> `system`. */
+        fun sanitizeThemeMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
+            THEME_MODE_LIGHT -> THEME_MODE_LIGHT
+            THEME_MODE_DARK -> THEME_MODE_DARK
+            else -> THEME_MODE_SYSTEM
+        }
+
+        /** Resolved Theme Mode read; absent/invalid -> `system`. */
+        fun resolveThemeMode(stored: String?): String = sanitizeThemeMode(stored)
+
+        /** Resolved Extra-Expressive Radii read; absent -> `false`. */
+        fun resolveExtraExpressiveRadii(stored: Boolean?): Boolean =
+            stored ?: DEFAULT_EXTRA_EXPRESSIVE_RADII
 
         val SIDE_RAIL_POSITION = stringPreferencesKey("side_rail_position")
 
@@ -332,6 +353,19 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
     val bubbleMagneticSnap: Flow<Boolean> =
         dataStore.data.map { resolveBubbleMagneticSnap(it[BUBBLE_MAGNETIC_SNAP]) }
 
+    val themeMode: Flow<String> =
+        dataStore.data.map { resolveThemeMode(it[THEME_MODE]) }
+
+    val extraExpressiveRadii: Flow<Boolean> =
+        dataStore.data.map { resolveExtraExpressiveRadii(it[EXTRA_EXPRESSIVE_RADII]) }
+
+    /** One-shot initial appearance read for pre-composition hydration. */
+    suspend fun readAppearanceSnapshot(): Pair<String, Boolean> {
+        val stored = dataStore.data.first()
+        return resolveThemeMode(stored[THEME_MODE]) to
+            resolveExtraExpressiveRadii(stored[EXTRA_EXPRESSIVE_RADII])
+    }
+
     suspend fun setHandlePosition(side: String, height: Float) {
         val safeSide = sanitizeSideRailPosition(side) ?: return
         editPreferences {
@@ -346,6 +380,14 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setBubbleMagneticSnap(enabled: Boolean) = editPreferences {
         it[BUBBLE_MAGNETIC_SNAP] = enabled
+    }
+
+    suspend fun setThemeMode(mode: String) = editPreferences {
+        it[THEME_MODE] = sanitizeThemeMode(mode)
+    }
+
+    suspend fun setExtraExpressiveRadii(enabled: Boolean) = editPreferences {
+        it[EXTRA_EXPRESSIVE_RADII] = enabled
     }
 
     val sideRailPosition: Flow<String?> =

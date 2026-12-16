@@ -6,6 +6,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -28,12 +29,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.flowlynx.browser.storage.AppPreferences
+import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.tabs.TabsSheet
 import com.flowlynx.browser.toolbar.SafeChromeOverlay
 import com.flowlynx.ui.theme.FlowlynxMonoStyle
 import com.flowlynx.ui.theme.Flowlynx_Theme
 import com.flowlynx.ui.theme.LocalFlowlynxRadii
 import com.flowlynx.ui.theme.PrivateModeBadge
+import com.flowlynx.ui.theme.resolveDarkTheme
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -291,20 +295,28 @@ class BrowserSurfaceSheet(
     private val private: Boolean,
     private val onDismissed: () -> Unit,
     private val fullHeight: Boolean = true,
+    private val themeMode: String = AppPreferences.DEFAULT_THEME_MODE,
+    private val extraExpressiveRadii: Boolean = AppPreferences.DEFAULT_EXTRA_EXPRESSIVE_RADII,
+    private val themeModeProvider: (() -> String)? = null,
+    private val extraExpressiveRadiiProvider: (() -> Boolean)? = null,
     private val content: @Composable () -> Unit,
 ) : BottomSheetDialogFragment() {
+    private fun syncDialogSystemBars(win: android.view.Window?, resolvedDark: Boolean) {
+        val window = win ?: return
+        val lightBars = !private && !resolvedDark
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = lightBars
+            isAppearanceLightNavigationBars = lightBars
+        }
+    }
+
     override fun onCreateDialog(savedInstanceState: Bundle?) = super.onCreateDialog(savedInstanceState).also {
         if (private) it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         it.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        val darkUi = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+        val systemDark = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
-        val lightBars = !private && !darkUi
-        it.window?.let { win ->
-            androidx.core.view.WindowCompat.getInsetsController(win, win.decorView).apply {
-                isAppearanceLightStatusBars = lightBars
-                isAppearanceLightNavigationBars = lightBars
-            }
-        }
+        val activeThemeMode = themeModeProvider?.invoke() ?: themeMode
+        syncDialogSystemBars(it.window, resolveDarkTheme(activeThemeMode, systemDark))
     }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?) =
@@ -313,7 +325,19 @@ class BrowserSurfaceSheet(
             isSaveFromParentEnabled = false
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                Flowlynx_Theme(workspaceTheme = theme, isPrivate = private) {
+                val activeThemeMode = themeModeProvider?.invoke() ?: themeMode
+                val activeExtraRadii = extraExpressiveRadiiProvider?.invoke() ?: extraExpressiveRadii
+                val systemDark = isSystemInDarkTheme()
+                val resolvedDark = resolveDarkTheme(activeThemeMode, systemDark)
+                SideEffect {
+                    syncDialogSystemBars(dialog?.window, resolvedDark)
+                }
+                Flowlynx_Theme(
+                    workspaceTheme = theme,
+                    isPrivate = private,
+                    themeMode = activeThemeMode,
+                    extraExpressiveRadii = activeExtraRadii,
+                ) {
                     val radii = LocalFlowlynxRadii.current
                     SafeChromeOverlay(preferRight = false, avoidIme = false) {
                         Surface(
@@ -367,6 +391,12 @@ class BrowserSurfaceSheet(
         (dialog as? com.google.android.material.bottomsheet.BottomSheetDialog)?.behavior?.apply {
             state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
             skipCollapsed = true
+        }
+        try {
+            if (!OverviewMotion.enabled(requireContext())) {
+                dialog?.window?.setWindowAnimations(0)
+            }
+        } catch (_: Exception) {
         }
     }
 

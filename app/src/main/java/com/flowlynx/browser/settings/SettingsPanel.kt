@@ -1,0 +1,294 @@
+package com.flowlynx.browser.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.flowlynx.R
+import com.flowlynx.browser.panels.ExpressiveActionRow
+import com.flowlynx.browser.panels.ExpressiveCardDivider
+import com.flowlynx.browser.panels.ExpressiveDestructivePill
+import com.flowlynx.browser.panels.ExpressiveMonoBadge
+import com.flowlynx.browser.panels.ExpressivePanelEntry
+import com.flowlynx.browser.panels.ExpressivePanelHeader
+import com.flowlynx.browser.panels.ExpressiveSectionLabel
+import com.flowlynx.browser.panels.ExpressiveSegmentedPills
+import com.flowlynx.browser.panels.ExpressiveSwitchRow
+import com.flowlynx.browser.panels.ExpressiveTonalCard
+import com.flowlynx.browser.storage.AppPreferences
+
+/**
+ * CAP-7 Material 3 Expressive Settings panel.
+ *
+ * Groups all real, backed Flowlynx settings into opaque `26dp` tonal cards:
+ * `Appearance`, `Navigation & Controls`, `Search & Link Handling`,
+ * `Tabs & Memory`, `Privacy` (destructive Clear Browsing Data pill), and a
+ * `primaryContainer` `About` card. Zero mockup toggles or unbacked controls.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsPanel(
+    isPrivate: Boolean,
+    prefsAvailable: Boolean,
+    workspaceName: String,
+    themeMode: String,
+    extraExpressiveRadii: Boolean,
+    autoMorphBubble: Boolean,
+    bubbleMagneticSnap: Boolean,
+    sideRailSummary: String,
+    handleSummary: String,
+    searchProviderSummary: String,
+    desktopSiteSummary: String,
+    externalRoutingSummary: String,
+    inboxWorkspaceSummary: String,
+    residentPoolSummary: String,
+    appVersion: String,
+    onBack: () -> Unit,
+    onThemeModeChange: (String) -> Unit,
+    onExtraExpressiveRadiiChange: (Boolean) -> Unit,
+    onOpenWorkspaces: () -> Unit,
+    onAutoMorphBubbleChange: (Boolean) -> Unit,
+    onBubbleMagneticSnapChange: (Boolean) -> Unit,
+    onOpenSideRailPosition: () -> Unit,
+    onOpenHandlePosition: () -> Unit,
+    onOpenSearchSettings: () -> Unit,
+    onOpenDesktopSettings: () -> Unit,
+    onOpenRoutingMode: () -> Unit,
+    onOpenInboxPicker: () -> Unit,
+    onOpenPoolSettings: () -> Unit,
+    onOpenClearBrowsingData: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val themeModeOptions = listOf(
+        AppPreferences.THEME_MODE_SYSTEM to stringResource(R.string.setting_theme_system),
+        AppPreferences.THEME_MODE_LIGHT to stringResource(R.string.setting_theme_light),
+        AppPreferences.THEME_MODE_DARK to stringResource(R.string.setting_theme_dark),
+    )
+
+    ExpressivePanelEntry(modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings-panel"),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            ExpressivePanelHeader(
+                title = "Settings",
+                isPrivate = isPrivate,
+                onBack = onBack,
+                backContentDescription = "Close settings",
+                backTestTag = "settings-back-button",
+            )
+
+            // 1. Appearance
+            ExpressiveSectionLabel(stringResource(R.string.setting_appearance_section))
+            ExpressiveTonalCard(
+                modifier = Modifier.testTag("settings-card-appearance"),
+                cornerRadius = 26.dp,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.setting_theme_mode_title),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    ExpressiveSegmentedPills(
+                        options = themeModeOptions,
+                        selected = AppPreferences.resolveThemeMode(themeMode),
+                        onSelect = onThemeModeChange,
+                        enabled = prefsAvailable,
+                        testTagPrefix = "settings-theme-mode",
+                    )
+                    if (isPrivate) {
+                        Text(
+                            text = stringResource(R.string.setting_theme_private_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                ExpressiveCardDivider()
+                ExpressiveSwitchRow(
+                    title = stringResource(R.string.setting_extra_radii_title),
+                    summary = stringResource(R.string.setting_extra_radii_summary),
+                    checked = extraExpressiveRadii,
+                    enabled = prefsAvailable,
+                    onCheckedChange = onExtraExpressiveRadiiChange,
+                    modifier = Modifier.testTag("settings-extra-radii-row"),
+                )
+                ExpressiveCardDivider()
+                ExpressiveActionRow(
+                    title = "Workspaces",
+                    summary = "Manage palettes, icons, and workspace order",
+                    valueBadge = workspaceName.ifBlank { "Workspace" },
+                    onClick = onOpenWorkspaces,
+                    modifier = Modifier.testTag("settings-workspaces-row"),
+                )
+            }
+
+            // 2. Navigation & Controls
+            ExpressiveSectionLabel(stringResource(R.string.setting_nav_controls_section))
+            ExpressiveTonalCard(
+                modifier = Modifier.testTag("settings-card-controls"),
+                cornerRadius = 26.dp,
+            ) {
+                ExpressiveSwitchRow(
+                    title = stringResource(R.string.setting_auto_morph_title),
+                    summary = stringResource(R.string.setting_auto_morph_summary),
+                    checked = autoMorphBubble,
+                    enabled = prefsAvailable,
+                    onCheckedChange = onAutoMorphBubbleChange,
+                    modifier = Modifier.testTag("settings-auto-morph-row"),
+                )
+                ExpressiveCardDivider()
+                ExpressiveSwitchRow(
+                    title = stringResource(R.string.setting_magnetic_snap_title),
+                    summary = stringResource(R.string.setting_magnetic_snap_summary),
+                    checked = bubbleMagneticSnap,
+                    enabled = prefsAvailable,
+                    onCheckedChange = onBubbleMagneticSnapChange,
+                    modifier = Modifier.testTag("settings-magnetic-snap-row"),
+                )
+                ExpressiveCardDivider()
+                ExpressiveActionRow(
+                    title = stringResource(R.string.overflow_sidebar_position),
+                    valueBadge = sideRailSummary,
+                    enabled = prefsAvailable,
+                    onClick = onOpenSideRailPosition,
+                    modifier = Modifier.testTag("settings-side-rail-row"),
+                )
+                ExpressiveCardDivider()
+                ExpressiveActionRow(
+                    title = stringResource(R.string.handle_position_title),
+                    valueBadge = handleSummary,
+                    enabled = prefsAvailable,
+                    onClick = onOpenHandlePosition,
+                    modifier = Modifier.testTag("settings-handle-position-row"),
+                )
+            }
+
+            // 3. Search & Link Handling
+            ExpressiveSectionLabel(stringResource(R.string.setting_search_links_section))
+            ExpressiveTonalCard(
+                modifier = Modifier.testTag("settings-card-search"),
+                cornerRadius = 26.dp,
+            ) {
+                ExpressiveActionRow(
+                    title = "Search provider",
+                    valueBadge = searchProviderSummary,
+                    enabled = prefsAvailable,
+                    onClick = onOpenSearchSettings,
+                    modifier = Modifier.testTag("settings-search-provider-row"),
+                )
+                ExpressiveCardDivider()
+                ExpressiveActionRow(
+                    title = "Desktop site",
+                    valueBadge = desktopSiteSummary,
+                    enabled = prefsAvailable,
+                    onClick = onOpenDesktopSettings,
+                    modifier = Modifier.testTag("settings-desktop-site-row"),
+                )
+                ExpressiveCardDivider()
+                ExpressiveActionRow(
+                    title = stringResource(R.string.external_routing_title),
+                    valueBadge = externalRoutingSummary,
+                    enabled = prefsAvailable,
+                    onClick = onOpenRoutingMode,
+                    modifier = Modifier.testTag("settings-external-routing-row"),
+                )
+                ExpressiveCardDivider()
+                ExpressiveActionRow(
+                    title = stringResource(R.string.external_inbox_title),
+                    valueBadge = inboxWorkspaceSummary,
+                    enabled = prefsAvailable,
+                    onClick = onOpenInboxPicker,
+                    modifier = Modifier.testTag("settings-inbox-workspace-row"),
+                )
+            }
+
+            // 4. Tabs & Memory
+            ExpressiveSectionLabel(stringResource(R.string.setting_tabs_memory_section))
+            ExpressiveTonalCard(
+                modifier = Modifier.testTag("settings-card-tabs"),
+                cornerRadius = 26.dp,
+            ) {
+                ExpressiveActionRow(
+                    title = "Resident sessions",
+                    summary = "Active GeckoView session pool ceiling",
+                    valueBadge = residentPoolSummary,
+                    enabled = prefsAvailable,
+                    onClick = onOpenPoolSettings,
+                    modifier = Modifier.testTag("settings-resident-pool-row"),
+                )
+            }
+
+            // 5. Privacy
+            ExpressiveSectionLabel(stringResource(R.string.setting_privacy_section))
+            ExpressiveTonalCard(
+                modifier = Modifier.testTag("settings-card-privacy"),
+                cornerRadius = 26.dp,
+            ) {
+                Text(
+                    text = "Remove page history, cookies, site data, or cached previews while keeping workspace names and order.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ExpressiveDestructivePill(
+                    label = stringResource(R.string.clear_browsing_data_title),
+                    onClick = onOpenClearBrowsingData,
+                    modifier = Modifier.testTag("settings-clear-browsing-data-pill"),
+                )
+            }
+
+            // 6. About (primaryContainer V4 hero card)
+            ExpressiveSectionLabel(stringResource(R.string.setting_about_section))
+            ExpressiveTonalCard(
+                modifier = Modifier.testTag("settings-card-about"),
+                cornerRadius = 26.dp,
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                borderColor = MaterialTheme.colorScheme.outlineVariant,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Flowlynx",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ExpressiveMonoBadge(
+                        text = "v${appVersion.ifBlank { "1.0" }}",
+                        highlighted = false,
+                    )
+                }
+                Text(
+                    text = "Workspace-first Android browser powered by Mozilla GeckoView.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ExpressiveMonoBadge(text = "GeckoView", highlighted = false)
+                    ExpressiveMonoBadge(text = "M3 Expressive", highlighted = false)
+                }
+            }
+        }
+    }
+}

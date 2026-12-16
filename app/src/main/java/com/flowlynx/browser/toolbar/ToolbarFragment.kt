@@ -34,6 +34,7 @@ import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.workspaces.WorkspaceTheme
 import com.flowlynx.ui.theme.Flowlynx_Theme
 import com.flowlynx.ui.theme.LocalFlowlynxRadii
+import com.flowlynx.ui.theme.resolveDarkTheme
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 
@@ -52,6 +53,8 @@ class ToolbarFragment : Fragment() {
     private var bubbleMagneticSnap by mutableStateOf(AppPreferences.DEFAULT_BUBBLE_MAGNETIC_SNAP)
     private var chromeTheme by mutableStateOf(WorkspaceTheme.THEME_SYSTEM)
     private var chromePrivate by mutableStateOf(false)
+    private var chromeThemeMode by mutableStateOf(AppPreferences.DEFAULT_THEME_MODE)
+    private var chromeExtraExpressiveRadii by mutableStateOf(AppPreferences.DEFAULT_EXTRA_EXPRESSIVE_RADII)
 
     private var startupReadyState by mutableStateOf(true)
     private var expanded by mutableStateOf(false)
@@ -115,7 +118,12 @@ class ToolbarFragment : Fragment() {
             isSaveFromParentEnabled = false
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                Flowlynx_Theme(workspaceTheme = chromeTheme, isPrivate = chromePrivate) {
+                Flowlynx_Theme(
+                    workspaceTheme = chromeTheme,
+                    isPrivate = chromePrivate,
+                    themeMode = chromeThemeMode,
+                    extraExpressiveRadii = chromeExtraExpressiveRadii,
+                ) {
                     val card = hostedRecoveryCard
                     val cardRevision = recoveryRevision
                     CompactChrome(
@@ -372,6 +380,12 @@ class ToolbarFragment : Fragment() {
         hostedRecoveryCard?.let { applyRecoveryCardTonalText(it, theme, isPrivate) }
     }
 
+    fun updateAppearance(themeMode: String, extraExpressiveRadii: Boolean) {
+        chromeThemeMode = AppPreferences.resolveThemeMode(themeMode)
+        chromeExtraExpressiveRadii = extraExpressiveRadii
+        hostedRecoveryCard?.let { applyRecoveryCardTonalText(it, chromeTheme, chromePrivate) }
+    }
+
     fun updateToolbarButtons(
         emoji: String,
         tabCount: Int,
@@ -555,9 +569,10 @@ class ToolbarFragment : Fragment() {
 
     private fun applyRecoveryCardTonalText(card: View, theme: String, isPrivate: Boolean) {
         val ctx = context ?: return
-        val dark = (ctx.resources.configuration.uiMode and
+        val systemDark = (ctx.resources.configuration.uiMode and
             android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val dark = resolveDarkTheme(chromeThemeMode, systemDark)
         val tokens = WorkspaceTheme.deriveTonalTokens(theme, isPrivate, dark)
         card.findViewById<android.widget.TextView>(R.id.empty_recovery_text)
             ?.setTextColor(tokens.onSurface)

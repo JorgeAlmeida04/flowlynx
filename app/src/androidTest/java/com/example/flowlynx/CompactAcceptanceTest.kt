@@ -1065,8 +1065,8 @@ class CompactAcceptanceTest {
             compose.onNodeWithText("Site settings").assertExists()
             captureCandySurface("menu-$theme")
             compose.onNodeWithText("Settings", substring = false).performClick()
-            compose.onNodeWithText("Search and link handling").assertIsDisplayed()
-            compose.onNodeWithText("Controls").assertIsDisplayed()
+            compose.onNodeWithText("Search & Link Handling").assertIsDisplayed()
+            compose.onNodeWithText("Navigation & Controls").assertIsDisplayed()
             captureCandySurface("settings-$theme")
         } finally { cleanup(activity, fixtureIds) }
         }

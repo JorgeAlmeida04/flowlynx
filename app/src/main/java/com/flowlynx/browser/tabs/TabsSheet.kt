@@ -123,6 +123,8 @@ class TabsSheet(
         val extensionCountProvider: () -> Int = { extensionCount },
         val historyCountProvider: () -> Int = { historyCount },
         val hasPendingPrivateHoldsProvider: () -> Boolean = { false },
+        val themeMode: String = AppPreferences.DEFAULT_THEME_MODE,
+        val extraExpressiveRadii: Boolean = AppPreferences.DEFAULT_EXTRA_EXPRESSIVE_RADII,
     )
 
     constructor(
@@ -202,16 +204,19 @@ class TabsSheet(
         target.workspaces.firstOrNull { it.id == target.workspaceId }?.theme
             ?: com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM
 
+    private fun isResolvedDarkUi(target: Presentation = presentation): Boolean =
+        com.flowlynx.ui.theme.resolveDarkTheme(target.themeMode, isSystemDarkUi())
+
     private fun baseColor(target: Presentation = presentation): Int =
         com.flowlynx.ui.theme.surfaceColorForTheme(
             theme = themeForPresentation(target),
             isPrivate = isPresentationPrivate(target),
-            darkTheme = isSystemDarkUi(),
+            darkTheme = isResolvedDarkUi(target),
         )
 
     private fun syncDialogSystemBars(win: android.view.Window? = dialog?.window, target: Presentation = presentation) {
         val window = win ?: return
-        val lightBars = !isPresentationPrivate(target) && !isSystemDarkUi()
+        val lightBars = !isPresentationPrivate(target) && !isResolvedDarkUi(target)
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = lightBars
             isAppearanceLightNavigationBars = lightBars
@@ -886,6 +891,8 @@ class TabsSheet(
                 com.flowlynx.ui.theme.Flowlynx_Theme(
                     isPrivate = isPresentationPrivate(current),
                     workspaceTheme = themeForPresentation(current),
+                    themeMode = current.themeMode,
+                    extraExpressiveRadii = current.extraExpressiveRadii,
                 ) {
                     val bitmap = motionBitmap?.takeUnless { it.isRecycled }
                     @Suppress("UNUSED_VARIABLE") val geometryRevision = if (bitmap != null) previewBoundsRevision else 0

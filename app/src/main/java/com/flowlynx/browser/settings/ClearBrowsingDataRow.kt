@@ -1,41 +1,46 @@
 package com.flowlynx.browser.settings
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.res.stringResource
-import com.flowlynx.R
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.flowlynx.R
+import com.flowlynx.browser.panels.ExpressiveSectionLabel
+import com.flowlynx.browser.panels.ExpressiveTonalCard
 import com.flowlynx.browser.storage.BrowsingDataPurge
 
 /**
- * Spec 6.4 Clear Browsing Data surface: History, Cookies & Site Data, and
- * Cache checkboxes plus Active-Workspace/All-Workspaces scope.
+ * Spec 6.4 / CAP-7 Clear Browsing Data surface: History, Cookies & Site Data,
+ * and Cache checkboxes plus Active-Workspace/All-Workspaces scope in opaque
+ * V4 tonal cards.
  *
- * The host dialog owns the purge: this row only edits a pending selection
- * and reports it via [onSelectionChange]. Nothing writes until the host's
- * Confirm path runs (Cancel preserves prior state). The host and this row use
- * the same live capability state to explain and block unsupported selections. The live effects preview
- * comes from [BrowsingDataPurge.confirmationEffects] so the confirmation
- * always explains the chosen effects. No URLs, queries, or browsing data
- * pass through here — category/scope tokens only.
+ * The host sheet owns the purge: this row only edits a pending selection and
+ * reports it via [onSelectionChange]. Nothing writes until the host's Confirm
+ * path runs (Cancel preserves prior state). The host and this row use the same
+ * live capability state to explain and block unsupported selections. No URLs,
+ * queries, or browsing data pass through here — category/scope tokens only.
  */
 @Composable
 fun ClearBrowsingDataRow(
@@ -47,101 +52,168 @@ fun ClearBrowsingDataRow(
     capability: BrowsingDataPurge.CapabilityState = BrowsingDataPurge.CapabilityState(false, false),
 ) {
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(16.dp),
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
-            text = "Clear browsing data",
-            style = MaterialTheme.typography.titleSmall,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = "Choose what to remove. Workspace names and order are kept.",
             style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(modifier = Modifier.height(8.dp))
-        for (category in BrowsingDataPurge.Category.entries) {
-            val checked = category in selected
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .toggleable(
-                        value = checked,
-                        role = Role.Checkbox,
-                        onValueChange = { next ->
-                            val updated = if (next) {
-                                selected + category
-                            } else {
-                                selected - category
-                            }
-                            onSelectionChange(updated, scope)
-                        },
-                    )
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Checkbox(checked = checked, onCheckedChange = null)
-                Column(modifier = Modifier.padding(start = 8.dp)) {
-                    Text(
-                        text = categoryLabel(category),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        text = categorySummary(category, scope),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "Scope",
-            style = MaterialTheme.typography.titleSmall,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Column(Modifier.selectableGroup()) {
-            for (option in BrowsingDataPurge.Scope.entries) {
-                Row(
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (category in BrowsingDataPurge.Category.entries) {
+                val checked = category in selected
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .selectable(
-                            selected = scope == option,
-                            onClick = {
-                                onSelectionChange(selected, option)
+                        .heightIn(min = 56.dp)
+                        .toggleable(
+                            value = checked,
+                            role = Role.Checkbox,
+                            onValueChange = { next ->
+                                val updated = if (next) selected + category else selected - category
+                                onSelectionChange(updated, scope)
                             },
-                            role = Role.RadioButton,
-                        )
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        ),
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (checked) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    contentColor = if (checked) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                    ),
                 ) {
-                    RadioButton(selected = scope == option, onClick = null)
-                    Text(
-                        text = scopeLabel(option, activeWorkspaceName),
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(start = 8.dp),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Checkbox(checked = checked, onCheckedChange = null)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = categoryLabel(category),
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                            )
+                            Text(
+                                text = categorySummary(category, scope),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (checked) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
-        val support = BrowsingDataPurge.supportFor(BrowsingDataPurge.Selection(selected, scope),
-            capability.privateWorkspaceOpen, capability.privateGlobalVerified)
-        if (support is BrowsingDataPurge.Support.Blocked) {
-            Text(text = stringResource(blockedReasonResource(support.reasonCode)),
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            Spacer(modifier = Modifier.height(8.dp))
+
+        ExpressiveSectionLabel("Scope")
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (option in BrowsingDataPurge.Scope.entries) {
+                val isSelected = scope == option
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .selectable(
+                            selected = isSelected,
+                            onClick = { onSelectionChange(selected, option) },
+                            role = Role.RadioButton,
+                        ),
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    contentColor = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        RadioButton(selected = isSelected, onClick = null)
+                        Text(
+                            text = scopeLabel(option, activeWorkspaceName),
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                        )
+                    }
+                }
+            }
         }
+
+        val support = BrowsingDataPurge.supportFor(
+            BrowsingDataPurge.Selection(selected, scope),
+            capability.privateWorkspaceOpen,
+            capability.privateGlobalVerified,
+        )
+        if (support is BrowsingDataPurge.Support.Blocked) {
+            ExpressiveTonalCard(
+                cornerRadius = 20.dp,
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.6f),
+            ) {
+                Text(
+                    text = stringResource(blockedReasonResource(support.reasonCode)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+        }
+
         val effects = BrowsingDataPurge.confirmationEffects(
             BrowsingDataPurge.Selection(selected, scope),
             activeWorkspaceName,
         )
-        Text(
-            text = effects.joinToString(separator = "\n• ", prefix = "• "),
-            style = MaterialTheme.typography.bodySmall,
-        )
+        ExpressiveTonalCard(cornerRadius = 20.dp) {
+            Text(
+                text = effects.joinToString(separator = "\n• ", prefix = "• "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

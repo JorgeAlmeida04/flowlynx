@@ -26,9 +26,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.toolbar.SafeChromeOverlay
 import com.flowlynx.ui.theme.Flowlynx_Theme
 import com.flowlynx.ui.theme.PrivateModeBadge
+import com.flowlynx.ui.theme.resolveDarkTheme
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import java.util.UUID
 
@@ -50,6 +52,8 @@ class WorkspaceSheet(
     private val onSaveWorkspace: ((java.util.UUID?, Boolean, String, String, String) -> Boolean)? = null,
     private val startEditingId: UUID? = null,
     private val startCreatingPrivate: Boolean = false,
+    private val themeMode: String = AppPreferences.DEFAULT_THEME_MODE,
+    private val extraExpressiveRadii: Boolean = AppPreferences.DEFAULT_EXTRA_EXPRESSIVE_RADII,
  ) : BottomSheetDialogFragment() {
     private val selectedWorkspaceId = workspaces.getOrNull(activeWorkspaceIndex)?.id
     private fun activeWorkspace(): Workspace? =
@@ -65,8 +69,9 @@ class WorkspaceSheet(
         it.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         val active = entryWorkspace()
         val activePrivate = startCreatingPrivate || active?.isPrivate == true
-        val darkUi = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+        val systemDark = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val darkUi = resolveDarkTheme(themeMode, systemDark)
         val lightBars = !activePrivate && !darkUi
         it.window?.let { win ->
             win.setBackgroundDrawable(
@@ -100,6 +105,8 @@ class WorkspaceSheet(
                 Flowlynx_Theme(
                     workspaceTheme = active?.theme ?: WorkspaceTheme.THEME_SYSTEM,
                     isPrivate = startCreatingPrivate || active?.isPrivate == true,
+                    themeMode = themeMode,
+                    extraExpressiveRadii = extraExpressiveRadii,
                 ) {
                     SafeChromeOverlay(preferRight = false, avoidIme = false) { Manager() }
                 }
@@ -215,7 +222,7 @@ class WorkspaceSheet(
         var nameError by remember { mutableStateOf<String?>(null) }
         var emojiError by remember { mutableStateOf<String?>(null) }
         var themeError by remember { mutableStateOf<String?>(null) }
-        val darkTheme = androidx.compose.foundation.isSystemInDarkTheme()
+        val darkTheme = resolveDarkTheme(themeMode, androidx.compose.foundation.isSystemInDarkTheme())
         val context = androidx.compose.ui.platform.LocalContext.current
         val systemDynamicScheme = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -262,7 +269,12 @@ class WorkspaceSheet(
                 }
             }
             Text(WorkspaceTheme.presetLabel(theme) ?: "Custom color")
-            Flowlynx_Theme(workspaceTheme = WorkspaceTheme.sanitizeTheme(theme), isPrivate = isPrivate) {
+            Flowlynx_Theme(
+                workspaceTheme = WorkspaceTheme.sanitizeTheme(theme),
+                isPrivate = isPrivate,
+                themeMode = themeMode,
+                extraExpressiveRadii = extraExpressiveRadii,
+            ) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,

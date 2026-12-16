@@ -881,8 +881,10 @@ class CompactNavigationTest {
                 "Right edge" to ("RIGHT" to .45f), "Move down" to ("RIGHT" to .6f), "Left edge" to ("LEFT" to .6f))) {
                 main { activity.onMenuClick() }
                 compose.onNodeWithText("Settings", substring = false).performScrollTo().performClick()
-                compose.onNodeWithText("Controls", substring = false).performScrollTo().performClick()
-                compose.onNodeWithText("Reveal handle position", substring = false).performScrollTo().performClick()
+                compose.waitUntil(5000) {
+                    compose.onAllNodesWithTag("settings-handle-position-row").fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.onNodeWithTag("settings-handle-position-row").performScrollTo().performClick()
                 androidx.test.espresso.Espresso.onView(androidx.test.espresso.matcher.ViewMatchers.withText(entry))
                     .inRoot(androidx.test.espresso.matcher.RootMatchers.isDialog()).perform(androidx.test.espresso.action.ViewActions.click())
                 compose.waitUntil(5000) { runBlocking { app.appPreferences!!.handlePosition.first() }.let { it.first == expected.first && kotlin.math.abs(it.second - expected.second) < .001f } }
@@ -1671,15 +1673,14 @@ class CompactNavigationTest {
                 ready
             }
             compose.onNodeWithText("Settings", substring = false).performClick()
-            compose.waitUntil(5000) { compose.onNodeWithText("Controls", substring = false).isDisplayed() }
+            compose.waitUntil(5000) { compose.onAllNodesWithTag("settings-panel").fetchSemanticsNodes().isNotEmpty() }
             compose.waitUntil(5000) {
                 var ready = false
                 scenario.onActivity { ready = (it.supportFragmentManager.findFragmentByTag("BrowserSurfaceSheet") as? androidx.fragment.app.DialogFragment)
                     ?.dialog?.window?.decorView?.let { decor -> decor.hasWindowFocus() && !decor.isLayoutRequested } == true }
                 ready
             }
-            compose.onNodeWithText("Controls", substring = false).performScrollTo().performClick()
-            val retained = compose.onNodeWithText("Reveal handle position", substring = false).fetchSemanticsNode()
+            val retained = compose.onNodeWithTag("settings-handle-position-row").performScrollTo().fetchSemanticsNode()
                 .config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!
             scenario.onActivity {
                 val sheet = it.supportFragmentManager.findFragmentByTag("BrowserSurfaceSheet") as androidx.fragment.app.DialogFragment
@@ -1934,6 +1935,160 @@ class CompactNavigationTest {
                 var ready = false
                 main { ready = activity.supportFragmentManager.findFragmentByTag("TabsSheet") == null }
                 ready
+            }
+        } finally { main { activity.finish() } }
+    }
+
+    @Test fun historyPanelFiltersSelectsOriginalIndexAndClearRoutesToPurge() {
+        val activity = launch()
+        try {
+            val app = activity.application as FlowlynxApp
+            main {
+                createWorkspace(app, "History panel fixture", "🕘")
+                app.createTab().apply {
+                    title = "History tab"
+                    currentUrl = "https://c.example/three"
+                    latestStateCopy = com.flowlynx.browser.recovery.RecoveryJson.stringify(
+                        linkedMapOf(
+                            "history" to linkedMapOf(
+                                "entries" to listOf(
+                                    linkedMapOf("url" to "https://a.example/one"),
+                                    linkedMapOf("url" to "https://b.example/two"),
+                                    linkedMapOf("url" to "https://c.example/three"),
+                                ),
+                                "index" to 3,
+                            ),
+                        ),
+                    )
+                }
+                toolbar(activity).cancelExpandedInput()
+                activity.onBackLongPress()
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("history-panel").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("3 entries").assertExists()
+            compose.onNodeWithTag("history-filter-input").performTextInput("b.example")
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("history-entry-1").fetchSemanticsNodes().isNotEmpty() &&
+                    compose.onAllNodesWithTag("history-entry-0").fetchSemanticsNodes().isEmpty()
+            }
+            val selectedIndex = java.util.concurrent.atomic.AtomicInteger(-1)
+            main {
+                val sheet = activity.supportFragmentManager.findFragmentByTag("HistorySheet")
+                    as com.flowlynx.browser.history.HistorySheet
+                sheet.onEntrySelected = { selectedIndex.set(it) }
+            }
+            compose.onNodeWithTag("history-entry-1").performClick()
+            compose.waitUntil(5000) { selectedIndex.get() == 1 }
+            compose.waitUntil(5000) {
+                var gone = false
+                main { gone = activity.supportFragmentManager.findFragmentByTag("HistorySheet") == null }
+                gone
+            }
+
+            main {
+                toolbar(activity).cancelExpandedInput()
+                activity.onBackLongPress()
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("history-clear-button").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("history-clear-button").performClick()
+            compose.waitUntil(5000) {
+                var opened = false
+                main {
+                    opened = activity.supportFragmentManager.findFragmentByTag("HistorySheet") == null &&
+                        activity.supportFragmentManager.findFragmentByTag("BrowserSurfaceSheet") != null
+                }
+                opened
+            }
+            compose.onNodeWithText("Clear browsing data").assertExists()
+        } finally { main { activity.finish() } }
+    }
+
+    @Test fun extensionsPanelShowsEmptyStateAndKeepsDraftOnInvalidUrl() {
+        val activity = launch()
+        try {
+            main {
+                toolbar(activity).cancelExpandedInput()
+                activity.onMenuClick()
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithText("Extensions", substring = false).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Extensions", substring = false).performScrollTo().performClick()
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("extensions-panel").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("extensions-empty-state").assertExists()
+            compose.onNodeWithTag("extensions-url-input").performTextInput("http://insecure.example/addon.xpi")
+            compose.onNodeWithTag("extensions-install-url-button").performClick()
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithText("Enter a direct HTTPS .xpi link.").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("extensions-panel").assertExists()
+            compose.onNodeWithTag("extensions-url-input").assertTextContains("http://insecure.example/addon.xpi")
+        } finally { main { activity.finish() } }
+    }
+
+    @Test fun privateHistoryAndExtensionPopupSheetsAreRemovedBeforeSavedState() {
+        val activity = launch()
+        try {
+            val app = activity.application as FlowlynxApp
+            main {
+                createPrivateWorkspace(app, "Private history sheet", "🔒")
+                app.createTab().apply {
+                    currentUrl = "https://private.example/path"
+                    latestStateCopy = com.flowlynx.browser.recovery.RecoveryJson.stringify(
+                        linkedMapOf(
+                            "history" to linkedMapOf(
+                                "entries" to listOf(linkedMapOf("url" to "https://private.example/path")),
+                                "index" to 1,
+                            ),
+                        ),
+                    )
+                }
+                toolbar(activity).cancelExpandedInput()
+                activity.onBackLongPress()
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("history-panel").fetchSemanticsNodes().isNotEmpty()
+            }
+            main {
+                val sheet = activity.supportFragmentManager.findFragmentByTag("HistorySheet")
+                    as androidx.fragment.app.DialogFragment
+                val win = sheet.requireDialog().window!!
+                assertTrue(win.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+                val bars = androidx.core.view.WindowCompat.getInsetsController(win, win.decorView)
+                assertFalse(bars.isAppearanceLightStatusBars)
+                assertFalse(bars.isAppearanceLightNavigationBars)
+                val saved = Bundle()
+                MainActivity::class.java.getDeclaredMethod("onSaveInstanceState", Bundle::class.java)
+                    .apply { isAccessible = true }.invoke(activity, saved)
+                assertFalse(activity.supportFragmentManager.fragments.any {
+                    it is com.flowlynx.browser.history.HistorySheet
+                })
+                assertTrue(saved.isEmpty)
+            }
+            main {
+                val popup = com.flowlynx.browser.extensions.ExtensionPopupSheet(
+                    popupTitle = "Popup fixture",
+                    closeLabel = "Close",
+                )
+                popup.show(activity.supportFragmentManager, "ExtensionPopupSheet")
+            }
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithTag("extension-popup-sheet").fetchSemanticsNodes().isNotEmpty()
+            }
+            main {
+                val saved = Bundle()
+                MainActivity::class.java.getDeclaredMethod("onSaveInstanceState", Bundle::class.java)
+                    .apply { isAccessible = true }.invoke(activity, saved)
+                assertFalse(activity.supportFragmentManager.fragments.any {
+                    it is com.flowlynx.browser.extensions.ExtensionPopupSheet
+                })
+                assertTrue(saved.isEmpty)
             }
         } finally { main { activity.finish() } }
     }

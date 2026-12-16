@@ -2,15 +2,19 @@ package com.flowlynx
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.border
 import androidx.compose.material3.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
+import com.flowlynx.browser.extensions.ExtensionsPanel
+import com.flowlynx.browser.extensions.ExtensionsPanelState
 import com.flowlynx.browser.menu.BrowserSurfaceSheet
-import com.flowlynx.browser.menu.MenuCommand
 import com.flowlynx.browser.menu.preferenceSummary
+import com.flowlynx.browser.panels.ExpressiveChoiceList
+import com.flowlynx.browser.panels.ExpressiveDestructivePill
+import com.flowlynx.browser.panels.ExpressivePanelEntry
+import com.flowlynx.browser.panels.ExpressivePanelHeader
+import com.flowlynx.browser.panels.ExpressiveTonalCard
+import com.flowlynx.browser.settings.SettingsPanel
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -105,16 +109,50 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
     private var composeWorkspaceTheme by mutableStateOf(com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM)
     private var composeWorkspacePrivate by mutableStateOf(false)
+    private var composeThemeMode by mutableStateOf(AppPreferences.DEFAULT_THEME_MODE)
+    private var composeExtraExpressiveRadii by mutableStateOf(AppPreferences.DEFAULT_EXTRA_EXPRESSIVE_RADII)
 
     private fun isSystemDarkUi(): Boolean =
         resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
 
+    private fun isResolvedDarkUi(themeMode: String = composeThemeMode): Boolean =
+        com.flowlynx.ui.theme.resolveDarkTheme(themeMode, isSystemDarkUi())
+
+    /** Read persisted appearance once before first composition to avoid a default-theme flash. */
+    private fun hydrateInitialAppearance() {
+        val prefs = coordinator.appPreferences ?: return
+        try {
+            val snapshot = kotlinx.coroutines.runBlocking { prefs.readAppearanceSnapshot() }
+            composeThemeMode = AppPreferences.resolveThemeMode(snapshot.first)
+            composeExtraExpressiveRadii = AppPreferences.resolveExtraExpressiveRadii(snapshot.second)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun createSurfaceSheet(
+        theme: String,
+        isPrivate: Boolean,
+        onDismissed: () -> Unit,
+        fullHeight: Boolean = true,
+        content: @androidx.compose.runtime.Composable () -> Unit,
+    ): BrowserSurfaceSheet = BrowserSurfaceSheet(
+        theme = theme,
+        private = isPrivate,
+        onDismissed = onDismissed,
+        fullHeight = fullHeight,
+        themeMode = composeThemeMode,
+        extraExpressiveRadii = composeExtraExpressiveRadii,
+        themeModeProvider = { composeThemeMode },
+        extraExpressiveRadiiProvider = { composeExtraExpressiveRadii },
+        content = content,
+    )
+
     private fun syncSystemBarAppearance(
         theme: String = composeWorkspaceTheme,
         isPrivate: Boolean = composeWorkspacePrivate,
     ) {
-        val darkUi = isSystemDarkUi()
+        val darkUi = isResolvedDarkUi(composeThemeMode)
         val lightBars = !isPrivate && !darkUi
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = lightBars
@@ -138,7 +176,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private fun ComposeView.setBrowserContent(content: @androidx.compose.runtime.Composable () -> Unit) {
         isSaveEnabled = false
         setContent {
-            com.flowlynx.ui.theme.Flowlynx_Theme(workspaceTheme = composeWorkspaceTheme, isPrivate = composeWorkspacePrivate) {
+            com.flowlynx.ui.theme.Flowlynx_Theme(
+                workspaceTheme = composeWorkspaceTheme,
+                isPrivate = composeWorkspacePrivate,
+                themeMode = composeThemeMode,
+                extraExpressiveRadii = composeExtraExpressiveRadii,
+            ) {
                 content()
             }
         }
@@ -213,7 +256,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     val host = IntArray(2).also(backdrop::getLocationOnScreen)
                     androidx.compose.ui.geometry.Rect((page[0]-host[0]).toFloat(), (page[1]-host[1]).toFloat(),
                         (page[0]-host[0]+geckoView.width).toFloat(), (page[1]-host[1]+geckoView.height).toFloat())
-                }, com.flowlynx.ui.theme.surfaceColorForTheme(composeWorkspaceTheme, composeWorkspacePrivate, isSystemDarkUi()))
+                }, com.flowlynx.ui.theme.surfaceColorForTheme(composeWorkspaceTheme, composeWorkspacePrivate, isResolvedDarkUi()))
             }
         }
         backdrop.bringToFront()
@@ -336,12 +379,13 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private val extTag = "FlowlynxExtensions"
     /** Spec 5.1 install guards: one entry dialog, one consent, one install. */
     private var extensionDialogShown: Boolean = false
+    /** Live refresh hook for the open Extensions panel when engine action delegates update. */
+    private var refreshExtensionPanel: (() -> Unit)? = null
     private var extensionConsentShown: Boolean = false
     private var extensionInstallActive: Boolean = false
     private var extensionCancelToasted: Boolean = false
     /** Set by an explicit consent-button choice before dismiss fires. */
     private var extensionConsentChoiceMade: Boolean = false
-    private var extensionDialog: androidx.appcompat.app.AlertDialog? = null
     private var extensionConsentDialog: androidx.appcompat.app.AlertDialog? = null
     private var pendingStaging: java.io.File? = null
     private var pendingPromptResult: GeckoResult<WebExtension.PermissionPromptResponse>? = null
@@ -526,6 +570,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         androidx.core.view.ViewCompat.requestApplyInsets(findViewById(R.id.main_column))
 
         coordinator = application as FlowlynxApp
+        hydrateInitialAppearance()
         if (coordinator.osPermissionHandoff != null &&
             permissionResultRoutingOwner === coordinator.osPermissionHandoff) {
             ownedOsPermissionHandoff = coordinator.osPermissionHandoff
@@ -596,6 +641,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         toolbarFragment =
             supportFragmentManager.findFragmentById(R.id.toolbar_fragment) as ToolbarFragment
         toolbarFragment.listener = this
+        toolbarFragment.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
         emptyRecoveryCard?.let(toolbarFragment::hostRecoveryCard)
         toolbarFragment.modalActive = { visibleSheet() != null || compactModalDepth > 0 || !hasWindowFocus() || supportFragmentManager.isStateSaved }
         toolbarFragment.editorBlocked = { visibleSheet() != null || compactModalDepth > 0 || supportFragmentManager.isStateSaved }
@@ -633,6 +679,29 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             try {
                 coordinator.appPreferences?.bubbleMagneticSnap?.collect { enabled ->
                     toolbarFragment.configureBubbleMagneticSnap(enabled)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+        lifecycleScope.launch {
+            try {
+                coordinator.appPreferences?.themeMode?.collect { mode ->
+                    composeThemeMode = AppPreferences.resolveThemeMode(mode)
+                    toolbarFragment.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
+                    syncSystemBarAppearance()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+        lifecycleScope.launch {
+            try {
+                coordinator.appPreferences?.extraExpressiveRadii?.collect { enabled ->
+                    composeExtraExpressiveRadii = enabled
+                    toolbarFragment.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1062,11 +1131,6 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
         extensionConsentShown = false
         extensionDialogShown = false
-        try {
-            extensionDialog?.dismiss()
-        } catch (_: Exception) {
-        }
-        extensionDialog = null
         try {
             extensionConsentDialog?.dismiss()
         } catch (_: Exception) {
@@ -1502,7 +1566,13 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         val wasSaving = savingTransientState
         savingTransientState = true
         val transient = supportFragmentManager.fragments.filter {
-            it is TabsSheet || it is WorkspaceSheet || it is BrowserSurfaceSheet || it is com.flowlynx.browser.workspaces.MoveDestinationSheet
+            it is TabsSheet || it is WorkspaceSheet || it is BrowserSurfaceSheet ||
+                it is com.flowlynx.browser.workspaces.MoveDestinationSheet ||
+                it is HistorySheet ||
+                it is ExtensionPopupSheet
+        }
+        if (popupSheet != null) {
+            closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
         }
         if (transient.isNotEmpty()) {
             supportFragmentManager.beginTransaction().apply { transient.forEach { remove(it) } }
@@ -2262,42 +2332,65 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             }
             val titleOrigin = origin ?: getString(R.string.origin_dialog_no_site)
             val pending = initial.toMutableMap()
-            var settingsDialog: androidx.appcompat.app.AlertDialog? = null
-            val composeView = ComposeView(this@MainActivity).apply {
-                setBrowserContent {
-                    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
-                        var states by androidx.compose.runtime.remember {
-                            androidx.compose.runtime.mutableStateOf<Map<SitePermissions.Capability, SitePermissions.Decision?>>(pending.toMap())
-                        }
+            lateinit var sheet: BrowserSurfaceSheet
+            fun sheetActive(): Boolean = ownsSite() && visibleSheet() === sheet && sheet.dialog?.isShowing == true
+            sheet = createSurfaceSheet(
+                theme = workspace.theme,
+                isPrivate = isPrivate,
+                onDismissed = {
+                    siteSettingsDialogShown = false
+                    focusHistoryInvoker()
+                },
+                fullHeight = false,
+            ) {
+                var states by androidx.compose.runtime.remember {
+                    androidx.compose.runtime.mutableStateOf<Map<SitePermissions.Capability, SitePermissions.Decision?>>(pending.toMap())
+                }
+                ExpressivePanelEntry(Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ExpressivePanelHeader(
+                            title = getString(R.string.site_settings_title),
+                            isPrivate = isPrivate,
+                            onBack = { sheet.dismiss() },
+                            backContentDescription = getString(R.string.site_settings_done),
+                        )
                         SiteSettingsRow(
                             securityLabel = "$titleOrigin — $securityLabel",
                             states = states,
                             onDecision = { capability, decision ->
-                                if (origin == null || !ownsSite() || settingsDialog?.isShowing != true) return@SiteSettingsRow
+                                if (origin == null || !sheetActive()) return@SiteSettingsRow
                                 coordinator.setSitePermission(workspaceId, origin, capability, decision, tab?.id, isPrivate)
                                 if (decision == null) pending.remove(capability) else pending[capability] = decision
                                 states = pending.toMap()
                             },
                             actionsEnabled = origin != null,
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            FilledTonalButton(
+                                onClick = { sheet.dismiss() },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(getString(R.string.site_settings_done))
+                            }
+                        }
                     }
                 }
             }
-            settingsDialog = overlayDialogBuilder(this@MainActivity)
-                .setTitle(getString(R.string.site_settings_title))
-                .setView(composeView)
-                .setPositiveButton(getString(R.string.site_settings_done), null)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setOnDismissListener {
-                    siteSettingsDialogShown = false
-                    try {
-                        composeView.disposeComposition()
-                    } catch (_: Exception) {
-                    }
-                }
-                .create()
-            requestEpoch = sheetRequestEpoch
-            if (requestEpoch == sheetRequestEpoch && ownsSite()) settingsDialog?.show() else siteSettingsDialogShown = false
+            if (requestEpoch == sheetRequestEpoch && ownsSite()) {
+                showSingleSheet(
+                    sheet,
+                    "BrowserSurfaceSheet",
+                    onAbandoned = { siteSettingsDialogShown = false },
+                )
+            } else {
+                siteSettingsDialogShown = false
+            }
         }
     }
 
@@ -2369,7 +2462,21 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         } catch (_: Exception) {
             return
         }
-        val sheet = HistorySheet.newInstance(snapshot).apply {
+        val workspace = try {
+            coordinator.activeWorkspace()
+        } catch (_: Exception) {
+            null
+        }
+        val sheet = HistorySheet.newInstance(
+            snapshot = snapshot,
+            workspaceTheme = workspace?.theme ?: com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
+            isPrivateWorkspace = workspace?.isPrivate == true || tab.isPrivate,
+            themeMode = composeThemeMode,
+            extraExpressiveRadii = composeExtraExpressiveRadii,
+        ).apply {
+            onClearHistory = {
+                if (browserActionsReady()) showClearBrowsingDataSettings()
+            }
             onEntrySelected = entry@{ index ->
                 // Navigate from the shown snapshot's position (never
                 // re-parsed), so selection cannot drift from the sheet.
@@ -2764,9 +2871,15 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     private fun updateCachedExtensionCount(extensions: List<WebExtension>) {
-        cachedExtensionCount = extensions.count { runCatching { it.metaData.enabled }.getOrDefault(true) }
+        updateCachedExtensionCount(
+            extensions.count { runCatching { it.metaData.enabled }.getOrDefault(true) },
+        )
+    }
+
+    private fun updateCachedExtensionCount(count: Int) {
+        cachedExtensionCount = count.coerceAtLeast(0)
         try {
-            toolbarFragment.updateExtensionCount(extensions.size)
+            toolbarFragment.updateExtensionCount(cachedExtensionCount)
         } catch (_: Exception) {
         }
         try {
@@ -2875,7 +2988,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             action()
         }
         lateinit var update: () -> Unit
-        sheet = BrowserSurfaceSheet(workspace.theme, workspace.isPrivate, onDismissed = {
+        sheet = createSurfaceSheet(workspace.theme, workspace.isPrivate, onDismissed = {
             if (refreshDrawerNavigation === update) refreshDrawerNavigation = null
             if (activeNavigationToken === token) activeNavigationToken = null
             focusHistoryInvoker()
@@ -2960,6 +3073,11 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         val workspace = coordinator.activeWorkspace()
         val tabId = coordinator.activeTabOrNull()?.id
         val token = Any()
+        val appVersion = try {
+            packageManager.getPackageInfo(packageName, 0)?.versionName?.takeIf { it.isNotBlank() } ?: "1.0"
+        } catch (_: Exception) {
+            "1.0"
+        }
         lateinit var sheet: BrowserSurfaceSheet
         fun command(action: () -> Unit) {
             if (!browserActionsReady() || isFinishing || isDestroyed || savingTransientState || supportFragmentManager.isStateSaved ||
@@ -2969,134 +3087,132 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             sheet.dismissNow()
             action()
         }
-        sheet = BrowserSurfaceSheet(workspace.theme, workspace.isPrivate, onDismissed = {
+        sheet = createSurfaceSheet(workspace.theme, workspace.isPrivate, onDismissed = {
             if (activeNavigationToken === token) activeNavigationToken = null
             focusHistoryInvoker()
         }) {
-            var category by remember { mutableStateOf<String?>(null) }
-            androidx.activity.compose.BackHandler(category != null) { category = null }
-            Text(category ?: "Settings", style = MaterialTheme.typography.headlineSmall)
             val prefs = coordinator.appPreferences
-            when (category) {
-                null -> {
-                    Text("Browsing", style = MaterialTheme.typography.labelLarge)
-                    MenuCommand("Search and link handling") { category = "Search and link handling" }
-                    MenuCommand("Tabs and memory") { category = "Tabs and memory" }
-                    Text("Personalization", style = MaterialTheme.typography.labelLarge)
-                    MenuCommand("Controls") { category = "Controls" }
-                    MenuCommand("Workspaces", workspace.name) { command { onWorkspaceClick() } }
-                    Text("Privacy", style = MaterialTheme.typography.labelLarge)
-                    MenuCommand(getString(R.string.clear_browsing_data_title)) { command { showClearBrowsingDataSettings() } }
-                }
-                "Search and link handling" -> {
-                    val provider = preferenceSummary(prefs?.defaultSearchEngineUrl) {
-                        com.flowlynx.browser.tabs.TabsSheet.domainLabelForUrl(it.replace("%s", "")).ifBlank { "Custom provider" }
-                    }
-                    val routing = preferenceSummary(prefs?.externalIntentRouting) { getString(when (it) {
+            val autoMorph by (prefs?.autoMorphBubble ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_AUTO_MORPH_BUBBLE))
+                .collectAsState(initial = AppPreferences.DEFAULT_AUTO_MORPH_BUBBLE)
+            val magneticSnap by (prefs?.bubbleMagneticSnap ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_BUBBLE_MAGNETIC_SNAP))
+                .collectAsState(initial = AppPreferences.DEFAULT_BUBBLE_MAGNETIC_SNAP)
+            val provider = preferenceSummary(prefs?.defaultSearchEngineUrl) {
+                com.flowlynx.browser.tabs.TabsSheet.domainLabelForUrl(it.replace("%s", "")).ifBlank { "Custom provider" }
+            }
+            val routing = preferenceSummary(prefs?.externalIntentRouting) {
+                getString(
+                    when (it) {
                         AppPreferences.ROUTING_DEFAULT_INBOX -> R.string.external_routing_inbox
                         AppPreferences.ROUTING_PROMPT -> R.string.external_routing_prompt
                         else -> R.string.external_routing_active
-                    }) }
-                    val inbox = preferenceSummary(prefs?.defaultInboxWorkspaceId) { id ->
-                        coordinator.workspaces.firstOrNull { it.id.toString() == id }?.name ?: "No Inbox"
-                    }
-                    MenuCommand("Search provider", provider, prefs != null) { command { showSearchSettings() } }
-                    MenuCommand("Desktop site", if (coordinator.activeTabOrNull()?.desktopSite == true) "On" else "Off") { command { showDesktopSettings() } }
-                    MenuCommand(getString(R.string.external_routing_title), routing, prefs != null) { command { showRoutingModePicker() } }
-                    MenuCommand(getString(R.string.external_inbox_title), inbox, prefs != null) { command { showInboxPicker() } }
-                }
-                "Tabs and memory" -> {
-                    val pool = preferenceSummary(prefs?.maxActiveSessions) { if (it == AppPreferences.DEFAULT_MAX_ACTIVE_SESSIONS) "Automatic" else it.toString() }
-                    MenuCommand("Resident sessions", pool, prefs != null) { command { showPoolSettings() } }
-                }
-                "Controls" -> {
-                    val handle = preferenceSummary(prefs?.handlePosition) { (side, height) ->
-                        val sideLabel = getString(
-                            if (side == AppPreferences.SIDE_RAIL_LEFT) R.string.handle_position_left_edge
-                            else R.string.handle_position_right_edge,
-                        )
-                        getString(R.string.handle_position_summary, sideLabel, Math.round(height * 100f))
-                    }
-                    val autoMorph by (prefs?.autoMorphBubble ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_AUTO_MORPH_BUBBLE))
-                        .collectAsState(initial = AppPreferences.DEFAULT_AUTO_MORPH_BUBBLE)
-                    val magneticSnap by (prefs?.bubbleMagneticSnap ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_BUBBLE_MAGNETIC_SNAP))
-                        .collectAsState(initial = AppPreferences.DEFAULT_BUBBLE_MAGNETIC_SNAP)
-                    val sideRailSummary = when (storedSideRail) {
-                        AppPreferences.SIDE_RAIL_LEFT -> getString(R.string.side_rail_position_left)
-                        AppPreferences.SIDE_RAIL_RIGHT -> getString(R.string.side_rail_position_right)
-                        else -> getString(R.string.side_rail_position_default)
-                    }
-                    MenuCommand(getString(R.string.overflow_sidebar_position), sideRailSummary) { command { showSideRailPositionPicker() } }
-                    MenuCommand(getString(R.string.handle_position_title), handle) { command { toolbarFragment.showHandlePositionPicker() } }
-                    Surface(
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(getString(R.string.setting_auto_morph_title), style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    getString(R.string.setting_auto_morph_summary),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = autoMorph,
-                                enabled = prefs != null,
-                                onCheckedChange = { checked ->
-                                    lifecycleScope.launch {
-                                        try {
-                                            prefs?.setAutoMorphBubble(checked)
-                                        } catch (e: kotlinx.coroutines.CancellationException) {
-                                            throw e
-                                        } catch (_: Exception) {
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(getString(R.string.setting_magnetic_snap_title), style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    getString(R.string.setting_magnetic_snap_summary),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = magneticSnap,
-                                enabled = prefs != null,
-                                onCheckedChange = { checked ->
-                                    lifecycleScope.launch {
-                                        try {
-                                            prefs?.setBubbleMagneticSnap(checked)
-                                        } catch (e: kotlinx.coroutines.CancellationException) {
-                                            throw e
-                                        } catch (_: Exception) {
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
+                    },
+                )
             }
-            TextButton(onClick = { if (category == null) sheet.dismiss() else category = null }) { Text(if (category == null) "Done" else "Back to settings") }
+            val inbox = preferenceSummary(prefs?.defaultInboxWorkspaceId) { id ->
+                coordinator.workspaces.firstOrNull { it.id.toString() == id }?.name ?: "No Inbox"
+            }
+            val pool = preferenceSummary(prefs?.maxActiveSessions) {
+                if (it == AppPreferences.DEFAULT_MAX_ACTIVE_SESSIONS) "Automatic" else "$it sessions"
+            }
+            val handle = preferenceSummary(prefs?.handlePosition) { (side, height) ->
+                val sideLabel = getString(
+                    if (side == AppPreferences.SIDE_RAIL_LEFT) R.string.handle_position_left_edge
+                    else R.string.handle_position_right_edge,
+                )
+                getString(R.string.handle_position_summary, sideLabel, Math.round(height * 100f))
+            }
+            val sideRailSummary = when (storedSideRail) {
+                AppPreferences.SIDE_RAIL_LEFT -> getString(R.string.side_rail_position_left)
+                AppPreferences.SIDE_RAIL_RIGHT -> getString(R.string.side_rail_position_right)
+                else -> getString(R.string.side_rail_position_default)
+            }
+            val desktopSummary = if (coordinator.activeTabOrNull()?.desktopSite == true) "On" else "Off"
+            SettingsPanel(
+                isPrivate = workspace.isPrivate,
+                prefsAvailable = prefs != null,
+                workspaceName = workspace.name,
+                themeMode = composeThemeMode,
+                extraExpressiveRadii = composeExtraExpressiveRadii,
+                autoMorphBubble = autoMorph,
+                bubbleMagneticSnap = magneticSnap,
+                sideRailSummary = sideRailSummary,
+                handleSummary = handle,
+                searchProviderSummary = provider,
+                desktopSiteSummary = desktopSummary,
+                externalRoutingSummary = routing,
+                inboxWorkspaceSummary = inbox,
+                residentPoolSummary = pool,
+                appVersion = appVersion,
+                onBack = { sheet.dismiss() },
+                onThemeModeChange = mode@{ nextMode ->
+                    val activePrefs = prefs ?: return@mode
+                    val safeMode = AppPreferences.sanitizeThemeMode(nextMode)
+                    val previousMode = composeThemeMode
+                    composeThemeMode = safeMode
+                    toolbarFragment.updateAppearance(safeMode, composeExtraExpressiveRadii)
+                    syncSystemBarAppearance()
+                    lifecycleScope.launch {
+                        try {
+                            activePrefs.setThemeMode(safeMode)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            if (composeThemeMode == safeMode) {
+                                composeThemeMode = previousMode
+                                toolbarFragment.updateAppearance(previousMode, composeExtraExpressiveRadii)
+                                syncSystemBarAppearance()
+                            }
+                        }
+                    }
+                },
+                onExtraExpressiveRadiiChange = radii@{ checked ->
+                    val activePrefs = prefs ?: return@radii
+                    val previousRadii = composeExtraExpressiveRadii
+                    composeExtraExpressiveRadii = checked
+                    toolbarFragment.updateAppearance(composeThemeMode, checked)
+                    lifecycleScope.launch {
+                        try {
+                            activePrefs.setExtraExpressiveRadii(checked)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            if (composeExtraExpressiveRadii == checked) {
+                                composeExtraExpressiveRadii = previousRadii
+                                toolbarFragment.updateAppearance(composeThemeMode, previousRadii)
+                            }
+                        }
+                    }
+                },
+                onOpenWorkspaces = { command { onWorkspaceClick() } },
+                onAutoMorphBubbleChange = { checked ->
+                    lifecycleScope.launch {
+                        try {
+                            prefs?.setAutoMorphBubble(checked)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                        }
+                    }
+                },
+                onBubbleMagneticSnapChange = { checked ->
+                    lifecycleScope.launch {
+                        try {
+                            prefs?.setBubbleMagneticSnap(checked)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                        }
+                    }
+                },
+                onOpenSideRailPosition = { command { showSideRailPositionPicker() } },
+                onOpenHandlePosition = { command { toolbarFragment.showHandlePositionPicker() } },
+                onOpenSearchSettings = { command { showSearchSettings() } },
+                onOpenDesktopSettings = { command { showDesktopSettings() } },
+                onOpenRoutingMode = { command { showRoutingModePicker() } },
+                onOpenInboxPicker = { command { showInboxPicker() } },
+                onOpenPoolSettings = { command { showPoolSettings() } },
+                onOpenClearBrowsingData = { command { showClearBrowsingDataSettings() } },
+            )
         }
         showSingleSheet(sheet, "BrowserSurfaceSheet", navigationToken = token)
     }
@@ -3109,36 +3225,66 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             Toast.makeText(this, "Settings unavailable right now.", Toast.LENGTH_SHORT).show()
             return
         }
+        val workspace = coordinator.activeWorkspace()
         lifecycleScope.launch {
             val stored = try {
                 prefs.externalIntentRouting.first()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
                 AppPreferences.DEFAULT_EXTERNAL_INTENT_ROUTING
             }
             if (isFinishing || isDestroyed) return@launch
             val sanitized = AppPreferences.sanitizeExternalRouting(stored)
-            val options = arrayOf(
-                getString(R.string.external_routing_active),
-                getString(R.string.external_routing_inbox),
-                getString(R.string.external_routing_prompt),
+            val options = listOf(
+                AppPreferences.ROUTING_ACTIVE_WORKSPACE to getString(R.string.external_routing_active),
+                AppPreferences.ROUTING_DEFAULT_INBOX to getString(R.string.external_routing_inbox),
+                AppPreferences.ROUTING_PROMPT to getString(R.string.external_routing_prompt),
             )
-            val modes = arrayOf(
-                AppPreferences.ROUTING_ACTIVE_WORKSPACE,
-                AppPreferences.ROUTING_DEFAULT_INBOX,
-                AppPreferences.ROUTING_PROMPT,
-            )
-            val checked = modes.indexOf(sanitized).takeIf { it >= 0 } ?: 0
-            overlayDialogBuilder(this@MainActivity)
-                .setTitle(getString(R.string.external_routing_title))
-                .setSingleChoiceItems(options, checked) { dialog, which ->
-                    dialog.dismiss()
-                    val next = modes.getOrNull(which) ?: AppPreferences.ROUTING_ACTIVE_WORKSPACE
-                    lifecycleScope.launch {
-                        runCatching { prefs.setExternalIntentRouting(next) }
+            lateinit var sheet: BrowserSurfaceSheet
+            sheet = createSurfaceSheet(
+                theme = workspace.theme,
+                isPrivate = workspace.isPrivate,
+                onDismissed = { focusHistoryInvoker() },
+                fullHeight = false,
+            ) {
+                ExpressivePanelEntry(Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ExpressivePanelHeader(
+                            title = getString(R.string.external_routing_title),
+                            isPrivate = workspace.isPrivate,
+                            onBack = { sheet.dismiss() },
+                        )
+                        ExpressiveChoiceList(
+                            options = options,
+                            selected = sanitized,
+                            onSelect = { next ->
+                                sheet.dismiss()
+                                lifecycleScope.launch {
+                                    try {
+                                        prefs.setExternalIntentRouting(next)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(
+                                onClick = { sheet.dismiss() },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(getString(android.R.string.cancel))
+                            }
+                        }
                     }
                 }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
+            }
+            showSingleSheet(sheet, "BrowserSurfaceSheet")
         }
     }
 
@@ -3154,6 +3300,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             Toast.makeText(this, "Settings unavailable right now.", Toast.LENGTH_SHORT).show()
             return
         }
+        val workspace = coordinator.activeWorkspace()
         lifecycleScope.launch {
             val standards = try {
                 coordinator.workspaces.filterNot { it.isPrivate }
@@ -3162,6 +3309,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             }
             val current = try {
                 prefs.defaultInboxWorkspaceId.first()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
                 null
             }
@@ -3171,35 +3320,67 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             } catch (_: Exception) {
                 "No Inbox"
             }
-            val options = mutableListOf(noneLabel)
-            val ids = mutableListOf<String?>(null)
-            for (ws in standards) {
-                val emoji = ws.emoji.ifEmpty { "•" }
-                val name = ws.name.ifEmpty { getString(R.string.desc_workspace) }
-                options.add("$emoji $name")
-                ids.add(ws.id.toString())
+            val options = buildList<Pair<String?, String>> {
+                add(null to noneLabel)
+                for (ws in standards) {
+                    val emoji = ws.emoji.ifEmpty { "•" }
+                    val name = ws.name.ifEmpty { getString(R.string.desc_workspace) }
+                    add(ws.id.toString() to "$emoji $name")
+                }
             }
-            val checked = ids.indexOf(current).takeIf { it >= 0 } ?: 0
-            overlayDialogBuilder(this@MainActivity)
-                .setTitle(getString(R.string.external_inbox_title))
-                .setSingleChoiceItems(options.toTypedArray(), checked) { dialog, which ->
-                    dialog.dismiss()
-                    val next = ids.getOrNull(which)
-                    lifecycleScope.launch {
-                        // Standard-only by construction; guarded writer keeps
-                        // private IDs out even if the list ever drifts.
-                        runCatching { prefs.setDefaultInboxWorkspaceId(next, isPrivate = false) }
+            val selectedId = if (options.any { it.first == current }) current else null
+            lateinit var sheet: BrowserSurfaceSheet
+            sheet = createSurfaceSheet(
+                theme = workspace.theme,
+                isPrivate = workspace.isPrivate,
+                onDismissed = { focusHistoryInvoker() },
+                fullHeight = false,
+            ) {
+                ExpressivePanelEntry(Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ExpressivePanelHeader(
+                            title = getString(R.string.external_inbox_title),
+                            isPrivate = workspace.isPrivate,
+                            onBack = { sheet.dismiss() },
+                        )
+                        ExpressiveChoiceList(
+                            options = options,
+                            selected = selectedId,
+                            onSelect = { next ->
+                                sheet.dismiss()
+                                lifecycleScope.launch {
+                                    // Standard-only by construction; guarded writer keeps
+                                    // private IDs out even if the list ever drifts.
+                                    try {
+                                        prefs.setDefaultInboxWorkspaceId(next, isPrivate = false)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(
+                                onClick = { sheet.dismiss() },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(getString(android.R.string.cancel))
+                            }
+                        }
                     }
                 }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
+            }
+            showSingleSheet(sheet, "BrowserSurfaceSheet")
         }
     }
 
     /**
-     * Global LEFT/RIGHT sidebar anchor (wide viewports) reusing the
-     * single-choice dialog pattern. Persists via
-     * [AppPreferences.setSideRailPosition]; absent value keeps the
+     * Global LEFT/RIGHT sidebar anchor (wide viewports) in a tonal Compose sheet.
+     * Persists via [AppPreferences.setSideRailPosition]; absent value keeps the
      * leading-edge default.
      */
     private fun showSideRailPositionPicker() {
@@ -3209,27 +3390,56 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             Toast.makeText(this, "Settings unavailable right now.", Toast.LENGTH_SHORT).show()
             return
         }
-        val options = arrayOf(
-            getString(R.string.side_rail_position_left),
-            getString(R.string.side_rail_position_right),
+        val workspace = coordinator.activeWorkspace()
+        val options = listOf(
+            AppPreferences.SIDE_RAIL_LEFT to getString(R.string.side_rail_position_left),
+            AppPreferences.SIDE_RAIL_RIGHT to getString(R.string.side_rail_position_right),
         )
         val current = NavigationDockConfig.resolveSideRailPosition(storedSideRail, isRtlLayout())
-        val checked = if (current == AppPreferences.SIDE_RAIL_RIGHT) 1 else 0
-        overlayDialogBuilder(this)
-            .setTitle(getString(R.string.overflow_sidebar_position))
-            .setSingleChoiceItems(options, checked) { dialog, which ->
-                dialog.dismiss()
-                val next = if (which == 1) {
-                    AppPreferences.SIDE_RAIL_RIGHT
-                } else {
-                    AppPreferences.SIDE_RAIL_LEFT
-                }
-                lifecycleScope.launch {
-                    runCatching { prefs.setSideRailPosition(next) }
+        lateinit var sheet: BrowserSurfaceSheet
+        sheet = createSurfaceSheet(
+            theme = workspace.theme,
+            isPrivate = workspace.isPrivate,
+            onDismissed = { focusHistoryInvoker() },
+            fullHeight = false,
+        ) {
+            ExpressivePanelEntry(Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ExpressivePanelHeader(
+                        title = getString(R.string.overflow_sidebar_position),
+                        isPrivate = workspace.isPrivate,
+                        onBack = { sheet.dismiss() },
+                    )
+                    ExpressiveChoiceList(
+                        options = options,
+                        selected = current,
+                        onSelect = { next ->
+                            sheet.dismiss()
+                            lifecycleScope.launch {
+                                try {
+                                    prefs.setSideRailPosition(next)
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                }
+                            }
+                        },
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(
+                            onClick = { sheet.dismiss() },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(getString(android.R.string.cancel))
+                        }
+                    }
                 }
             }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        }
+        showSingleSheet(sheet, "BrowserSurfaceSheet")
     }
 
     /** Move picker for the active tab (single-surface, source unchanged until confirm). */
@@ -3354,21 +3564,44 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             Toast.makeText(this, "Settings unavailable right now.", Toast.LENGTH_SHORT).show()
             return
         }
+        val workspace = coordinator.activeWorkspace()
         poolDialogShown = true
         lifecycleScope.launch {
             val stored = try {
                 prefs.maxActiveSessions.first()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                poolDialogShown = false
+                throw e
             } catch (_: Exception) {
                 AppPreferences.DEFAULT_MAX_ACTIVE_SESSIONS
             }
+            if (isFinishing || isDestroyed) {
+                poolDialogShown = false
+                return@launch
+            }
             val tier = app.deviceTier
             val latched = app.pressureLatched
-            val composeView = ComposeView(this@MainActivity).apply {
-                setBrowserContent {
-                    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
-                        // Stateful so the radio recomposes immediately on write
-                        // without waiting for the DataStore flow round-trip.
-                        var current by remember(stored) { mutableStateOf(stored) }
+            lateinit var sheet: BrowserSurfaceSheet
+            sheet = createSurfaceSheet(
+                theme = workspace.theme,
+                isPrivate = workspace.isPrivate,
+                onDismissed = {
+                    poolDialogShown = false
+                    focusHistoryInvoker()
+                },
+                fullHeight = false,
+            ) {
+                var current by remember(stored) { mutableStateOf(stored) }
+                ExpressivePanelEntry(Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ExpressivePanelHeader(
+                            title = "Resident sessions",
+                            isPrivate = workspace.isPrivate,
+                            onBack = { sheet.dismiss() },
+                        )
                         PoolSettingsRow(
                             storedOverride = current,
                             deviceTier = tier,
@@ -3376,30 +3609,36 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                             onOverrideChange = { next ->
                                 current = next
                                 lifecycleScope.launch {
-                                    runCatching { prefs.setMaxActiveSessions(next) }
+                                    try {
+                                        prefs.setMaxActiveSessions(next)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
                                 }
                             },
                         )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            FilledTonalButton(
+                                onClick = { sheet.dismiss() },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("Done")
+                            }
+                        }
                     }
                 }
             }
-            overlayDialogBuilder(this@MainActivity)
-                .setTitle("Resident sessions")
-                .setView(composeView)
-                .setPositiveButton("Done", null)
-                .setOnDismissListener {
-                    poolDialogShown = false
-                    try {
-                        composeView.disposeComposition()
-                    } catch (_: Exception) {
-                    }
-                }
-                .show()
+            showSingleSheet(
+                sheet,
+                "BrowserSurfaceSheet",
+                onAbandoned = { poolDialogShown = false },
+            )
         }
     }
 
     /**
-     * Spec 6.1 search-provider dialog: DuckDuckGo (default), Startpage,
+     * Spec 6.1 search-provider sheet: DuckDuckGo (default), Startpage,
      * Google, SearXNG endpoint, or one custom template. Writes happen only on
      * Save through the guarded [AppPreferences.setDefaultSearchEngineUrl];
      * invalid input shows an inline error and never persists, and Cancel
@@ -3413,10 +3652,14 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             Toast.makeText(this, "Settings unavailable right now.", Toast.LENGTH_SHORT).show()
             return
         }
+        val workspace = coordinator.activeWorkspace()
         searchDialogShown = true
         lifecycleScope.launch {
             val stored = try {
                 prefs.defaultSearchEngineUrl.first()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                searchDialogShown = false
+                throw e
             } catch (_: Exception) {
                 AppPreferences.DEFAULT_SEARCH_ENGINE_URL_VALUE
             }
@@ -3424,64 +3667,75 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 searchDialogShown = false
                 return@launch
             }
-            var pending = AppPreferences.resolveSearchTemplate(stored)
-            var searchValid = true
-            var searchDialog: androidx.appcompat.app.AlertDialog? = null
-            val composeView = ComposeView(this@MainActivity).apply {
-                setBrowserContent {
-                    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
+            lateinit var sheet: BrowserSurfaceSheet
+            sheet = createSurfaceSheet(
+                theme = workspace.theme,
+                isPrivate = workspace.isPrivate,
+                onDismissed = {
+                    searchDialogShown = false
+                    focusHistoryInvoker()
+                },
+                fullHeight = false,
+            ) {
+                var pending by remember(stored) { mutableStateOf(AppPreferences.resolveSearchTemplate(stored)) }
+                var searchValid by remember(stored) { mutableStateOf(true) }
+                ExpressivePanelEntry(Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ExpressivePanelHeader(
+                            title = "Search provider",
+                            isPrivate = workspace.isPrivate,
+                            onBack = { sheet.dismiss() },
+                        )
                         SearchSettingsRow(
                             initialTemplate = stored,
                             onPendingChange = { pending = it },
-                            onValidityChange = { valid ->
-                                searchValid = valid
-                                try {
-                                    searchDialog?.getButton(
-                                        androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE,
-                                    )?.isEnabled = valid
-                                } catch (_: Exception) {
-                                }
-                            },
+                            onValidityChange = { searchValid = it },
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End),
+                        ) {
+                            TextButton(
+                                onClick = { sheet.dismiss() },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(getString(android.R.string.cancel))
+                            }
+                            Button(
+                                onClick = {
+                                    val toSave = pending
+                                    sheet.dismiss()
+                                    lifecycleScope.launch {
+                                        try {
+                                            prefs.setDefaultSearchEngineUrl(toSave)
+                                        } catch (e: kotlinx.coroutines.CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                },
+                                enabled = searchValid,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("Save")
+                            }
+                        }
                     }
                 }
             }
-            searchDialog = overlayDialogBuilder(this@MainActivity)
-                .setTitle("Search provider")
-                .setView(composeView)
-                .setPositiveButton("Save") { _, _ ->
-                    val toSave = pending
-                    lifecycleScope.launch {
-                        runCatching { prefs.setDefaultSearchEngineUrl(toSave) }
-                    }
-                }
-                .setNegativeButton(android.R.string.cancel, null)
-                .setOnDismissListener {
-                    searchDialogShown = false
-                    searchDialog = null
-                    try {
-                        composeView.disposeComposition()
-                    } catch (_: Exception) {
-                    }
-                }
-                .create()
-            // Save starts enabled (the opening selection is always a valid
-            // template) and tracks field validity above, so an invalid
-            // visible field can never be saved.
-            searchDialog?.setOnShowListener {
-                try {
-                    searchDialog?.getButton(
-                        androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE,
-                    )?.isEnabled = searchValid
-                } catch (_: Exception) {
-                }
-            }
-            searchDialog?.show()
+            showSingleSheet(
+                sheet,
+                "BrowserSurfaceSheet",
+                onAbandoned = { searchDialogShown = false },
+            )
         }
     }
 
     /**
-     * Spec 6.2 Desktop Site dialog: per-tab toggle (checked reflects the
+     * Spec 6.2 Desktop Site sheet: per-tab toggle (checked reflects the
      * active tab's actual mode) plus the global default for new tabs.
      * Both values stay pending until Save; Cancel preserves prior state.
      * Save writes the default via [AppPreferences.setDesktopSiteDefault] and
@@ -3496,10 +3750,14 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             Toast.makeText(this, "Settings unavailable right now.", Toast.LENGTH_SHORT).show()
             return
         }
+        val workspace = coordinator.activeWorkspace()
         desktopDialogShown = true
         lifecycleScope.launch {
             val stored = try {
                 prefs.desktopSiteDefault.first()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                desktopDialogShown = false
+                throw e
             } catch (_: Exception) {
                 AppPreferences.DEFAULT_DESKTOP_SITE
             }
@@ -3513,113 +3771,141 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 return@launch
             }
             val openedTabId = openedTab?.id
-            var pendingDefault = stored
-            var pendingTabMode = openedTab?.desktopSite == true
-            var desktopDialog: androidx.appcompat.app.AlertDialog? = null
-            val composeView = ComposeView(this@MainActivity).apply {
-                setBrowserContent {
-                    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
-                        // Stateful so the switches recompose immediately while
-                        // the pending values below gate the Save-time writes.
-                        var tabMode by remember { mutableStateOf(pendingTabMode) }
-                        var defaultMode by remember { mutableStateOf(pendingDefault) }
+            val initialTabMode = openedTab?.desktopSite == true
+            lateinit var sheet: BrowserSurfaceSheet
+            sheet = createSurfaceSheet(
+                theme = workspace.theme,
+                isPrivate = workspace.isPrivate,
+                onDismissed = {
+                    desktopDialogShown = false
+                    focusHistoryInvoker()
+                },
+                fullHeight = false,
+            ) {
+                var tabMode by remember(openedTabId, initialTabMode) { mutableStateOf(initialTabMode) }
+                var defaultMode by remember(stored) { mutableStateOf(stored) }
+                ExpressivePanelEntry(Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ExpressivePanelHeader(
+                            title = "Desktop site",
+                            isPrivate = workspace.isPrivate,
+                            onBack = { sheet.dismiss() },
+                        )
                         DesktopSettingsRow(
                             tabDesktopSite = tabMode,
-                            onTabDesktopSiteChange = { next ->
-                                tabMode = next
-                                pendingTabMode = next
-                            },
+                            onTabDesktopSiteChange = { tabMode = it },
                             desktopDefault = defaultMode,
-                            onDesktopDefaultChange = { next ->
-                                defaultMode = next
-                                pendingDefault = next
-                            },
+                            onDesktopDefaultChange = { defaultMode = it },
                             tabAvailable = openedTab != null,
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End),
+                        ) {
+                            TextButton(
+                                onClick = { sheet.dismiss() },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(getString(android.R.string.cancel))
+                            }
+                            Button(
+                                onClick = {
+                                    val toSaveDefault = defaultMode
+                                    val toApplyTab = tabMode
+                                    sheet.dismiss()
+                                    lifecycleScope.launch {
+                                        // Spec 6.2: refresh the volatile default cache on a
+                                        // confirmed write so sessions built right after Save
+                                        // see it without waiting for the collector round-trip.
+                                        try {
+                                            prefs.setDesktopSiteDefault(toSaveDefault)
+                                            coordinator.updateDesktopSiteDefaultCache(toSaveDefault)
+                                        } catch (e: kotlinx.coroutines.CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                    val targetId = openedTabId
+                                    if (targetId != null) {
+                                        val applied = runCatching {
+                                            coordinator.setTabDesktopSiteById(targetId, toApplyTab)
+                                        }.getOrDefault(false)
+                                        if (applied) {
+                                            val foreground = try {
+                                                coordinator.activeTabOrNull()
+                                            } catch (_: Exception) {
+                                                null
+                                            }
+                                            if (foreground?.id == targetId) attachActiveSession()
+                                            refreshToolbar()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("Save")
+                            }
+                        }
                     }
                 }
             }
-            desktopDialog = overlayDialogBuilder(this@MainActivity)
-                .setTitle("Desktop site")
-                .setView(composeView)
-                .setPositiveButton("Save") { _, _ ->
-                    val toSaveDefault = pendingDefault
-                    val toApplyTab = pendingTabMode
-                    lifecycleScope.launch {
-                        // Spec 6.2: refresh the volatile default cache on a
-                        // confirmed write so sessions built right after Save
-                        // see it without waiting for the collector round-trip.
-                        if (runCatching { prefs.setDesktopSiteDefault(toSaveDefault) }.isSuccess) {
-                            coordinator.updateDesktopSiteDefaultCache(toSaveDefault)
-                        }
-                    }
-                    // Apply a changed per-tab mode to the dialog-opened tab
-                    // by id: a mid-dialog tab switch never inherits it, and
-                    // the opened tab never silently drops it. The view
-                    // rebinds only when that tab is still foreground.
-                    val targetId = openedTabId
-                    if (targetId != null) {
-                        val applied = runCatching {
-                            coordinator.setTabDesktopSiteById(targetId, toApplyTab)
-                        }.getOrDefault(false)
-                        if (applied) {
-                            val foreground = try {
-                                coordinator.activeTabOrNull()
-                            } catch (_: Exception) {
-                                null
-                            }
-                            if (foreground?.id == targetId) attachActiveSession()
-                            refreshToolbar()
-                        }
-                    }
-                }
-                .setNegativeButton(android.R.string.cancel, null)
-                .setOnDismissListener {
-                    desktopDialogShown = false
-                    desktopDialog = null
-                    try {
-                        composeView.disposeComposition()
-                    } catch (_: Exception) {
-                    }
-                }
-                .create()
-            desktopDialog?.show()
+            showSingleSheet(
+                sheet,
+                "BrowserSurfaceSheet",
+                onAbandoned = { desktopDialogShown = false },
+            )
         }
     }
 
     /**
-     * Spec 6.4 Clear Browsing Data selection dialog: category checkboxes
+     * Spec 6.4 Clear Browsing Data selection sheet: category checkboxes
      * plus Active/All scope with a live effects preview. The selection stays
      * pending until Continue; Cancel writes nothing and preserves prior
      * state. Continue opens the effects confirmation (never stacked: this
-     * dialog dismisses first).
+     * sheet dismisses first via [showSingleSheet]).
      */
     private fun showClearBrowsingDataSettings() {
         supersedeSheetRequests()
         if (clearBrowsingDataDialogShown) return
         clearBrowsingDataDialogShown = true
         coordinator.notifyToolbarState()
-        val activeName = try {
-            coordinator.activeWorkspace().name
+        val workspace = try {
+            coordinator.activeWorkspace()
         } catch (_: Exception) {
             null
         }
-        var pendingCategories: Set<BrowsingDataPurge.Category> = emptySet()
-        var pendingScope: BrowsingDataPurge.Scope = BrowsingDataPurge.Scope.ACTIVE_WORKSPACE
-        var selectDialog: androidx.appcompat.app.AlertDialog? = null
-        val composeView = ComposeView(this@MainActivity).apply {
-            setBrowserContent {
-                Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
-                    // Stateful so checkboxes/radios recompose immediately while
-                    // the pending values below gate the Confirm-time purge.
-                    var selected by remember { mutableStateOf(pendingCategories) }
-                    var scope by remember { mutableStateOf(pendingScope) }
-                    val capability by coordinator.purgeCapability.collectAsState()
-                    val supported = BrowsingDataPurge.isSelectionCommittable(
-                        BrowsingDataPurge.Selection(selected, scope), capability.privateWorkspaceOpen, capability.privateGlobalVerified)
-                    SideEffect {
-                        selectDialog?.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)?.isEnabled = supported
-                    }
+        val activeName = workspace?.name
+        lateinit var sheet: BrowserSurfaceSheet
+        sheet = createSurfaceSheet(
+            theme = workspace?.theme ?: com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
+            isPrivate = workspace?.isPrivate == true,
+            onDismissed = {
+                clearBrowsingDataDialogShown = false
+                focusHistoryInvoker()
+            },
+            fullHeight = false,
+        ) {
+            var selected by remember { mutableStateOf<Set<BrowsingDataPurge.Category>>(emptySet()) }
+            var scope by remember { mutableStateOf(BrowsingDataPurge.Scope.ACTIVE_WORKSPACE) }
+            val capability by coordinator.purgeCapability.collectAsState()
+            val supported = BrowsingDataPurge.isSelectionCommittable(
+                BrowsingDataPurge.Selection(selected, scope),
+                capability.privateWorkspaceOpen,
+                capability.privateGlobalVerified,
+            )
+            ExpressivePanelEntry(Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ExpressivePanelHeader(
+                        title = getString(R.string.clear_browsing_data_title),
+                        isPrivate = workspace?.isPrivate == true,
+                        onBack = { sheet.dismiss() },
+                    )
                     ClearBrowsingDataRow(
                         selected = selected,
                         scope = scope,
@@ -3627,41 +3913,40 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                         onSelectionChange = { categories, nextScope ->
                             selected = categories
                             scope = nextScope
-                            pendingCategories = categories
-                            pendingScope = nextScope
                         },
                         capability = capability,
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End),
+                    ) {
+                        TextButton(
+                            onClick = { sheet.dismiss() },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(getString(android.R.string.cancel))
+                        }
+                        Button(
+                            onClick = {
+                                val nextCategories = selected
+                                val nextScope = scope
+                                sheet.dismissNow()
+                                showClearBrowsingDataConfirm(nextCategories, nextScope)
+                            },
+                            enabled = supported,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(getString(R.string.clear_browsing_data_continue))
+                        }
+                    }
                 }
             }
         }
-        selectDialog = overlayDialogBuilder(this@MainActivity)
-            .setTitle(getString(R.string.clear_browsing_data_title))
-            .setView(composeView)
-            .setPositiveButton(getString(R.string.clear_browsing_data_continue)) { _, _ ->
-                showClearBrowsingDataConfirm(pendingCategories, pendingScope)
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .setOnDismissListener {
-                clearBrowsingDataDialogShown = false
-                selectDialog = null
-                try {
-                    composeView.disposeComposition()
-                } catch (_: Exception) {
-                }
-            }
-            .create()
-        // Continue starts disabled (no category checked: Cancel/no-op) and
-        // tracks checkbox validity above, so an empty selection is never run.
-        selectDialog?.setOnShowListener {
-            try {
-                selectDialog?.getButton(
-                    androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE,
-                )?.isEnabled = false
-            } catch (_: Exception) {
-            }
-        }
-        selectDialog?.show()
+        showSingleSheet(
+            sheet,
+            "BrowserSurfaceSheet",
+            onAbandoned = { clearBrowsingDataDialogShown = false },
+        )
     }
 
     /**
@@ -3679,18 +3964,61 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         val activeName = (operation.target as? BrowsingDataPurge.Target.Workspace)?.let { target ->
             coordinator.workspaces.firstOrNull { it.id == target.id }?.name
         }
+        val workspace = try {
+            coordinator.activeWorkspace()
+        } catch (_: Exception) {
+            null
+        }
         val effects = BrowsingDataPurge.confirmationEffects(
             BrowsingDataPurge.Selection(categories, scope),
             activeName,
         )
-        overlayDialogBuilder(this@MainActivity)
-            .setTitle(getString(R.string.clear_browsing_data_confirm_title))
-            .setMessage(effects.joinToString(separator = "\n• ", prefix = "• "))
-            .setPositiveButton(getString(R.string.clear_browsing_data_clear)) { _, _ ->
-                runBrowsingDataPurge(operation)
+        lateinit var sheet: BrowserSurfaceSheet
+        sheet = createSurfaceSheet(
+            theme = workspace?.theme ?: com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
+            isPrivate = workspace?.isPrivate == true,
+            onDismissed = { focusHistoryInvoker() },
+            fullHeight = false,
+        ) {
+            ExpressivePanelEntry(Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ExpressivePanelHeader(
+                        title = getString(R.string.clear_browsing_data_confirm_title),
+                        isPrivate = workspace?.isPrivate == true,
+                        onBack = { sheet.dismiss() },
+                    )
+                    ExpressiveTonalCard(cornerRadius = 22.dp) {
+                        Text(
+                            text = effects.joinToString(separator = "\n• ", prefix = "• "),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End),
+                    ) {
+                        TextButton(
+                            onClick = { sheet.dismiss() },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(getString(android.R.string.cancel))
+                        }
+                        ExpressiveDestructivePill(
+                            label = getString(R.string.clear_browsing_data_clear),
+                            onClick = {
+                                sheet.dismissNow()
+                                runBrowsingDataPurge(operation)
+                            },
+                        )
+                    }
+                }
             }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        }
+        showSingleSheet(sheet, "BrowserSurfaceSheet")
     }
 
     /** Callbacks capture immutable operation identity and their own outcome. */
@@ -3738,188 +4066,301 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     /**
-     * Spec 5.1 Extensions surface: engine-owned installed list plus a direct
-     * HTTPS `.xpi` URL field and a system-picker entry. One dialog, never
-     * stacked over sheets; an install starts only from a verified URI.
+     * Spec 5.1 / CAP-7 Compose Extensions panel: engine-owned installed cards
+     * (`22dp`) with real `enable`/`disable(EnableSource.USER)` and `uninstall`
+     * confirmation, per-row `Open` popup, direct HTTPS `.xpi` URL field, local
+     * `.xpi` file picker, and bundled uBlock Origin offline install.
+     * Hosted in `BrowserSurfaceSheet` via `showSingleSheet` (never stacked;
+     * `FLAG_SECURE` + Obsidian-Violet in Private Mode).
      */
     private fun showExtensionsDialog() {
         supersedeSheetRequests()
         if (extensionDialogShown) return
+        val workspace = try {
+            coordinator.activeWorkspace()
+        } catch (_: Exception) {
+            return
+        }
         extensionDialogShown = true
+        refreshExtensionPanel = null
         lifecycleScope.launch {
             val inFlight = pendingStaging
             withContext(Dispatchers.IO) {
                 ExtensionInstaller.sweepStaleStaging(cacheDir, inFlight)
             }
-            val installed = queryInstalledExtensionRows()
-            val installedExts = queryInstalledExtensions()
+            val installedExts = queryInstalledExtensionsOrNull() ?: extensionById.values.toList()
+            syncInstalledExtensionMaps(installedExts)
             updateCachedExtensionCount(installedExts)
             refreshExtensionActionDelegates(installedExts)
-            // Engine-owned rows paired with stable ids for per-row Open
-            // actions; labels only, never duplicated or persisted.
-            val installedRows = installedExts.mapNotNull { ext ->
-                try {
-                    val meta = ext.metaData
-                    val label = ExtensionInstaller.formatInstalledRow(meta.name, ext.id, meta.enabled)
-                    if (label != null) label to ext.id else null
-                } catch (_: Exception) {
-                    null
-                }
-            }
             if (isFinishing || isDestroyed) {
                 extensionDialogShown = false
                 return@launch
             }
-            val summary = if (installed.isEmpty()) {
-                getString(R.string.extensions_no_installed)
-            } else {
-                val shown = installed.take(20)
-                buildString {
-                    append(getString(R.string.extensions_installed, installed.size))
-                    for (row in shown) {
-                        append("\n• ").append(row)
-                    }
-                    val rest = installed.size - shown.size
-                    if (rest > 0) {
-                        append("\n").append(resources.getQuantityString(R.plurals.extensions_more, rest, rest))
-                    }
+            val token = Any()
+            var panelState by mutableStateOf(
+                ExtensionsPanelState.Snapshot(
+                    items = buildInstalledExtensionItems(installedExts),
+                ),
+            )
+            lateinit var sheet: BrowserSurfaceSheet
+            fun isCurrentSheet(): Boolean =
+                browserActionsReady() && !isFinishing && !isDestroyed && !savingTransientState &&
+                    !supportFragmentManager.isStateSaved && activeNavigationToken === token &&
+                    visibleSheet() === sheet && !sheet.isRemoving && sheet.dialog?.isShowing == true
+
+            fun handleToggle(extId: String, targetEnabled: Boolean) {
+                val previousEnabled = panelState.items.firstOrNull { it.id == extId }?.enabled ?: return
+                val nextState = ExtensionsPanelState.beginToggle(panelState, extId, targetEnabled) ?: return
+                val ext = extensionById[extId]
+                if (ext == null) {
+                    toastShort(getString(R.string.extensions_toggle_failed))
+                    return
                 }
-            }
-            val padding = (16 * resources.displayMetrics.density).toInt()
-            val container = android.widget.LinearLayout(this@MainActivity).apply {
-                orientation = android.widget.LinearLayout.VERTICAL
-                setPadding(padding, 0, padding, 0)
-            }
-            val installedView = android.widget.TextView(this@MainActivity).apply {
-                text = summary
-            }
-            container.addView(installedView)
-            // Per-row Open popup action: one 48 dp button per installed
-            // extension. No toolbar layout change; the popup itself opens in
-            // the single bounded sheet (never stacked here).
-            val density = resources.displayMetrics.density
-            val openLabel = try {
-                getString(R.string.extensions_open_popup)
-            } catch (_: Exception) {
-                "Open"
-            }
-            for ((label, extId) in installedRows) {
-                val rowLayout = android.widget.LinearLayout(this@MainActivity).apply {
-                    orientation = android.widget.LinearLayout.HORIZONTAL
-                    gravity = android.view.Gravity.CENTER_VERTICAL
+                panelState = nextState
+                if (!targetEnabled && ExtensionsPanelState.shouldClosePopupForChange(popupExtensionId, extId)) {
+                    closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
                 }
-                val rowText = android.widget.TextView(this@MainActivity).apply {
-                    text = try {
-                        getString(R.string.extensions_installed_row, label)
-                    } catch (_: Exception) {
-                        label
-                    }
-                    layoutParams = android.widget.LinearLayout.LayoutParams(
-                        0,
-                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
-                        1f,
-                    )
-                }
-                val openButton = android.widget.Button(this@MainActivity).apply {
-                    text = openLabel
-                    contentDescription = try {
-                        getString(R.string.extensions_popup_open_desc, label)
-                    } catch (_: Exception) {
-                        "Open $label popup"
-                    }
-                    minimumHeight = (48 * density).toInt()
-                    setOnClickListener {
-                        try {
-                            extensionDialog?.dismiss()
-                        } catch (_: Exception) {
-                        }
-                        openExtensionPopup(extId)
-                    }
-                }
-                rowLayout.addView(rowText)
-                rowLayout.addView(openButton)
-                container.addView(rowLayout)
-            }
-            val input = android.widget.EditText(this@MainActivity).apply {
-                hint = getString(R.string.extensions_url_hint)
-                setSingleLine(true)
-                inputType = android.text.InputType.TYPE_CLASS_TEXT or
-                    android.text.InputType.TYPE_TEXT_VARIATION_URI
-            }
-            container.addView(input)
-            val ublockDesc = android.widget.TextView(this@MainActivity).apply {
-                text = getString(R.string.extensions_ublock_desc)
-            }
-            val ublockButton = android.widget.Button(this@MainActivity).apply {
-                text = getString(R.string.extensions_install_ublock)
-            }
-            ublockButton.setOnClickListener {
-                if (extensionInstallActive) {
-                    toastShort(getString(R.string.extensions_busy))
-                    return@setOnClickListener
-                }
-                try {
-                    extensionDialog?.dismiss()
-                } catch (_: Exception) {
-                }
-                onBundledUblockClicked()
-            }
-            container.addView(ublockDesc)
-            container.addView(ublockButton)
-            try {
-                extensionDialog?.dismiss()
-            } catch (_: Exception) {
-            }
-            extensionDialog = overlayDialogBuilder(this@MainActivity)
-                .setTitle(getString(R.string.extensions_title))
-                .setMessage(getString(R.string.extensions_intro))
-                .setView(container)
-                .setPositiveButton(getString(R.string.extensions_install)) { dialog, _ ->
-                    val raw = try {
-                        input.text?.toString()
+                lifecycleScope.launch {
+                    val updated = try {
+                        suspendToggleExtension(ext, targetEnabled)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                         null
                     }
-                    // Validate before dismissing so a rejection keeps the
-                    // dialog open with the typed text retained for correction.
-                    val verified = ExtensionInstaller.validateRemoteXpiUrl(raw)
-                    if (verified == null) {
+                    if (isFinishing || isDestroyed) return@launch
+                    if (updated != null) {
+                        val fresh = queryInstalledExtensionsOrNull()
+                        if (fresh != null) {
+                            syncInstalledExtensionMaps(fresh)
+                            updateCachedExtensionCount(fresh)
+                            refreshExtensionActionDelegates(fresh)
+                            panelState = ExtensionsPanelState.replaceFromEngine(
+                                panelState,
+                                buildInstalledExtensionItems(fresh),
+                                completedId = extId,
+                            )
+                        } else {
+                            panelState = ExtensionsPanelState.finishToggleSuccess(panelState, extId, targetEnabled)
+                            updateCachedExtensionCount(panelState.enabledCount)
+                        }
+                        Log.w(
+                            extTag,
+                            "extension_manage:" + if (targetEnabled) {
+                                ExtensionsPanelState.OUTCOME_ENABLED
+                            } else {
+                                ExtensionsPanelState.OUTCOME_DISABLED
+                            },
+                        )
+                    } else {
+                        panelState = ExtensionsPanelState.finishToggleFailure(panelState, extId, previousEnabled)
+                        Log.w(extTag, "extension_manage:" + ExtensionsPanelState.OUTCOME_TOGGLE_FAILED)
+                        toastShort(getString(R.string.extensions_toggle_failed))
+                    }
+                }
+            }
+
+            fun handleUninstall(extId: String) {
+                val nextState = ExtensionsPanelState.beginUninstall(panelState, extId) ?: return
+                val ext = extensionById[extId]
+                if (ext == null) {
+                    toastShort(getString(R.string.extensions_uninstall_failed))
+                    return
+                }
+                panelState = nextState
+                if (ExtensionsPanelState.shouldClosePopupForChange(popupExtensionId, extId)) {
+                    closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
+                }
+                lifecycleScope.launch {
+                    val ok = try {
+                        suspendUninstallExtension(ext)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (isFinishing || isDestroyed) return@launch
+                    if (ok) {
+                        extensionById.remove(extId)
+                        extensionActions.remove(extId)
+                        val fresh = queryInstalledExtensionsOrNull()
+                        if (fresh != null) {
+                            syncInstalledExtensionMaps(fresh)
+                            updateCachedExtensionCount(fresh)
+                            refreshExtensionActionDelegates(fresh)
+                            panelState = ExtensionsPanelState.replaceFromEngine(
+                                ExtensionsPanelState.finishUninstallSuccess(panelState, extId),
+                                buildInstalledExtensionItems(fresh),
+                                completedId = extId,
+                            )
+                        } else {
+                            panelState = ExtensionsPanelState.finishUninstallSuccess(panelState, extId)
+                            updateCachedExtensionCount(panelState.enabledCount)
+                        }
+                        Log.w(extTag, "extension_manage:" + ExtensionsPanelState.OUTCOME_UNINSTALLED)
+                        toastShort(getString(R.string.extensions_uninstalled_ok))
+                    } else {
+                        panelState = ExtensionsPanelState.finishUninstallFailure(panelState, extId)
+                        Log.w(extTag, "extension_manage:" + ExtensionsPanelState.OUTCOME_UNINSTALL_FAILED)
+                        toastShort(getString(R.string.extensions_uninstall_failed))
+                    }
+                }
+            }
+
+            sheet = createSurfaceSheet(
+                theme = workspace.theme,
+                isPrivate = workspace.isPrivate,
+                onDismissed = {
+                    extensionDialogShown = false
+                    refreshExtensionPanel = null
+                    if (activeNavigationToken === token) activeNavigationToken = null
+                    focusHistoryInvoker()
+                },
+            ) {
+                ExtensionsPanel(
+                    state = panelState,
+                    isPrivate = workspace.isPrivate,
+                    installActive = extensionInstallActive,
+                    onBack = { sheet.dismiss() },
+                    onToggleEnabled = { extId, targetEnabled ->
+                        if (isCurrentSheet()) handleToggle(extId, targetEnabled)
+                    },
+                    onOpenPopup = { extId ->
+                        if (!isCurrentSheet()) return@ExtensionsPanel
+                        if (!extensionActions.containsKey(extId) || !extensionById.containsKey(extId)) {
+                            openExtensionPopup(extId)
+                            return@ExtensionsPanel
+                        }
+                        sheet.dismissNow()
+                        openExtensionPopup(extId)
+                    },
+                    onRequestUninstall = { extId ->
+                        if (isCurrentSheet()) {
+                            panelState = ExtensionsPanelState.requestUninstall(panelState, extId)
+                        }
+                    },
+                    onCancelUninstall = {
+                        if (isCurrentSheet()) {
+                            panelState = ExtensionsPanelState.cancelUninstall(panelState)
+                        }
+                    },
+                    onConfirmUninstall = { extId ->
+                        if (isCurrentSheet()) handleUninstall(extId)
+                    },
+                    onInstallFromUrl = { verifiedUrl ->
+                        if (!isCurrentSheet()) return@ExtensionsPanel
+                        if (extensionInstallActive) {
+                            toastShort(getString(R.string.extensions_busy))
+                            return@ExtensionsPanel
+                        }
+                        sheet.dismissNow()
+                        beginExtensionInstall(verifiedUrl, staging = null)
+                    },
+                    onInvalidUrl = {
                         Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_INVALID_URL)
                         toastShort(getString(R.string.extensions_invalid_url))
-                        return@setPositiveButton
-                    }
-                    dialog.dismiss()
-                    beginExtensionInstall(verified, staging = null)
+                    },
+                    onPickFile = {
+                        if (!isCurrentSheet()) return@ExtensionsPanel
+                        sheet.dismissNow()
+                        launchXpiPicker()
+                    },
+                    onInstallBundledUblock = {
+                        if (!isCurrentSheet()) return@ExtensionsPanel
+                        if (extensionInstallActive) {
+                            toastShort(getString(R.string.extensions_busy))
+                            return@ExtensionsPanel
+                        }
+                        sheet.dismissNow()
+                        onBundledUblockClicked()
+                    },
+                )
+            }
+            refreshExtensionPanel = {
+                if (isCurrentSheet()) {
+                    panelState = ExtensionsPanelState.replaceFromEngine(
+                        panelState,
+                        buildInstalledExtensionItems(extensionById.values.toList()),
+                    )
                 }
-                .setNeutralButton(getString(R.string.extensions_pick_file)) { dialog, _ ->
-                    dialog.dismiss()
-                    launchXpiPicker()
-                }
-                .setNegativeButton(android.R.string.cancel, null)
-                .setOnDismissListener {
+            }
+            showSingleSheet(
+                sheet,
+                "BrowserSurfaceSheet",
+                navigationToken = token,
+                onAbandoned = {
                     extensionDialogShown = false
-                    extensionDialog = null
-                }
-                .show()
+                    refreshExtensionPanel = null
+                },
+            )
         }
     }
 
-    /** Engine-owned installed/active state; never duplicated or persisted. */
-    private suspend fun queryInstalledExtensionRows(): List<String> {
-        val extensions = try {
-            suspendInstalledExtensions()
-        } catch (_: Exception) {
-            null
-        } ?: return emptyList()
-        return extensions.mapNotNull { ext ->
+    private fun syncInstalledExtensionMaps(extensions: List<WebExtension>) {
+        val liveIds = HashSet<String>(extensions.size)
+        for (ext in extensions) {
+            try {
+                val id = ext.id ?: continue
+                liveIds.add(id)
+                extensionById[id] = ext
+            } catch (_: Exception) {
+            }
+        }
+        extensionById.keys.retainAll(liveIds)
+        extensionActions.keys.retainAll(liveIds)
+    }
+
+    private fun buildInstalledExtensionItems(
+        extensions: List<WebExtension>,
+    ): List<ExtensionsPanelState.InstalledExtensionItem> =
+        extensions.mapNotNull { ext ->
             try {
                 val meta = ext.metaData
-                ExtensionInstaller.formatInstalledRow(meta.name, ext.id, meta.enabled)
+                val id = ext.id
+                ExtensionsPanelState.fromRaw(
+                    id = id,
+                    name = meta.name,
+                    version = meta.version,
+                    description = meta.description,
+                    enabled = meta.enabled,
+                    hasPopupAction = id.isNotEmpty() && extensionActions.containsKey(id),
+                )
             } catch (_: Exception) {
                 null
             }
         }
+
+    private suspend fun suspendToggleExtension(
+        extension: WebExtension,
+        enable: Boolean,
+    ): WebExtension? = suspendCancellableCoroutine { cont ->
+        try {
+            val controller = coordinator.runtime.webExtensionController
+            val result = if (enable) {
+                controller.enable(extension, WebExtensionController.EnableSource.USER)
+            } else {
+                controller.disable(extension, WebExtensionController.EnableSource.USER)
+            }
+            result.accept(
+                { value -> if (!cont.isCompleted) cont.resume(value ?: extension) },
+                { _ -> if (!cont.isCompleted) cont.resume(null) },
+            )
+        } catch (_: Exception) {
+            if (!cont.isCompleted) cont.resume(null)
+        }
     }
+
+    private suspend fun suspendUninstallExtension(extension: WebExtension): Boolean =
+        suspendCancellableCoroutine { cont ->
+            try {
+                coordinator.runtime.webExtensionController.uninstall(extension).accept(
+                    { _ -> if (!cont.isCompleted) cont.resume(true) },
+                    { _ -> if (!cont.isCompleted) cont.resume(false) },
+                )
+            } catch (_: Exception) {
+                if (!cont.isCompleted) cont.resume(false)
+            }
+        }
 
     private suspend fun suspendInstalledExtensions(): List<WebExtension>? =
         suspendCancellableCoroutine { cont ->
@@ -3938,12 +4379,20 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
 
     /** Engine-owned installed extensions; never duplicated or persisted. */
-    private suspend fun queryInstalledExtensions(): List<WebExtension> {
+    private suspend fun queryInstalledExtensions(): List<WebExtension> = queryInstalledExtensionsOrNull().orEmpty()
+
+    /**
+     * Engine list query with failure distinct from a genuinely empty list, so
+     * transient failures never wipe the open panel, maps, or toolbar count.
+     */
+    private suspend fun queryInstalledExtensionsOrNull(): List<WebExtension>? {
         return try {
             suspendInstalledExtensions()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
-        } ?: emptyList()
+        }
     }
 
     /**
@@ -3968,6 +4417,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             val id = extension.id ?: return
             extensionById[id] = extension
             extensionActions[id] = action
+            refreshExtensionPanel?.invoke()
         } catch (_: Exception) {
         }
     }
@@ -4193,6 +4643,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             // generation and is a no-op, so replacing never kills the new
             // popup; teardown itself bumps the generation.
             val sheetGeneration = popupGeneration
+            val workspace = runCatching { coordinator.activeWorkspace() }.getOrNull()
             val sheet = ExtensionPopupSheet(
                 popupTitle = title,
                 closeLabel = closeLabel,
@@ -4201,6 +4652,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                         closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
                     }
                 },
+                workspaceTheme = workspace?.theme ?: com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
+                isPrivate = workspace?.isPrivate == true,
+                themeMode = composeThemeMode,
+                extraExpressiveRadii = composeExtraExpressiveRadii,
             )
             sheet.setPopupView(view)
             popupSheet = sheet
@@ -5186,6 +5641,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             hasPendingPrivateHoldsProvider = {
                 workspace.isPrivate && coordinator.hasPendingDismissForWorkspace(workspace.id)
             },
+            themeMode = composeThemeMode,
+            extraExpressiveRadii = composeExtraExpressiveRadii,
         )
     }
 
@@ -5196,8 +5653,18 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             showHistorySheet(com.flowlynx.browser.toolbar.ChromeFocusTarget.TABS)
             return
         }
+        val workspace = runCatching { coordinator.activeWorkspace() }.getOrNull()
         val emptySnapshot = com.flowlynx.browser.history.HistoryInspector.HistorySnapshot(emptyList(), 0)
-        val sheet = HistorySheet.newInstance(emptySnapshot).apply {
+        val sheet = HistorySheet.newInstance(
+            snapshot = emptySnapshot,
+            workspaceTheme = workspace?.theme ?: com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
+            isPrivateWorkspace = workspace?.isPrivate == true,
+            themeMode = composeThemeMode,
+            extraExpressiveRadii = composeExtraExpressiveRadii,
+        ).apply {
+            onClearHistory = {
+                if (browserActionsReady()) showClearBrowsingDataSettings()
+            }
             onDismissed = { focusHistoryInvoker() }
         }
         showSingleSheet(sheet, "HistorySheet")
@@ -5301,8 +5768,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         remainingMs: Long,
     ) {
         val density = resources.displayMetrics.density
-        val darkUi = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
-            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val darkUi = isResolvedDarkUi()
         val activeWs = runCatching { coordinator.activeWorkspace() }.getOrNull()
         val tokens = com.flowlynx.browser.workspaces.WorkspaceTheme.deriveTonalTokens(
             theme = activeWs?.theme,
@@ -5447,6 +5913,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             startCreating = create,
             startEditingId = startEditingId,
             startCreatingPrivate = startCreatingPrivate,
+            themeMode = composeThemeMode,
+            extraExpressiveRadii = composeExtraExpressiveRadii,
             onDismissed = {
                 if (activeNavigationToken === managerToken) activeNavigationToken = null
                 updateSecureFlag()
