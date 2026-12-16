@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.flowlynx.R
+import com.flowlynx.browser.ime.PrivateKeyboardGuard
 import com.flowlynx.browser.panels.ExpressiveDestructivePill
 import com.flowlynx.browser.panels.ExpressiveMonoBadge
 import com.flowlynx.browser.panels.ExpressivePanelEntry
@@ -353,31 +354,33 @@ internal fun HistoryPanelContent(
         )
 
         if (snapshot.entries.isNotEmpty()) {
-            OutlinedTextField(
-                value = filterQuery,
-                onValueChange = { filterQuery = it.take(HistoryFilter.MAX_QUERY_LENGTH) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("history-filter-input"),
-                singleLine = true,
-                shape = CircleShape,
-                placeholder = { Text(stringResource(R.string.history_filter_placeholder)) },
-                trailingIcon = if (filterQuery.isNotEmpty()) {
-                    {
-                        TextButton(
-                            onClick = { filterQuery = "" },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("history-filter-clear")
-                                .semantics { contentDescription = "Clear filter" },
-                        ) {
-                            Icon(FlowlynxIcons.Close, null, Modifier.size(18.dp))
+            PrivateKeyboardGuard(enabled = isPrivate) {
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it.take(HistoryFilter.MAX_QUERY_LENGTH) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("history-filter-input"),
+                    singleLine = true,
+                    shape = CircleShape,
+                    placeholder = { Text(stringResource(R.string.history_filter_placeholder)) },
+                    trailingIcon = if (filterQuery.isNotEmpty()) {
+                        {
+                            TextButton(
+                                onClick = { filterQuery = "" },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("history-filter-clear")
+                                    .semantics { contentDescription = "Clear filter" },
+                            ) {
+                                Icon(FlowlynxIcons.Close, null, Modifier.size(18.dp))
+                            }
                         }
-                    }
-                } else {
-                    null
-                },
-            )
+                    } else {
+                        null
+                    },
+                )
+            }
         }
 
         if (snapshot.entries.isEmpty()) {

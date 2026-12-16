@@ -72,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.flowlynx.R
+import com.flowlynx.browser.ime.PrivateKeyboardGuard
 import com.flowlynx.browser.panels.ExpressiveDestructivePill
 import com.flowlynx.browser.panels.ExpressiveMonoBadge
 import com.flowlynx.browser.panels.ExpressivePanelEntry
@@ -449,25 +450,27 @@ fun ExtensionsPanel(
                                             .padding(top = 4.dp),
                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        OutlinedTextField(
-                                            value = urlDraft,
-                                            onValueChange = { next ->
-                                                urlDraft = next
-                                                if (urlError != null) urlError = null
-                                            },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("extensions-url-input"),
-                                            singleLine = true,
-                                            placeholder = { Text(stringResource(R.string.extensions_url_hint)) },
-                                            isError = urlError != null,
-                                            supportingText = urlError?.let { err -> { Text(err) } },
-                                            keyboardOptions = KeyboardOptions(
-                                                keyboardType = KeyboardType.Uri,
-                                                imeAction = ImeAction.Done,
-                                            ),
-                                            keyboardActions = KeyboardActions(onDone = { if (!installActive) submitUrl() }),
-                                        )
+                                        PrivateKeyboardGuard(enabled = isPrivate) {
+                                            OutlinedTextField(
+                                                value = urlDraft,
+                                                onValueChange = { next ->
+                                                    urlDraft = next
+                                                    if (urlError != null) urlError = null
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("extensions-url-input"),
+                                                singleLine = true,
+                                                placeholder = { Text(stringResource(R.string.extensions_url_hint)) },
+                                                isError = urlError != null,
+                                                supportingText = urlError?.let { err -> { Text(err) } },
+                                                keyboardOptions = KeyboardOptions(
+                                                    keyboardType = KeyboardType.Uri,
+                                                    imeAction = ImeAction.Done,
+                                                ),
+                                                keyboardActions = KeyboardActions(onDone = { if (!installActive) submitUrl() }),
+                                            )
+                                        }
                                         FlowRow(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -540,19 +543,21 @@ fun ExtensionsPanel(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                        BasicTextField(
-                                            value = storeQuery,
-                                            onValueChange = { storeQuery = it.take(AmoExtensionStore.MAX_QUERY_LENGTH) },
-                                            singleLine = true,
-                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("extensions-store-search"),
-                                        )
+                                        PrivateKeyboardGuard(enabled = isPrivate) {
+                                            BasicTextField(
+                                                value = storeQuery,
+                                                onValueChange = { storeQuery = it.take(AmoExtensionStore.MAX_QUERY_LENGTH) },
+                                                singleLine = true,
+                                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("extensions-store-search"),
+                                            )
+                                        }
                                     }
                                     if (storeQuery.isNotEmpty()) {
                                         Surface(

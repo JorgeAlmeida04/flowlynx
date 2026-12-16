@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.flowlynx.browser.ime.PrivateKeyboardGuard
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.toolbar.SafeChromeOverlay
 import com.flowlynx.ui.theme.FlowlynxIcons
@@ -379,16 +380,18 @@ class WorkspaceSheet(
                 }
             }
             if (isPrivate) Text(WorkspaceManager.PRIVATE_LIFETIME_NOTICE, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it; nameError = null },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                singleLine = true,
-                label = { Text("Workspace name") },
-                isError = nameError != null,
-                supportingText = { nameError?.let { Text(it) } },
-            )
+            PrivateKeyboardGuard(enabled = isPrivate) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it; nameError = null },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    singleLine = true,
+                    label = { Text("Workspace name") },
+                    isError = nameError != null,
+                    supportingText = { nameError?.let { Text(it) } },
+                )
+            }
 
             // V4 5x2 Material Rounded Workspace Icon Picker
             if (!isPrivate) {

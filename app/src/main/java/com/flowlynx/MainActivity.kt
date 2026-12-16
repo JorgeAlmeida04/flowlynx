@@ -202,6 +202,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
     private var emptyCanvasView: ComposeView? = null
     private var overviewBackdrop: ComposeView? = null
+    private var tabOverviewOverlay: com.flowlynx.browser.tabs.TabOverviewOverlay? = null
+    private var overviewPrewarmJob: kotlinx.coroutines.Job? = null
+    private var overviewWarmRefreshJob: kotlinx.coroutines.Job? = null
+    private var overviewPrewarmed = false
     private var overviewReturnToken: Any? = null
     /** Pending/live Phone swipe-up hero scrub identity; cleared on cancel/dismiss/navigation. */
     private var activeScrubToken: Any? = null
@@ -322,6 +326,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         browserWindowFocused = hasFocus || visibleSheet() != null
         emptyCanvasView?.visibility = if (browserWindowFocused && emptyCanvasTitle != null) View.VISIBLE else View.GONE
         if (hasFocus && ::toolbarFragment.isInitialized) toolbarFragment.resumeEditorFocus()
+        if (hasFocus) {
+            if (overviewPrewarmed) maybeRefreshHiddenOverviewWarm(450L)
+            else maybeScheduleOverviewPrewarm(450L)
+        }
     }
 
     private var emptyCanvasTitle by mutableStateOf<String?>(null)
@@ -655,8 +663,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         toolbarFragment.listener = this
         toolbarFragment.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
         emptyRecoveryCard?.let(toolbarFragment::hostRecoveryCard)
-        toolbarFragment.modalActive = { visibleSheet() != null || compactModalDepth > 0 || !hasWindowFocus() || supportFragmentManager.isStateSaved }
-        toolbarFragment.editorBlocked = { visibleSheet() != null || compactModalDepth > 0 || supportFragmentManager.isStateSaved }
+        toolbarFragment.modalActive = {
+            visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || !hasWindowFocus() || supportFragmentManager.isStateSaved
+        }
+        toolbarFragment.editorBlocked = {
+            visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || supportFragmentManager.isStateSaved
+        }
         toolbarFragment.onHandlePosition = { side, height ->
             lifecycleScope.launch {
                 try {
@@ -1259,6 +1271,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         applyAdaptiveLayout()
         if (browserActionsReady() && coordinator.pendingDismissCount() > 0) showUndoSnackbar()
         dispatchPendingExternalDeliveries()
+        maybeScheduleOverviewPrewarm(600L)
     }
 
     override fun onPause() {
@@ -1334,8 +1347,15 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             } catch (_: Exception) {
             }
         }
+        overviewPrewarmJob?.cancel()
+        overviewPrewarmJob = null
+        overviewWarmRefreshJob?.cancel()
+        overviewWarmRefreshJob = null
         startupCompose?.disposeComposition()
         overviewBackdrop?.disposeComposition()
+        tabOverviewOverlay?.dismissImmediate()
+        tabOverviewOverlay?.view?.disposeComposition()
+        tabOverviewOverlay = null
         super.onDestroy()
     }
 
@@ -1526,7 +1546,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             true
         }
         val secure = forceSecure || activePrivate
-        val mixedPrivateRows = visibleSheet()?.takeIf { it.dialog?.isShowing == true }?.let { it is TabsSheet || it is WorkspaceSheet } == true && coordinator.workspaces.any { it.isPrivate }
+        val mixedPrivateRows = (
+            tabOverviewOverlay?.isVisible == true ||
+                visibleSheet()?.takeIf { it.dialog?.isShowing == true }?.let { it is TabsSheet || it is WorkspaceSheet } == true
+            ) && coordinator.workspaces.any { it.isPrivate }
         setSecure(secure || mixedPrivateRows)
         return window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0
     }
@@ -1591,6 +1614,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 toolbarFragment.isExpanded()
             } catch (_: Exception) {
                 false
+            }
+            val overlay = tabOverviewOverlay
+            if (overlay != null && overlay.isVisible) {
+                if (overlay.collapseTransient()) return
+                overlay.dismissAnimated()
+                return
             }
             val visible = visibleSheet()
             if (visible is TabsSheet && visible.collapseWorkspaceList()) return
@@ -1693,6 +1722,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             replacingNavigationSurface = true
             try {
                 toolbarFragment.cancelExpandedInput()
+                // Never stack a modal sheet on top of the in-window Tab Overview.
+                if (sheet !is TabsSheet && tabOverviewOverlay?.isVisible == true) {
+                    tabOverviewOverlay?.dismissImmediate()
+                }
                 // Only show the transition backdrop when replacing an existing sheet;
                 // opening Tab Manager directly over the live browser must never paint
                 // an opaque backdrop over GeckoView before the hero minimize animates.
@@ -1745,6 +1778,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private fun removeTransientNavigation() {
         supersedeSheetRequests()
         showOverviewBackdrop(false)
+        tabOverviewOverlay?.dismissImmediate()
         val wasSaving = savingTransientState
         savingTransientState = true
         val transient = supportFragmentManager.fragments.filter {
@@ -1792,6 +1826,27 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     }
 
     private fun refreshOverview() {
+        if (tabOverviewOverlay?.isVisible != true) {
+            if (overviewPrewarmed) maybeRefreshHiddenOverviewWarm() else maybeScheduleOverviewPrewarm()
+        }
+        val overlay = tabOverviewOverlay
+        if (overlay != null && overlay.isVisible && !overlay.isClosing) {
+            if (overlay.workspaceId == coordinator.activeWorkspace().id) {
+                overlay.refreshOwnedState()
+            } else {
+                val request = sheetRequestEpoch
+                window.decorView.post {
+                    if (sheetRequestEpoch != request) return@post
+                    if (overlay.isVisible && !overlay.isClosing && overlay.workspaceId != coordinator.activeWorkspace().id) {
+                        showInWindowOverview(
+                            workspace = coordinator.activeWorkspace(),
+                            commandToken = Any(),
+                        )
+                    }
+                }
+            }
+            return
+        }
         val sheet = visibleSheet() as? TabsSheet ?: return
         if (sheet.isClosing) return
         if (sheet.workspaceId == coordinator.activeWorkspace().id) sheet.refreshOwnedState()
@@ -2307,13 +2362,14 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     override fun onTabMetadataChanged(workspaceId: java.util.UUID, tabId: java.util.UUID) {
         runOnUiThread {
             if (!coordinator.ownsUi(this) || coordinator.activeWorkspace().id != workspaceId) return@runOnUiThread
+            tabOverviewOverlay?.takeIf { it.isVisible && !it.isClosing }?.refreshOwnedState()
             val overview = supportFragmentManager.findFragmentByTag("TabsSheet") as? TabsSheet
             overview?.refreshOwnedState()
             val tab = coordinator.activeTabOrNull()
             if (tab?.id == tabId && tab.previewDocumentReady) {
                 if (overview != null && visibleSheet() === overview && overview.dialog?.isShowing == true && overview.workspaceId == workspaceId)
                     refreshOverviewPreview(overview, tab)
-                else if (visibleSheet() == null) refreshOverviewPreview(null, tab)
+                else if (visibleSheet() == null && tabOverviewOverlay?.isVisible != true) refreshOverviewPreview(null, tab)
             }
         }
     }
@@ -2327,7 +2383,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         val document = tab.previewDocumentRevision
         overviewPreviewRefresh?.cancel()
         overviewPreviewRefresh = lifecycleScope.launch {
-            if (overview == null) kotlinx.coroutines.delay(80L)
+            if (overview == null) kotlinx.coroutines.delay(650L)
             repeat(6) { attempt ->
                 if (attempt > 0) kotlinx.coroutines.delay(minOf(80L shl (attempt - 1), 640L))
                 if (!browserActionsReady() || isFinishing || isDestroyed || supportFragmentManager.isStateSaved ||
@@ -2836,7 +2892,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         if (!browserActionsReady() || isWideLayout()) return false
         if (!OverviewMotion.enabled(this)) return false
         if (isFinishing || isDestroyed || supportFragmentManager.isStateSaved) return false
-        if (visibleSheet() != null) return false
+        if (visibleSheet() != null || tabOverviewOverlay?.isVisible == true) return false
         val workspace = try { coordinator.activeWorkspace() } catch (_: Exception) { return false }
         val secureEnforced = try {
             updateSecureFlag(forceSecure = coordinator.workspaces.any { it.isPrivate })
@@ -2851,26 +2907,6 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         activeScrubSheet = null
         activeScrubWorkspaceId = workspace.id
         activeScrubProgress = 0f
-        val session = geckoView.session
-        if (session != null) {
-            lifecycleScope.launch {
-                kotlinx.coroutines.withTimeoutOrNull(250L) {
-                    kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
-                        capturePreviewForSession(session) {
-                            if (continuation.isActive) continuation.resumeWith(Result.success(Unit))
-                        }
-                    }
-                }
-                if (activeScrubToken !== token) return@launch
-                if (!browserActionsReady() || isFinishing || isDestroyed ||
-                    supportFragmentManager.isStateSaved ||
-                    coordinator.activeWorkspace().id != workspace.id ||
-                    geckoView.session !== session) return@launch
-                activeScrubSheet?.let { sheet ->
-                    if (visibleSheet() === sheet && sheet.dialog?.isShowing == true) sheet.refreshOwnedState()
-                }
-            }
-        }
         return true
     }
 
@@ -2883,51 +2919,43 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
         val p = OverviewMotion.clampProgress(progress)
         activeScrubProgress = p
-        val sheet = activeScrubSheet
-        if (sheet != null && visibleSheet() === sheet && sheet.dialog?.isShowing == true && !sheet.isClosing) {
-            sheet.setScrubProgress(p)
+        val overlay = tabOverviewOverlay
+        if (overlay != null && overlay.isVisible && !overlay.isClosing) {
+            overlay.setScrubProgress(p)
             return
         }
         if (p <= 0f) return
         val workspaceId = activeScrubWorkspaceId ?: return
-        if (coordinator.activeWorkspace().id != workspaceId || supportFragmentManager.isStateSaved) return
-        val commandToken = Any()
-        val shown = showOverviewSheet(
+        if (coordinator.activeWorkspace().id != workspaceId) return
+        showInWindowOverview(
             workspace = coordinator.activeWorkspace(),
-            commandToken = commandToken,
+            commandToken = Any(),
             initialScrubProgress = p,
             preserveScrub = true,
         )
-        if (shown != null) {
-            activeScrubSheet = shown
-            shown.setScrubProgress(p)
-        }
     }
 
     override fun onDockScrubEnd(progress: Float, upwardVelocityDpPerMs: Float, cancelled: Boolean) {
         if (activeScrubToken == null) return
-        val sheet = activeScrubSheet
         val workspaceId = activeScrubWorkspaceId
         val p = OverviewMotion.clampProgress(progress)
         val commit = !cancelled && OverviewMotion.shouldCommitScrub(p, upwardVelocityDpPerMs)
         clearActiveScrubState()
-        if (sheet != null && visibleSheet() === sheet && sheet.isAdded && !sheet.isRemoving &&
-            !sheet.isClosing && sheet.dialog?.isShowing == true) {
-            sheet.setScrubProgress(p)
+        val overlay = tabOverviewOverlay
+        if (overlay != null && overlay.isVisible && !overlay.isClosing) {
+            overlay.setScrubProgress(p)
             if (commit) {
-                sheet.commitScrub()
+                overlay.commitScrub()
             } else {
-                try { sheet.dismiss() } catch (_: Exception) { updateSecureFlag() }
+                overlay.dismissAnimated()
             }
             return
         }
         if (!commit) {
-            if (visibleSheet() !is TabsSheet) showOverviewBackdrop(false)
             updateSecureFlag()
             return
         }
-        if (!browserActionsReady() || isFinishing || isDestroyed ||
-            supportFragmentManager.isStateSaved || workspaceId == null) {
+        if (!browserActionsReady() || isFinishing || isDestroyed || workspaceId == null) {
             updateSecureFlag()
             return
         }
@@ -2935,17 +2963,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             updateSecureFlag()
             return
         }
-        val shown = showOverviewSheet(
-            workspace = coordinator.activeWorkspace(),
-            commandToken = Any(),
-            initialScrubProgress = p,
-            preserveScrub = false,
-        ) ?: run {
-            updateSecureFlag()
-            return
-        }
-        shown.setScrubProgress(p)
-        shown.commitScrub()
+        openTabsOverview(openSearch = false)
     }
 
     /**
@@ -3066,6 +3084,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
         try {
             refreshDrawerNavigation?.invoke()
+            tabOverviewOverlay?.takeIf { it.isVisible && !it.isClosing }?.refreshOwnedState()
             (visibleSheet() as? TabsSheet)?.refreshOwnedState()
         } catch (_: Exception) {
         }
@@ -3559,6 +3578,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                             SearchSettingsRow(
                                 initialTemplate = storedSearchTemplate,
                                 onPendingChange = { pending = it },
+                                isPrivate = workspace.isPrivate,
                                 onValidityChange = { searchValid = it },
                             )
                             Row(
@@ -4354,6 +4374,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                         SearchSettingsRow(
                             initialTemplate = stored,
                             onPendingChange = { pending = it },
+                            isPrivate = workspace.isPrivate,
                             onValidityChange = { searchValid = it },
                         )
                         Row(
@@ -5886,6 +5907,145 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      */
     override fun onTabsClick() = openTabsOverview(openSearch = false)
 
+    private fun ensureTabOverviewOverlay(): com.flowlynx.browser.tabs.TabOverviewOverlay {
+        tabOverviewOverlay?.let { return it }
+        val overlay = com.flowlynx.browser.tabs.TabOverviewOverlay(
+            context = this,
+            onProgressChanged = { p ->
+                val toolbarView = findViewById<View>(R.id.toolbar_fragment)
+                if (toolbarView != null) {
+                    toolbarView.alpha = (1f - p).coerceIn(0f, 1f)
+                    val shiftPx = (if (isWideLayout()) 20f else 24f) * resources.displayMetrics.density * p
+                    if (isWideLayout()) {
+                        val railRight = NavigationDockConfig.resolveSideRailPosition(storedSideRail, isRtlLayout()) == AppPreferences.SIDE_RAIL_RIGHT
+                        toolbarView.translationX = if (railRight) shiftPx else -shiftPx
+                        toolbarView.translationY = 0f
+                    } else {
+                        toolbarView.translationX = 0f
+                        toolbarView.translationY = shiftPx
+                    }
+                }
+            },
+            onHidden = {
+                val toolbarView = findViewById<View>(R.id.toolbar_fragment)
+                toolbarView?.alpha = 1f
+                toolbarView?.translationX = 0f
+                toolbarView?.translationY = 0f
+                setTabOverviewAccessibilityModal(false)
+                updateSecureFlag()
+            },
+        )
+        overlay.view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        findViewById<android.widget.FrameLayout>(R.id.root_horizontal).addView(
+            overlay.view,
+            android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        tabOverviewOverlay = overlay
+        return overlay
+    }
+
+    /** Expose only the modal Tab Manager to accessibility services while it is open. */
+    private fun setTabOverviewAccessibilityModal(modal: Boolean) {
+        val overlayView = tabOverviewOverlay?.view ?: return
+        val root = findViewById<ViewGroup>(R.id.root_horizontal) ?: return
+        for (i in 0 until root.childCount) {
+            val child = root.getChildAt(i)
+            if (child === overlayView) {
+                child.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            } else {
+                child.importantForAccessibility = if (modal) {
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                } else {
+                    View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                }
+            }
+        }
+        try {
+            androidx.core.view.ViewCompat.setAccessibilityPaneTitle(
+                overlayView,
+                if (modal) "Tab Manager" else null,
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Warm the hidden Tab Manager Compose tree while the browser is idle so the
+     * first tap shows + minimizes the live page on the very next frame instead of
+     * blocking on a cold full-screen composition.
+     */
+    private fun maybeScheduleOverviewPrewarm(delayMs: Long = 380L) {
+        if (overviewPrewarmed || !browserActionsReady() || isFinishing || isDestroyed ||
+            supportFragmentManager.isStateSaved || tabOverviewOverlay?.isVisible == true ||
+            visibleSheet() != null || compactModalDepth > 0 || !hasWindowFocus() ||
+            (::toolbarFragment.isInitialized && toolbarFragment.isExpanded())
+        ) return
+        overviewPrewarmJob?.cancel()
+        overviewPrewarmJob = lifecycleScope.launch {
+            kotlinx.coroutines.delay(delayMs)
+            if (overviewPrewarmed || !browserActionsReady() || isFinishing || isDestroyed ||
+                supportFragmentManager.isStateSaved || tabOverviewOverlay?.isVisible == true ||
+                visibleSheet() != null || compactModalDepth > 0 || !hasWindowFocus() ||
+                (::toolbarFragment.isInitialized && toolbarFragment.isExpanded()) ||
+                !::geckoView.isInitialized || geckoView.width <= 0 || geckoView.height <= 0
+            ) return@launch
+            val workspace = try { coordinator.activeWorkspace() } catch (_: Exception) { return@launch }
+            if (workspace.isPrivate) return@launch
+            val pageLocation = IntArray(2).also(geckoView::getLocationInWindow)
+            val pageViewport = androidx.compose.ui.geometry.Rect(
+                pageLocation[0].toFloat(),
+                pageLocation[1].toFloat(),
+                (pageLocation[0] + geckoView.width).toFloat(),
+                (pageLocation[1] + geckoView.height).toFloat(),
+            )
+            // Hidden Compose tree is never drawn before show() enforces FLAG_SECURE,
+            // so warming the full structure (including private-safe rows) is safe.
+            val presentation = buildOverviewPresentation(workspace, Any(), true, pageViewport)
+            ensureTabOverviewOverlay().prewarm(presentation)
+            overviewPrewarmed = true
+        }
+    }
+
+    /**
+     * Keep the hidden warmed Tab Manager tree in sync with live tab titles,
+     * counts, active tab and workspace changes (debounced, off the tap path)
+     * so opening never has to compose new cards while the hero animation runs.
+     */
+    private fun maybeRefreshHiddenOverviewWarm(delayMs: Long = 280L) {
+        if (!overviewPrewarmed || !browserActionsReady() || isFinishing || isDestroyed ||
+            supportFragmentManager.isStateSaved || !hasWindowFocus() ||
+            visibleSheet() != null || compactModalDepth > 0 ||
+            (::toolbarFragment.isInitialized && toolbarFragment.isExpanded()) ||
+            !::geckoView.isInitialized || geckoView.width <= 0 || geckoView.height <= 0
+        ) return
+        val overlay = tabOverviewOverlay ?: return
+        if (overlay.isVisible || overlay.isClosing || !overlay.isPrepared) return
+        overviewWarmRefreshJob?.cancel()
+        overviewWarmRefreshJob = lifecycleScope.launch {
+            kotlinx.coroutines.delay(delayMs)
+            if (!overviewPrewarmed || !browserActionsReady() || isFinishing || isDestroyed ||
+                supportFragmentManager.isStateSaved || !hasWindowFocus() ||
+                visibleSheet() != null || compactModalDepth > 0 ||
+                (::toolbarFragment.isInitialized && toolbarFragment.isExpanded()) ||
+                !::geckoView.isInitialized || geckoView.width <= 0 || geckoView.height <= 0
+            ) return@launch
+            if (overlay.isVisible || overlay.isClosing || !overlay.isPrepared) return@launch
+            val workspace = try { coordinator.activeWorkspace() } catch (_: Exception) { return@launch }
+            if (workspace.isPrivate) return@launch
+            val pageLocation = IntArray(2).also(geckoView::getLocationInWindow)
+            val pageViewport = androidx.compose.ui.geometry.Rect(
+                pageLocation[0].toFloat(),
+                pageLocation[1].toFloat(),
+                (pageLocation[0] + geckoView.width).toFloat(),
+                (pageLocation[1] + geckoView.height).toFloat(),
+            )
+            overlay.updateHidden(buildOverviewPresentation(workspace, Any(), true, pageViewport))
+        }
+    }
+
     private fun openTabsOverview(openSearch: Boolean) {
         if (!browserActionsReady()) return
         // Remember the invoker for focus-return on dismiss. The toolbar badge
@@ -5893,26 +6053,18 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         tabsInvoker = com.flowlynx.browser.toolbar.ChromeFocusTarget.TABS
         lifecycleScope.launch {
             if (isFinishing || isDestroyed || supportFragmentManager.isStateSaved) return@launch
-            if ((visibleSheet() as? TabsSheet)?.isClosing == true) return@launch
-            // Capture before replacing the live page. Wait at most a few frames, never
-            // delay a workspace rebind, and reject superseded navigation requests.
-            if (visibleSheet() !is TabsSheet) {
+            val existingOverlay = tabOverviewOverlay
+            if (existingOverlay?.isVisible != true) {
                 val entryRequest = invalidatePendingSheetRequests()
                 val session = geckoView.session
                 val entryWorkspace = coordinator.activeWorkspace().id
-                val activeTab = coordinator.activeTabOrNull()
-                val captureBudgetMs = if (activeTab != null && TabPreviewCache.get(activeTab.id) != null) 180L else 450L
-                if (session != null) kotlinx.coroutines.withTimeoutOrNull(captureBudgetMs) {
-                    kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
-                        capturePreviewForSession(session) { if (continuation.isActive) continuation.resumeWith(Result.success(Unit)) }
-                    }
-                }
                 if (entryRequest != sheetRequestEpoch || !browserActionsReady() ||
                     supportFragmentManager.isStateSaved || coordinator.activeWorkspace().id != entryWorkspace ||
-                    geckoView.session !== session) return@launch
+                    geckoView.session !== session
+                ) return@launch
             }
             val workspace = coordinator.activeWorkspace()
-            showOverviewSheet(
+            showInWindowOverview(
                 workspace = workspace,
                 commandToken = Any(),
                 initialScrubProgress = null,
@@ -5922,60 +6074,21 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
     }
 
-    private var handledCtrlKChord = false
-
-    /** CAP-4 Ctrl/Cmd+K opens/focuses cross-workspace search, opening the overview if closed. */
-    private fun requestCrossWorkspaceSearch(): Boolean {
-        if (!browserActionsReady() || compactModalDepth > 0) return false
-        val visible = visibleSheet()
-        val existing = visible as? TabsSheet
-        if (visible != null && existing == null) return false
-        if (existing != null && existing.dialog?.isShowing == true && !existing.isClosing) {
-            existing.openCrossWorkspaceSearch()
-            return true
-        }
-        if (supportFragmentManager.isStateSaved || isFinishing || isDestroyed) return false
-        openTabsOverview(openSearch = true)
-        return true
-    }
-
-    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        if (event.keyCode == android.view.KeyEvent.KEYCODE_K &&
-            (event.isCtrlPressed || event.isMetaPressed)) {
-            if (event.action == android.view.KeyEvent.ACTION_DOWN) {
-                if (event.repeatCount != 0) return super.dispatchKeyEvent(event)
-                val handled = requestCrossWorkspaceSearch()
-                handledCtrlKChord = handled
-                if (handled) return true
-                return super.dispatchKeyEvent(event)
-            }
-            if (event.action == android.view.KeyEvent.ACTION_UP && handledCtrlKChord) {
-                handledCtrlKChord = false
-                return true
-            }
-        }
-        return super.dispatchKeyEvent(event)
-    }
-
-    /** Shared tap/scrub overview presentation and single-window show/rebind path. */
-    private fun showOverviewSheet(
+    private fun showInWindowOverview(
         workspace: com.flowlynx.browser.workspaces.Workspace,
         commandToken: Any,
         initialScrubProgress: Float? = null,
         preserveScrub: Boolean = false,
         openSearch: Boolean = false,
-    ): TabsSheet? {
-        if (!browserActionsReady() || isFinishing || isDestroyed ||
-            supportFragmentManager.isStateSaved) return null
-        // Spec 4.3: FLAG_SECURE precedes any private preview rendering in
-        // the cards below; without it private cards and labels are excluded.
+    ) {
+        if (!browserActionsReady() || isFinishing || isDestroyed) return
         val secureEnforced = try {
             updateSecureFlag(forceSecure = coordinator.workspaces.any { it.isPrivate })
         } catch (_: Exception) {
             false
         }
-        if (workspace.isPrivate && !secureEnforced) return null
-        val pageLocation = IntArray(2).also(geckoView::getLocationOnScreen)
+        if (workspace.isPrivate && !secureEnforced) return
+        val pageLocation = IntArray(2).also(geckoView::getLocationInWindow)
         val pageViewport = androidx.compose.ui.geometry.Rect(
             pageLocation[0].toFloat(),
             pageLocation[1].toFloat(),
@@ -5983,40 +6096,25 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             (pageLocation[1] + geckoView.height).toFloat(),
         )
         toolbarFragment.cancelExpandedInput()
-        val presentation = buildOverviewPresentation(workspace, commandToken, secureEnforced, pageViewport)
-        val existing = visibleSheet() as? TabsSheet
-        if (existing != null && !supportFragmentManager.isStateSaved && existing.dialog?.isShowing == true) {
-            if (preserveScrub) {
-                if (openSearch) existing.openCrossWorkspaceSearch()
-                return existing
-            }
-            // One window, fresh callback ownership; posted work for the old binding retires.
-            invalidatePendingSheetRequests()
-            activeNavigationToken = commandToken
-            if (existing.updatePresentation(presentation)) {
-                overviewBackdrop?.foreground = null
-                workspace.activeTabOrNull()?.let { refreshOverviewPreview(existing, it) }
-                if (openSearch) existing.openCrossWorkspaceSearch()
-                return existing
-            }
+        if (!preserveScrub) abandonActiveOverviewScrub()
+        visibleSheet()?.let { sheet ->
+            runCatching { sheet.dismissNow() }
         }
-        val sheet = TabsSheet(presentation, initialScrubProgress)
-        if (openSearch) sheet.openCrossWorkspaceSearch()
-        showSingleSheet(
-            sheet,
-            "TabsSheet",
-            navigationToken = commandToken,
-            preserveScrub = preserveScrub,
-            onCommitted = {
-                sheet.view?.doOnPreDraw { view ->
-                    view.postOnAnimation {
-                        if (visibleSheet() === sheet) overviewBackdrop?.foreground = null
-                    }
-                }
-                workspace.activeTabOrNull()?.let { refreshOverviewPreview(sheet, it) }
-            },
+        showOverviewBackdrop(false)
+        invalidatePendingSheetRequests(preserveScrub = preserveScrub)
+        activeNavigationToken = commandToken
+        val presentation = buildOverviewPresentation(workspace, commandToken, secureEnforced, pageViewport)
+        overviewWarmRefreshJob?.cancel()
+        overviewWarmRefreshJob = null
+        val overlay = ensureTabOverviewOverlay()
+        overlay.show(
+            next = presentation,
+            heroBitmap = null,
+            initialScrubProgress = initialScrubProgress,
+            openSearch = openSearch,
         )
-        return sheet.takeIf { it.isAdded && visibleSheet() === it }
+        setTabOverviewAccessibilityModal(true)
+        if (coordinator.pendingDismissCount() > 0) showUndoSnackbar()
     }
 
     private fun buildOverviewPresentation(
@@ -6520,9 +6618,13 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         val remainingFraction = com.flowlynx.browser.tabs.TabCardMotion.countdownFraction(now, deadline)
         dismissUndoSnackbar()
         if (!browserActionsReady() || coordinator.pendingDismissCount() <= 0 || remaining <= 0L) return
+        val overlay = tabOverviewOverlay
         val sheet = visibleSheet() as? TabsSheet
-        val root = if (sheet?.dialog?.isShowing == true) sheet.undoHost else
-            activityUndoHost
+        val root = when {
+            overlay?.isVisible == true -> overlay.undoHost
+            sheet?.dialog?.isShowing == true -> sheet.undoHost
+            else -> activityUndoHost
+        }
         // Wait for the safe pane's Android host to attach; never use dialog decor.
         if (root == null) {
             val request = sheetRequestEpoch

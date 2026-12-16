@@ -111,6 +111,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import com.flowlynx.R
+import com.flowlynx.browser.ime.PrivateKeyboardGuard
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
@@ -645,6 +646,7 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                             onSubmit = callbacks.onUrlSubmit,
                             focusRequester = editorFocus,
                             onFocusChanged = callbacks.onEditorFocusChanged,
+                            isPrivate = state.isPrivate,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -1354,6 +1356,7 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
                     onSubmit = callbacks.onUrlSubmit,
                     focusRequester = editorFocus,
                     onFocusChanged = callbacks.onEditorFocusChanged,
+                    isPrivate = state.isPrivate,
                     modifier = Modifier.weight(1f),
                 )
                 // Copy URL button
@@ -1779,6 +1782,7 @@ private fun VolatileOmniboxInput(
     onSubmit: () -> Unit,
     focusRequester: FocusRequester,
     onFocusChanged: (Boolean) -> Unit,
+    isPrivate: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val hint = stringResource(R.string.url_hint)
@@ -1800,32 +1804,34 @@ private fun VolatileOmniboxInput(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            enabled = enabled,
-            singleLine = true,
-            textStyle = FlowlynxMonoStyle.copy(
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 13.sp,
-            ),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Uri,
-                imeAction = ImeAction.Go,
-                autoCorrectEnabled = false,
-            ),
-            keyboardActions = KeyboardActions(
-                onGo = { onSubmit() },
-                onDone = { onSubmit() },
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag(ChromeTestTags.URL_INPUT)
-                .focusRequester(focusRequester)
-                .onFocusChanged { onFocusChanged(it.isFocused) }
-                .semantics { contentDescription = inputDesc },
-        )
+        PrivateKeyboardGuard(enabled = isPrivate) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                enabled = enabled,
+                singleLine = true,
+                textStyle = FlowlynxMonoStyle.copy(
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 13.sp,
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Go,
+                    autoCorrectEnabled = false,
+                ),
+                keyboardActions = KeyboardActions(
+                    onGo = { onSubmit() },
+                    onDone = { onSubmit() },
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(ChromeTestTags.URL_INPUT)
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { onFocusChanged(it.isFocused) }
+                    .semantics { contentDescription = inputDesc },
+            )
+        }
     }
 }
 

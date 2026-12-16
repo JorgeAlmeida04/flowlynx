@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.flowlynx.R
+import com.flowlynx.browser.ime.PrivateKeyboardGuard
 import com.flowlynx.browser.history.HistoryInspector
 import com.flowlynx.browser.menu.OverviewScopedMenu
 import com.flowlynx.browser.storage.SafeNavigationUrl
@@ -134,6 +135,7 @@ fun CompactTabOverview(
     hasPendingPrivateHolds: Boolean = false,
     onDismissOverview: () -> Unit = {},
     hiddenHeroTabId: UUID? = null,
+    hiddenWarm: Boolean = false,
 ) {
     val focus = LocalFocusManager.current
     val motionEnabled = rememberOverviewMotionEnabled()
@@ -699,22 +701,24 @@ fun CompactTabOverview(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                        BasicTextField(
-                                            value = searchQuery,
-                                            onValueChange = { searchQuery = it.take(TabSearch.QUERY_MAX_LENGTH) },
-                                            enabled = interactive,
-                                            singleLine = true,
-                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                fontWeight = FontWeight.Bold,
-                                            ),
-                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .focusRequester(searchFocus)
-                                                .testTag("cross-workspace-search")
-                                                .semantics { contentDescription = "Search all workspaces, pins, and history" },
-                                        )
+                                        PrivateKeyboardGuard(enabled = isPrivate) {
+                                            BasicTextField(
+                                                value = searchQuery,
+                                                onValueChange = { searchQuery = it.take(TabSearch.QUERY_MAX_LENGTH) },
+                                                enabled = interactive,
+                                                singleLine = true,
+                                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    fontWeight = FontWeight.Bold,
+                                                ),
+                                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .focusRequester(searchFocus)
+                                                    .testTag("cross-workspace-search")
+                                                    .semantics { contentDescription = "Search all workspaces, pins, and history" },
+                                            )
+                                        }
                                     }
                                     Surface(
                                         onClick = { closeSearch() },
@@ -928,6 +932,20 @@ fun CompactTabOverview(
                     val dropSlopPx = with(density) { TabCardMotion.DROP_TARGET_SLOP_DP.dp.toPx() }
                     val activeCardIndex = filtered.indexOfFirst { it.id.toString() == activeId }
                     val cardState = remember(query) { LazyListState(if (query.isBlank()) filtered.indexOfFirst { it.id.toString() == activeId }.coerceAtLeast(0) else 0, 0) }
+                    var focusedActiveKey by remember { mutableStateOf<String?>(null) }
+                    LaunchedEffect(interactive, hiddenWarm, activeId, workspaceId, query) {
+                        if (!interactive && !hiddenWarm) {
+                            focusedActiveKey = null
+                            return@LaunchedEffect
+                        }
+                        if (query.isNotBlank()) return@LaunchedEffect
+                        val key = "${workspaceId?.toString().orEmpty()}|${activeId.orEmpty()}"
+                        if (focusedActiveKey == key) return@LaunchedEffect
+                        focusedActiveKey = key
+                        if (activeCardIndex >= 0 && cardState.firstVisibleItemIndex != activeCardIndex) {
+                            cardState.scrollToItem(activeCardIndex)
+                        }
+                    }
                     val currentSelecting by rememberUpdatedState(selecting)
                     val currentInteractive by rememberUpdatedState(interactive)
                     val currentVisibleWorkspaces by rememberUpdatedState(visibleWorkspaces)

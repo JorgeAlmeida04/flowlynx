@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.flowlynx.browser.ime.PrivateKeyboardGuard
 import com.flowlynx.browser.storage.AppPreferences
 
 /**
@@ -48,6 +49,7 @@ fun SearchSettingsRow(
     initialTemplate: String,
     onPendingChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    isPrivate: Boolean = false,
     onValidityChange: (Boolean) -> Unit = {},
 ) {
     var selected by remember(initialTemplate) {
@@ -177,64 +179,68 @@ fun SearchSettingsRow(
             }
         }
         if (selected == SearchProvider.SEARXNG) {
-            OutlinedTextField(
-                value = searxngText,
-                onValueChange = { next ->
-                    searxngText = next
-                    val template = searxngTemplateUpdate(next)
-                    if (template != null) {
-                        searxngError = null
-                        onPendingChange(template)
-                        onValidityChange(true)
-                    } else {
-                        searxngError = "Enter a valid http(s) endpoint, e.g. https://search.example.com"
-                        onValidityChange(false)
-                    }
-                },
-                label = { Text("SearXNG endpoint") },
-                placeholder = { Text("https://search.example.com") },
-                singleLine = true,
-                isError = searxngError != null,
-                supportingText = searxngError?.let { { Text(it) } },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Uri,
-                    imeAction = ImeAction.Done,
-                ),
-                keyboardActions = KeyboardActions(
-                    onDone = { commitIfValid(SearchProvider.SEARXNG) },
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            PrivateKeyboardGuard(enabled = isPrivate) {
+                OutlinedTextField(
+                    value = searxngText,
+                    onValueChange = { next ->
+                        searxngText = next
+                        val template = searxngTemplateUpdate(next)
+                        if (template != null) {
+                            searxngError = null
+                            onPendingChange(template)
+                            onValidityChange(true)
+                        } else {
+                            searxngError = "Enter a valid http(s) endpoint, e.g. https://search.example.com"
+                            onValidityChange(false)
+                        }
+                    },
+                    label = { Text("SearXNG endpoint") },
+                    placeholder = { Text("https://search.example.com") },
+                    singleLine = true,
+                    isError = searxngError != null,
+                    supportingText = searxngError?.let { { Text(it) } },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { commitIfValid(SearchProvider.SEARXNG) },
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
         if (selected == SearchProvider.CUSTOM) {
-            OutlinedTextField(
-                value = customText,
-                onValueChange = { next ->
-                    customText = next
-                    val sanitized = customTemplateUpdate(next)
-                    if (sanitized != null) {
-                        customError = null
-                        onPendingChange(sanitized)
-                        onValidityChange(true)
-                    } else {
-                        customError = "Enter a valid http(s) URL with exactly one %s and no credentials"
-                        onValidityChange(false)
-                    }
-                },
-                label = { Text("Custom template") },
-                placeholder = { Text("https://search.example.com/?q=%s") },
-                singleLine = true,
-                isError = customError != null,
-                supportingText = customError?.let { { Text(it) } },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Uri,
-                    imeAction = ImeAction.Done,
-                ),
-                keyboardActions = KeyboardActions(
-                    onDone = { commitIfValid(SearchProvider.CUSTOM) },
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            PrivateKeyboardGuard(enabled = isPrivate) {
+                OutlinedTextField(
+                    value = customText,
+                    onValueChange = { next ->
+                        customText = next
+                        val sanitized = customTemplateUpdate(next)
+                        if (sanitized != null) {
+                            customError = null
+                            onPendingChange(sanitized)
+                            onValidityChange(true)
+                        } else {
+                            customError = "Enter a valid http(s) URL with exactly one %s and no credentials"
+                            onValidityChange(false)
+                        }
+                    },
+                    label = { Text("Custom template") },
+                    placeholder = { Text("https://search.example.com/?q=%s") },
+                    singleLine = true,
+                    isError = customError != null,
+                    supportingText = customError?.let { { Text(it) } },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { commitIfValid(SearchProvider.CUSTOM) },
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }
