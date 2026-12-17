@@ -36,8 +36,8 @@ val verifyPackagedGeckoLogs by tasks.registering(Exec::class) {
         "python3", rootProject.file("buildSrc/verify_packaged_gecko_logs.py").absolutePath,
         "--sdk", androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath,
         "--output", layout.buildDirectory.file("reports/gecko-logging.json").get().asFile.absolutePath,
-        layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile.absolutePath,
-        layout.buildDirectory.file("outputs/apk/release/app-release-unsigned.apk").get().asFile.absolutePath,
+        layout.buildDirectory.file("outputs/apk/debug/app-arm64-v8a-debug.apk").get().asFile.absolutePath,
+        layout.buildDirectory.file("outputs/apk/release/app-arm64-v8a-release-unsigned.apk").get().asFile.absolutePath,
     )
 }
 tasks.named("check") { dependsOn(verifyPackagedGeckoLogs) }
@@ -75,6 +75,14 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = false
+        }
     }
     sourceSets.getByName("androidTest").resources.srcDir("src/test/resources")
 }

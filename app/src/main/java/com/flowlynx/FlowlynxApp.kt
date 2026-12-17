@@ -104,7 +104,7 @@ class FlowlynxApp : Application() {
         GeckoRuntime.create(
             this,
             GeckoRuntimeSettings.Builder().aboutConfigEnabled(true).build(),
-        )
+        ).also { it.warmUp() }
     }
 
     val workspaces = mutableListOf<Workspace>()

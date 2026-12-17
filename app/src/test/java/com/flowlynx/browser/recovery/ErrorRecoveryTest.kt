@@ -66,6 +66,8 @@ class ErrorRecoveryTest {
         assertTrue(ErrorRecovery.isOfflineError(ErrorRecovery.CODE_NET_RESET, 99))
         assertTrue(ErrorRecovery.isOfflineError(ErrorRecovery.CODE_NET_TIMEOUT, 99))
         assertTrue(ErrorRecovery.isOfflineError(ErrorRecovery.CODE_CONN_REFUSED, 99))
+        assertTrue(ErrorRecovery.isOfflineError(ErrorRecovery.CODE_LOCAL_NETWORK_ACCESS_DENIED, 99))
+        assertFalse(ErrorRecovery.isCertError(ErrorRecovery.CODE_LOCAL_NETWORK_ACCESS_DENIED, 99))
         assertTrue(
             ErrorRecovery.isOfflineError(9999, ErrorRecovery.CATEGORY_NETWORK),
         )

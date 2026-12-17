@@ -35,6 +35,8 @@ object ErrorRecovery {
     const val CODE_NET_TIMEOUT = 51
     const val CODE_CONN_REFUSED = 67
     const val CODE_NET_INTERRUPT = 35
+    /** GeckoView 155+: Android 17 local-network-access denial. */
+    const val CODE_LOCAL_NETWORK_ACCESS_DENIED = 195
     /**
      * Content-crash code: listed for reference only. Crashes arrive via
      * `ContentDelegate.onCrash`, not `onLoadError`, so neither classifier
@@ -50,6 +52,7 @@ object ErrorRecovery {
         CODE_NET_TIMEOUT,
         CODE_CONN_REFUSED,
         CODE_NET_INTERRUPT,
+        CODE_LOCAL_NETWORK_ACCESS_DENIED,
     )
 
     private val CERT_CODES = setOf(CODE_SSL, CODE_BAD_CERT, CODE_BAD_HSTS_CERT)
