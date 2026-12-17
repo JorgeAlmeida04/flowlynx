@@ -195,6 +195,20 @@ object DockGestures {
         return kotlin.math.floor(dxPx / stepPx).toInt()
     }
 
+    /**
+     * Resolve committed horizontal nav-bar swipe steps: honors full scrub step
+     * boundaries and ensures quick flicks past [quickSwipeMinPx] in either
+     * direction commit at least one tab step symmetrically.
+     */
+    fun resolveNavBarSwipeSteps(dxPx: Float, stepPx: Float, quickSwipeMinPx: Float): Int {
+        val raw = stepsFromDisplacement(dxPx, stepPx)
+        if (raw != 0) return raw
+        if (quickSwipeMinPx > 0f && kotlin.math.abs(dxPx) >= quickSwipeMinPx) {
+            return directionFromDx(dxPx)
+        }
+        return 0
+    }
+
     /** Horizontal direction: left-to-right advances (+1), reverse goes back. */
     fun directionFromDx(dxPx: Float): Int = when {
         dxPx > 0f -> 1

@@ -308,6 +308,12 @@ class ToolbarFragment : Fragment() {
         )
     }
 
+    /** Manual user collapse into the floating bubble from the overflow menu. */
+    fun collapseToBubble(): Boolean =
+        chrome.collapseManually(
+            protected = expanded || gestureActive || recoveryVisible || emptySurfaceVisibleState,
+        )
+
     fun showHandlePositionPicker() {
         val ctx = context ?: return
         if (!isAdded || view == null) return

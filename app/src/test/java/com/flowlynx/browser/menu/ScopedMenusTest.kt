@@ -23,16 +23,21 @@ class ScopedMenusTest {
 
         assertEquals(
             listOf(
+                ScopedMenus.PageQuickActionId.NEW_TAB,
+                ScopedMenus.PageQuickActionId.PRIVATE,
+                ScopedMenus.PageQuickActionId.BUBBLE,
                 ScopedMenus.PageQuickActionId.RELOAD,
                 ScopedMenus.PageQuickActionId.PIN,
                 ScopedMenus.PageQuickActionId.COPY_URL,
-                ScopedMenus.PageQuickActionId.PRIVATE,
             ),
             model.quickActions.map { it.id },
         )
         assertTrue(model.quickActions.all { it.enabled })
-        assertEquals("Pin", model.quickActions[1].label)
-        assertFalse(model.quickActions[1].active)
+        val pinAction = model.quickActions.first { it.id == ScopedMenus.PageQuickActionId.PIN }
+        assertEquals("Pin", pinAction.label)
+        assertFalse(pinAction.active)
+        assertEquals("New tab", model.quickActions.first { it.id == ScopedMenus.PageQuickActionId.NEW_TAB }.label)
+        assertEquals("Bubble", model.quickActions.first { it.id == ScopedMenus.PageQuickActionId.BUBBLE }.label)
 
         assertEquals(
             listOf(
@@ -101,10 +106,12 @@ class ScopedMenusTest {
             historyCount = 0,
             extensionCount = 1,
         )
+        assertTrue(noTab.quickActions.first { it.id == ScopedMenus.PageQuickActionId.NEW_TAB }.enabled)
+        assertTrue(noTab.quickActions.first { it.id == ScopedMenus.PageQuickActionId.PRIVATE }.enabled)
+        assertFalse(noTab.quickActions.first { it.id == ScopedMenus.PageQuickActionId.BUBBLE }.enabled)
         assertFalse(noTab.quickActions.first { it.id == ScopedMenus.PageQuickActionId.RELOAD }.enabled)
         assertFalse(noTab.quickActions.first { it.id == ScopedMenus.PageQuickActionId.PIN }.enabled)
         assertFalse(noTab.quickActions.first { it.id == ScopedMenus.PageQuickActionId.COPY_URL }.enabled)
-        assertTrue(noTab.quickActions.first { it.id == ScopedMenus.PageQuickActionId.PRIVATE }.enabled)
         assertFalse(noTab.panels.first { it.id == ScopedMenus.PagePanelId.HISTORY }.enabled)
         assertFalse(noTab.panels.first { it.id == ScopedMenus.PagePanelId.MOVE_TAB }.enabled)
         assertFalse(noTab.panels.first { it.id == ScopedMenus.PagePanelId.SITE_SETTINGS }.enabled)
@@ -127,6 +134,21 @@ class ScopedMenusTest {
         assertFalse(unsafeUrl.panels.first { it.id == ScopedMenus.PagePanelId.MOVE_TAB }.enabled)
         assertFalse(unsafeUrl.panels.first { it.id == ScopedMenus.PagePanelId.SITE_SETTINGS }.enabled)
         assertTrue(unsafeUrl.desktopSiteEnabled)
+
+        // Start Screen / empty surface disables Bubble while keeping New tab and Private enabled.
+        val startScreen = ScopedMenus.pageMenuModel(
+            hasActiveTab = true,
+            hasSafeUrl = false,
+            isPrivate = false,
+            isPinned = false,
+            isDesktopSite = false,
+            historyCount = 0,
+            extensionCount = 0,
+            canCollapseToBubble = false,
+        )
+        assertTrue(startScreen.quickActions.first { it.id == ScopedMenus.PageQuickActionId.NEW_TAB }.enabled)
+        assertTrue(startScreen.quickActions.first { it.id == ScopedMenus.PageQuickActionId.PRIVATE }.enabled)
+        assertFalse(startScreen.quickActions.first { it.id == ScopedMenus.PageQuickActionId.BUBBLE }.enabled)
 
         // Crashed/offline/fallback-URL tab: canReload enables Reload while Copy/Move/Site settings stay disabled.
         val fallbackReload = ScopedMenus.pageMenuModel(

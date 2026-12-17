@@ -9,6 +9,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -63,6 +64,7 @@ object FlowlynxIcons {
     val ArrowForward: ImageVector = Icons.AutoMirrored.Rounded.ArrowForward
     val ArrowUpward: ImageVector = Icons.Rounded.ArrowUpward
     val Add: ImageVector = Icons.Rounded.Add
+    val BubbleChart: ImageVector = Icons.Rounded.BubbleChart
     val Check: ImageVector = Icons.Rounded.Check
     val Checklist: ImageVector = Icons.Rounded.Checklist
     val ChevronRight: ImageVector = Icons.Rounded.ChevronRight

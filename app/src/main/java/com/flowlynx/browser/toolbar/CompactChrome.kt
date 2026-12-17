@@ -89,6 +89,14 @@ class CompactChromeState {
         if (!autoMorphEnabled || protected) return
         hidden = true
     }
+
+    /** Manual user collapse into the floating bubble (works even if auto-morph is disabled). */
+    fun collapseManually(protected: Boolean = false): Boolean {
+        downward = 0f
+        if (protected) return false
+        hidden = true
+        return true
+    }
 }
 
 /** Global geometry only. No tab/workspace identity belongs in handle preferences. */
@@ -128,6 +136,9 @@ object BubbleGeometry {
     const val MAX_EXCLUSION_HEIGHT_DP = 200f
     const val BUBBLE_INITIAL_SCALE = 0.55f
     const val BUBBLE_DRAG_SCALE = 1.08f
+    const val BUBBLE_IDLE_ALPHA = 0.62f
+    const val BUBBLE_DRAG_ALPHA = 0.94f
+    const val BUBBLE_CONTAINER_ALPHA = 0.72f
     const val OMNIBOX_POPOUT_MAX_WIDTH_DP = 350f
     const val OMNIBOX_POPOUT_MAX_WIDTH_FRACTION = 0.74f
     const val SPATIAL_SPRING_DAMPING = 0.78f
@@ -408,12 +419,182 @@ fun SafeChromeOverlay(
     }
 }
 
+/**
+ * Bidirectional (left or right) fast swipe-to-dismiss logic for Snackbar hosts.
+ * Works directly on `SafeUndoHost`'s `FrameLayout` without requiring `CoordinatorLayout`.
+ */
+object SnackbarSwipeDismiss {
+    const val MIN_DISMISS_DISTANCE_DP = 72f
+    const val MIN_DISMISS_WIDTH_FRACTION = 0.25f
+    const val MIN_FLING_VELOCITY_DP_PER_SEC = 600f
+    const val MIN_FLING_DISTANCE_DP = 24f
+
+    private val dismissCallbacks = java.util.WeakHashMap<android.view.View, () -> Unit>()
+
+    fun bind(bar: com.google.android.material.snackbar.Snackbar) {
+        dismissCallbacks[bar.view] = { bar.dismiss() }
+    }
+
+    internal fun dismissActionFor(view: android.view.View): (() -> Unit)? = dismissCallbacks[view]
+
+    /** Pure-JVM bidirectional dismiss decision for fast left/right flicks or drags. */
+    fun shouldDismiss(
+        dxPx: Float,
+        widthPx: Float,
+        velocityPxPerSec: Float,
+        density: Float,
+    ): Boolean {
+        val safeDensity = density.coerceAtLeast(0.1f)
+        val absDx = kotlin.math.abs(dxPx)
+        val distanceThreshold = if (widthPx > 0f) {
+            minOf(widthPx * MIN_DISMISS_WIDTH_FRACTION, MIN_DISMISS_DISTANCE_DP * safeDensity)
+        } else {
+            MIN_DISMISS_DISTANCE_DP * safeDensity
+        }
+        if (absDx >= distanceThreshold) return true
+        val sameDirection = (dxPx > 0f && velocityPxPerSec > 0f) || (dxPx < 0f && velocityPxPerSec < 0f)
+        val absVelocity = kotlin.math.abs(velocityPxPerSec)
+        return sameDirection &&
+            absDx >= MIN_FLING_DISTANCE_DP * safeDensity &&
+            absVelocity >= MIN_FLING_VELOCITY_DP_PER_SEC * safeDensity
+    }
+}
+
+private class SwipeDismissUndoHostLayout(context: android.content.Context) : android.widget.FrameLayout(context) {
+    private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val density = context.resources.displayMetrics.density
+    private var activeChild: android.view.View? = null
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var dragging = false
+    private var velocityTracker: android.view.VelocityTracker? = null
+
+    private fun findVisibleChildAt(rawX: Float, rawY: Float): android.view.View? {
+        val rect = android.graphics.Rect()
+        for (i in childCount - 1 downTo 0) {
+            val child = getChildAt(i)
+            if (child.isShown && child.getGlobalVisibleRect(rect) && rect.contains(rawX.toInt(), rawY.toInt())) {
+                return child
+            }
+        }
+        return null
+    }
+
+    private fun resetTracking() {
+        dragging = false
+        activeChild = null
+        velocityTracker?.recycle()
+        velocityTracker = null
+    }
+
+    override fun onInterceptTouchEvent(ev: android.view.MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                resetTracking()
+                val hit = findVisibleChildAt(ev.rawX, ev.rawY) ?: return false
+                activeChild = hit
+                downRawX = ev.rawX
+                downRawY = ev.rawY
+                velocityTracker = android.view.VelocityTracker.obtain().apply { addMovement(ev) }
+                return false
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                val child = activeChild ?: return false
+                if (!child.isShown) {
+                    resetTracking()
+                    return false
+                }
+                velocityTracker?.addMovement(ev)
+                val dx = ev.rawX - downRawX
+                val dy = ev.rawY - downRawY
+                if (!dragging && kotlin.math.abs(dx) > touchSlop && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                    dragging = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+                return dragging
+            }
+            android.view.MotionEvent.ACTION_UP,
+            android.view.MotionEvent.ACTION_CANCEL,
+            -> {
+                if (!dragging) resetTracking()
+                return false
+            }
+        }
+        return false
+    }
+
+    override fun onTouchEvent(ev: android.view.MotionEvent): Boolean {
+        val child = activeChild ?: return super.onTouchEvent(ev)
+        if (!dragging) return super.onTouchEvent(ev)
+        velocityTracker?.addMovement(ev)
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_MOVE -> {
+                val dx = ev.rawX - downRawX
+                child.animate().cancel()
+                child.translationX = dx
+                val fadeSpan = (child.width.toFloat().takeIf { it > 0f } ?: (280f * density)) * 0.85f
+                child.alpha = (1f - kotlin.math.abs(dx) / fadeSpan).coerceIn(0.15f, 1f)
+                return true
+            }
+            android.view.MotionEvent.ACTION_UP,
+            android.view.MotionEvent.ACTION_CANCEL,
+            -> {
+                val dx = ev.rawX - downRawX
+                velocityTracker?.computeCurrentVelocity(1000)
+                val vx = velocityTracker?.xVelocity ?: 0f
+                val cancelled = ev.actionMasked == android.view.MotionEvent.ACTION_CANCEL
+                val commitDismiss = !cancelled && SnackbarSwipeDismiss.shouldDismiss(
+                    dxPx = dx,
+                    widthPx = child.width.toFloat(),
+                    velocityPxPerSec = vx,
+                    density = density,
+                )
+                resetTracking()
+                if (commitDismiss) {
+                    child.findViewById<android.view.View>(com.google.android.material.R.id.snackbar_action)?.isEnabled = false
+                    val dismiss = SnackbarSwipeDismiss.dismissActionFor(child)
+                    if (!OverviewMotion.enabled(context)) {
+                        if (dismiss != null) dismiss() else child.visibility = android.view.View.GONE
+                    } else {
+                        val exitDistance = (child.width.toFloat().takeIf { it > 0f } ?: (320f * density)) + 24f * density
+                        val targetX = if (dx >= 0f) exitDistance else -exitDistance
+                        child.animate()
+                            .translationX(targetX)
+                            .alpha(0f)
+                            .setDuration(130L)
+                            .setInterpolator(android.view.animation.AccelerateInterpolator())
+                            .withEndAction {
+                                if (dismiss != null) dismiss() else child.visibility = android.view.View.GONE
+                            }
+                            .start()
+                    }
+                } else {
+                    if (!OverviewMotion.enabled(context)) {
+                        child.translationX = 0f
+                        child.alpha = 1f
+                    } else {
+                        child.animate()
+                            .translationX(0f)
+                            .alpha(1f)
+                            .setDuration(160L)
+                            .setInterpolator(android.view.animation.DecelerateInterpolator())
+                            .start()
+                    }
+                }
+                return true
+            }
+        }
+        return super.onTouchEvent(ev)
+    }
+}
+
 /** Snackbar must stop its parent search at this already inset/fold-safe host. */
 @Composable
 fun SafeUndoHost(onHost: (android.widget.FrameLayout) -> Unit) {
     AndroidView(
         factory = { context ->
-            android.widget.FrameLayout(context).apply {
+            SwipeDismissUndoHostLayout(context).apply {
                 id = android.R.id.content
                 isSaveEnabled = false
                 onHost(this)

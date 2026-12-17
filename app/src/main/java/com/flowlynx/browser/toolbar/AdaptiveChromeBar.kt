@@ -498,9 +498,7 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                                     }
                                 }
                                 DockGestures.Axis.HORIZONTAL -> {
-                                    if (region == DockGestures.GestureRegion.PILL &&
-                                        UrlPill.isScrubbable(state.tabCount)
-                                    ) {
+                                    if (UrlPill.isScrubbable(state.tabCount)) {
                                         scrubActive = true
                                         scrubSteps = 0
                                         val preview = cb.onPillScrubPreview(0)
@@ -543,10 +541,15 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                 cb.onGestureActive(false)
                 if (scrubActive) {
                     scrubPreviewText = null
+                    val commitSteps = DockGestures.resolveNavBarSwipeSteps(
+                        dxPx = lastDx,
+                        stepPx = scrubStepPx,
+                        quickSwipeMinPx = 20f * densityScale,
+                    )
                     if (!cancelled && !multiTouch &&
-                        DockGestures.shouldCommitScrub(scrubSteps, cancelled = false, state.tabCount)
+                        DockGestures.shouldCommitScrub(commitSteps, cancelled = false, state.tabCount)
                     ) {
-                        cb.onPillScrubCommit(scrubSteps)
+                        cb.onPillScrubCommit(commitSteps)
                     } else {
                         cb.onPillScrubCancel()
                     }
@@ -917,6 +920,9 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
 ) {
     val radii = LocalFlowlynxRadii.current
     val density = LocalDensity.current
+    val densityScale = density.density
+    val hostView = LocalView.current
+    val liveCallbacks = rememberUpdatedState(callbacks)
     val paneWidthPx = with(density) { maxWidth.toPx() }
     val railWidthPx = with(density) { BubbleGeometry.WIDE_RAIL_WIDTH_DP.dp.toPx() }
     val railInsetPx = with(density) { BubbleGeometry.WIDE_RAIL_INSET_DP.dp.toPx() }
@@ -943,6 +949,95 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
 
     var draggingRail by remember { mutableStateOf(false) }
     var railDragOffsetX by remember { mutableFloatStateOf(0f) }
+    var railTabSwipeOffsetX by remember { mutableFloatStateOf(0f) }
+    var railRootOrigin by remember { mutableStateOf(Offset.Zero) }
+    var dragHandleRectInRail by remember { mutableStateOf(Rect.Zero) }
+
+    val railTabSwipeArbiter = Modifier.pointerInput(
+        state.expanded,
+        state.startupReady,
+        state.tabCount,
+        interactive,
+        densityScale,
+    ) {
+        val touchSlop = viewConfiguration.touchSlop
+        val commitThresholdPx = 24f * densityScale
+        val maxVisualShiftPx = 10f * densityScale
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (!interactive || !state.startupReady ||
+                DockGestures.shouldIgnoreDockGesture(state.expanded, startedInEditor = false) ||
+                !UrlPill.isScrubbable(state.tabCount) ||
+                dragHandleRectInRail.contains(down.position)
+            ) {
+                return@awaitEachGesture
+            }
+            val cb = liveCallbacks.value
+            val startPos = down.position
+            var axis = DockGestures.Axis.UNDECIDED
+            var horizontalActive = false
+            var multiTouch = false
+            var cancelled = false
+            var hapticFired = false
+            var lastDx = 0f
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val activeChanges = event.changes.filter { it.pressed }
+                    if (event.changes.size > 1 || activeChanges.size > 1) {
+                        multiTouch = true
+                        if (horizontalActive) event.changes.forEach { it.consume() }
+                        if (activeChanges.isEmpty()) break
+                        continue
+                    }
+                    val primary = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                    if (primary == null) {
+                        cancelled = true
+                        break
+                    }
+                    lastDx = primary.position.x - startPos.x
+                    val lastDy = primary.position.y - startPos.y
+                    if (!primary.pressed) {
+                        cancelled = primary.isConsumed
+                        if (horizontalActive) primary.consume()
+                        break
+                    }
+                    if (axis == DockGestures.Axis.UNDECIDED) {
+                        val locked = DockGestures.lockAxis(lastDx, lastDy, touchSlop)
+                        if (locked == DockGestures.Axis.VERTICAL) {
+                            break
+                        } else if (locked == DockGestures.Axis.HORIZONTAL) {
+                            axis = locked
+                            horizontalActive = true
+                            cb.onGestureActive(true)
+                            primary.consume()
+                        }
+                    } else if (horizontalActive) {
+                        primary.consume()
+                        railTabSwipeOffsetX = (lastDx * 0.28f).coerceIn(-maxVisualShiftPx, maxVisualShiftPx)
+                        if (!hapticFired && abs(lastDx) >= commitThresholdPx) {
+                            hapticFired = true
+                            if (DockGestures.shouldPlayHaptic(hostView.isHapticFeedbackEnabled)) {
+                                hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                        }
+                    }
+                }
+            } catch (cancelledEx: kotlinx.coroutines.CancellationException) {
+                cancelled = true
+                throw cancelledEx
+            } finally {
+                railTabSwipeOffsetX = 0f
+                if (horizontalActive) {
+                    cb.onGestureActive(false)
+                    if (!cancelled && !multiTouch && abs(lastDx) >= commitThresholdPx) {
+                        val direction = DockGestures.directionFromDx(lastDx)
+                        if (direction != 0) cb.onPillScrubCommit(direction)
+                    }
+                }
+            }
+        }
+    }
 
     val baseRailCenterX = if (state.railRight) {
         paneWidthPx - railInsetPx - railWidthPx / 2f
@@ -983,11 +1078,15 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
             )
             .then(modifier)
             .graphicsLayer {
-                translationX = railDragOffsetX
+                translationX = railDragOffsetX + railTabSwipeOffsetX
             }
             .width(BubbleGeometry.WIDE_RAIL_WIDTH_DP.dp)
             .heightIn(max = (maxHeight - (BubbleGeometry.WIDE_RAIL_INSET_DP * 2f).dp).coerceAtLeast(96.dp))
-            .testTag(ChromeTestTags.WIDE_RAIL),
+            .testTag(ChromeTestTags.WIDE_RAIL)
+            .onGloballyPositioned { coords ->
+                railRootOrigin = coords.positionInRoot()
+            }
+            .then(railTabSwipeArbiter),
         shape = RoundedCornerShape(radii.wideRail),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -1008,6 +1107,7 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
                     .testTag(ChromeTestTags.RAIL_DRAG_HANDLE)
                     .fillMaxWidth()
                     .height(48.dp)
+                    .recordRectInBar(railRootOrigin) { dragHandleRectInRail = it }
                     .semantics { contentDescription = dragHandleDesc }
                     .pointerInput(state.railRight, paneWidthPx, actionsEnabled) {
                         if (!actionsEnabled) return@pointerInput
@@ -1466,7 +1566,19 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
         animationSpec = spatialSpring,
         label = "bubble-drag-scale",
     )
+    val animatedSurfaceAlpha by animateFloatAsState(
+        targetValue = if (dragging) BubbleGeometry.BUBBLE_DRAG_ALPHA else BubbleGeometry.BUBBLE_IDLE_ALPHA,
+        animationSpec = spatialSpring,
+        label = "bubble-surface-alpha",
+    )
     val dragScale = if (motionEnabled) animatedDragScale else if (dragging) BubbleGeometry.BUBBLE_DRAG_SCALE else 1f
+    val surfaceAlpha = if (motionEnabled) {
+        animatedSurfaceAlpha
+    } else if (dragging) {
+        BubbleGeometry.BUBBLE_DRAG_ALPHA
+    } else {
+        BubbleGeometry.BUBBLE_IDLE_ALPHA
+    }
     val morphScale = lerp(BubbleGeometry.BUBBLE_INITIAL_SCALE, 1f, morphProgress).coerceAtLeast(0.05f)
     val inv = 1f - morphProgress
 
@@ -1537,7 +1649,7 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
                 translationY = bubblePos.yPx - morphVector.dyPx * 0.25f * inv
                 scaleX = morphScale * dragScale
                 scaleY = morphScale * dragScale
-                alpha = morphProgress.coerceIn(0f, 1f)
+                alpha = morphProgress.coerceIn(0f, 1f) * surfaceAlpha
             }
             .size(BubbleGeometry.BUBBLE_SIZE_DP.dp)
             .testTag(ChromeTestTags.BUBBLE)
@@ -1570,16 +1682,16 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
             }
             .then(interactiveModifier),
         shape = RoundedCornerShape(radii.bubble),
-        color = MaterialTheme.colorScheme.primary,
+        color = MaterialTheme.colorScheme.primary.copy(alpha = BubbleGeometry.BUBBLE_CONTAINER_ALPHA),
         contentColor = MaterialTheme.colorScheme.onPrimary,
-        border = BorderStroke(2.dp, MaterialTheme.colorScheme.primaryContainer),
-        shadowElevation = 8.dp,
+        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f)),
+        shadowElevation = 0.dp,
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = FlowlynxIcons.ArrowUpward,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimary,
+                tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.92f),
                 modifier = Modifier
                     .size(26.dp)
                     .graphicsLayer { rotationZ = arrowDegrees },

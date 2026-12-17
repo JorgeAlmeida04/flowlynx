@@ -56,10 +56,12 @@ import kotlinx.coroutines.flow.map
  */
 object ScopedMenus {
     enum class PageQuickActionId {
+        NEW_TAB,
+        PRIVATE,
+        BUBBLE,
         RELOAD,
         PIN,
         COPY_URL,
-        PRIVATE,
     }
 
     enum class PagePanelId {
@@ -124,10 +126,38 @@ object ScopedMenus {
         historyCount: Int,
         extensionCount: Int,
         canReload: Boolean = hasActiveTab && hasSafeUrl,
+        canCollapseToBubble: Boolean = hasActiveTab,
     ): PageMenuModel {
         val safeHistory = historyCount.coerceAtLeast(0)
         val safeExtensions = extensionCount.coerceAtLeast(0)
         val quick = buildList {
+            add(
+                QuickActionItem(
+                    id = PageQuickActionId.NEW_TAB,
+                    label = "New tab",
+                    iconGlyph = "+",
+                    contentDescription = "New tab",
+                    enabled = true,
+                ),
+            )
+            add(
+                QuickActionItem(
+                    id = PageQuickActionId.PRIVATE,
+                    label = "Private",
+                    iconGlyph = "🔒",
+                    contentDescription = "New Private tab",
+                    enabled = true,
+                ),
+            )
+            add(
+                QuickActionItem(
+                    id = PageQuickActionId.BUBBLE,
+                    label = "Bubble",
+                    iconGlyph = "◯",
+                    contentDescription = "Minimize bar to bubble",
+                    enabled = hasActiveTab && canCollapseToBubble,
+                ),
+            )
             add(
                 QuickActionItem(
                     id = PageQuickActionId.RELOAD,
@@ -156,15 +186,6 @@ object ScopedMenus {
                     iconGlyph = "⧉",
                     contentDescription = "Copy page URL",
                     enabled = hasActiveTab && hasSafeUrl,
-                ),
-            )
-            add(
-                QuickActionItem(
-                    id = PageQuickActionId.PRIVATE,
-                    label = "Private",
-                    iconGlyph = "🔒",
-                    contentDescription = "New Private tab",
-                    enabled = true,
                 ),
             )
         }
@@ -622,6 +643,8 @@ fun PageScopedMenu(
     isDesktopSite: Boolean,
     historyCount: Int,
     extensionCount: Int,
+    onNewTab: () -> Unit = {},
+    onCollapseToBubble: () -> Unit = {},
     onReload: () -> Unit,
     onTogglePin: () -> Unit,
     onCopyUrl: () -> Unit,
@@ -634,10 +657,11 @@ fun PageScopedMenu(
     onToggleDesktopSite: (Boolean) -> Unit,
     onCloseMenu: () -> Unit = {},
     canReload: Boolean = hasActiveTab && hasSafeUrl,
+    canCollapseToBubble: Boolean = hasActiveTab,
 ) {
     val radii = LocalFlowlynxRadii.current
     val model = remember(
-        hasActiveTab, hasSafeUrl, isPrivate, isPinned, isDesktopSite, historyCount, extensionCount, canReload,
+        hasActiveTab, hasSafeUrl, isPrivate, isPinned, isDesktopSite, historyCount, extensionCount, canReload, canCollapseToBubble,
     ) {
         ScopedMenus.pageMenuModel(
             hasActiveTab = hasActiveTab,
@@ -648,6 +672,7 @@ fun PageScopedMenu(
             historyCount = historyCount,
             extensionCount = extensionCount,
             canReload = canReload,
+            canCollapseToBubble = canCollapseToBubble,
         )
     }
     Column(
@@ -703,72 +728,83 @@ fun PageScopedMenu(
             }
         }
 
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            for (item in model.quickActions) {
-                val isPrivateTile = item.id == ScopedMenus.PageQuickActionId.PRIVATE
-                val accentTile = item.active || isPrivateTile
-                val tileBg = if (accentTile) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerLow
-                }
-                val tileFg = if (accentTile) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                }
-                val effectiveFg = if (item.enabled) tileFg else tileFg.copy(alpha = 0.38f)
-                val tileIcon = when (item.id) {
-                    ScopedMenus.PageQuickActionId.RELOAD -> FlowlynxIcons.Refresh
-                    ScopedMenus.PageQuickActionId.PIN -> FlowlynxIcons.PushPin
-                    ScopedMenus.PageQuickActionId.COPY_URL -> FlowlynxIcons.ContentCopy
-                    ScopedMenus.PageQuickActionId.PRIVATE -> FlowlynxIcons.ShieldLock
-                }
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 66.dp)
-                        .testTag("page-quick-${item.id.name.lowercase()}")
-                        .clickable(enabled = item.enabled, role = Role.Button) {
-                            when (item.id) {
-                                ScopedMenus.PageQuickActionId.RELOAD -> onReload()
-                                ScopedMenus.PageQuickActionId.PIN -> onTogglePin()
-                                ScopedMenus.PageQuickActionId.COPY_URL -> onCopyUrl()
-                                ScopedMenus.PageQuickActionId.PRIVATE -> onNewPrivateTab()
+            for (rowItems in model.quickActions.chunked(3)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (item in rowItems) {
+                        val isNewTabTile = item.id == ScopedMenus.PageQuickActionId.NEW_TAB
+                        val isPrivateTile = item.id == ScopedMenus.PageQuickActionId.PRIVATE
+                        val tileBg = when {
+                            isNewTabTile || item.active -> MaterialTheme.colorScheme.primaryContainer
+                            isPrivateTile -> MaterialTheme.colorScheme.secondaryContainer
+                            else -> MaterialTheme.colorScheme.surfaceContainerLow
+                        }
+                        val tileFg = when {
+                            isNewTabTile || item.active -> MaterialTheme.colorScheme.onPrimaryContainer
+                            isPrivateTile -> MaterialTheme.colorScheme.onSecondaryContainer
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
+                        val effectiveFg = if (item.enabled) tileFg else tileFg.copy(alpha = 0.38f)
+                        val tileIcon = when (item.id) {
+                            ScopedMenus.PageQuickActionId.NEW_TAB -> FlowlynxIcons.Add
+                            ScopedMenus.PageQuickActionId.PRIVATE -> FlowlynxIcons.ShieldLock
+                            ScopedMenus.PageQuickActionId.BUBBLE -> FlowlynxIcons.BubbleChart
+                            ScopedMenus.PageQuickActionId.RELOAD -> FlowlynxIcons.Refresh
+                            ScopedMenus.PageQuickActionId.PIN -> FlowlynxIcons.PushPin
+                            ScopedMenus.PageQuickActionId.COPY_URL -> FlowlynxIcons.ContentCopy
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 60.dp)
+                                .testTag("page-quick-${item.id.name.lowercase()}")
+                                .clickable(enabled = item.enabled, role = Role.Button) {
+                                    when (item.id) {
+                                        ScopedMenus.PageQuickActionId.NEW_TAB -> onNewTab()
+                                        ScopedMenus.PageQuickActionId.PRIVATE -> onNewPrivateTab()
+                                        ScopedMenus.PageQuickActionId.BUBBLE -> onCollapseToBubble()
+                                        ScopedMenus.PageQuickActionId.RELOAD -> onReload()
+                                        ScopedMenus.PageQuickActionId.PIN -> onTogglePin()
+                                        ScopedMenus.PageQuickActionId.COPY_URL -> onCopyUrl()
+                                    }
+                                }
+                                .semantics { contentDescription = item.contentDescription },
+                            shape = RoundedCornerShape(20.dp),
+                            color = tileBg,
+                            contentColor = effectiveFg,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 9.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                            ) {
+                                Icon(
+                                    imageVector = tileIcon,
+                                    contentDescription = null,
+                                    tint = effectiveFg,
+                                    modifier = Modifier.size(20.dp).clearAndSetSemantics {},
+                                )
+                                Text(
+                                    text = item.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = 0.sp,
+                                    ),
+                                    color = effectiveFg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                )
                             }
                         }
-                        .semantics { contentDescription = item.contentDescription },
-                    shape = RoundedCornerShape(20.dp),
-                    color = tileBg,
-                    contentColor = effectiveFg,
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 11.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
-                    ) {
-                        Icon(
-                            imageVector = tileIcon,
-                            contentDescription = null,
-                            tint = effectiveFg,
-                            modifier = Modifier.size(20.dp).clearAndSetSemantics {},
-                        )
-                        Text(
-                            text = item.label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 0.sp,
-                            ),
-                            color = effectiveFg,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                        )
                     }
                 }
             }

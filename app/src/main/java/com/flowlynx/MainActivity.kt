@@ -601,8 +601,11 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
                 if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
                     val bounds = android.graphics.Rect()
-                    val banner = undoSnackbar?.view
-                    acceptsUndoTouch = banner?.parent === activityUndoHost && banner?.isShown == true &&
+                    val host = activityUndoHost
+                    val banner = (0 until (host?.childCount ?: 0))
+                        .mapNotNull { host?.getChildAt(it) }
+                        .lastOrNull { it.isShown }
+                    acceptsUndoTouch = banner != null &&
                         banner.getGlobalVisibleRect(bounds) && bounds.contains(event.rawX.toInt(), event.rawY.toInt())
                 }
                 val handled = acceptsUndoTouch && super.dispatchTouchEvent(event)
@@ -3128,6 +3131,14 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
     }
 
+    private fun openNewTabFromMenu() {
+        if (!browserActionsReady()) return
+        coordinator.createTab()
+        attachActiveSession()
+        refreshToolbar()
+        updateSecureFlag()
+    }
+
     private fun openNewPrivateTabFromMenu() {
         if (!browserActionsReady()) return
         if (!updateSecureFlag(forceSecure = true)) return
@@ -3173,10 +3184,14 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         val token = Any()
         var address by mutableStateOf(coordinator.activeTabOrNull()?.currentUrl.orEmpty())
         var canReload by mutableStateOf(canReloadTab(coordinator.activeTabOrNull()))
+        var canCollapseToBubble by mutableStateOf(
+            ownerTabId != null && emptyCanvasTitle == null && emptyRecoveryCard?.visibility != View.VISIBLE,
+        )
         var isPinned by mutableStateOf(coordinator.activeTabOrNull()?.isSharedPinned == true)
         var isDesktopSite by mutableStateOf(coordinator.activeTabOrNull()?.desktopSite == true)
         var historyCount by mutableStateOf(activeTabHistoryCount())
         var extensionCount by mutableStateOf(cachedExtensionCount)
+        var suppressRevealOnDismiss = false
         lateinit var sheet: BrowserSurfaceSheet
         fun current() = browserActionsReady() && !isFinishing && !isDestroyed && !savingTransientState &&
             !supportFragmentManager.isStateSaved && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
@@ -3192,7 +3207,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         sheet = createSurfaceSheet(workspace.theme, workspace.isPrivate, onDismissed = {
             if (refreshDrawerNavigation === update) refreshDrawerNavigation = null
             if (activeNavigationToken === token) activeNavigationToken = null
-            focusHistoryInvoker()
+            if (!suppressRevealOnDismiss) focusHistoryInvoker()
         }, fullHeight = false) {
             val hasActiveTab = ownerTabId != null
             val hasSafeUrl = hasActiveTab && SafeNavigationUrl.produce(address) != null
@@ -3203,10 +3218,20 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 hasActiveTab = hasActiveTab,
                 hasSafeUrl = hasSafeUrl,
                 canReload = canReload,
+                canCollapseToBubble = canCollapseToBubble,
                 isPinned = isPinned,
                 isDesktopSite = isDesktopSite,
                 historyCount = historyCount,
                 extensionCount = extensionCount,
+                onNewTab = { command { openNewTabFromMenu() } },
+                onCollapseToBubble = {
+                    if (current() && canCollapseToBubble) {
+                        suppressRevealOnDismiss = true
+                        sheet.dismissNow()
+                        if (activeNavigationToken === token) activeNavigationToken = null
+                        toolbarFragment.collapseToBubble()
+                    }
+                },
                 onReload = {
                     command {
                         if (coordinator.reloadActiveTab()) {
@@ -3259,6 +3284,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 val active = coordinator.activeTabOrNull()
                 address = active?.currentUrl.orEmpty()
                 canReload = canReloadTab(active)
+                canCollapseToBubble = active != null && emptyCanvasTitle == null && emptyRecoveryCard?.visibility != View.VISIBLE
                 isPinned = active?.isSharedPinned == true
                 isDesktopSite = active?.desktopSite == true
                 historyCount = activeTabHistoryCount()
@@ -6495,8 +6521,13 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
     private fun showPrivateCloseAllNotice() {
         val message = "Closed all Private tabs"
+        val overlay = tabOverviewOverlay
         val sheet = visibleSheet() as? TabsSheet
-        val root = if (sheet?.dialog?.isShowing == true) sheet.undoHost else activityUndoHost
+        val root = when {
+            overlay?.isVisible == true -> overlay.undoHost
+            sheet?.dialog?.isShowing == true -> sheet.undoHost
+            else -> activityUndoHost
+        }
         if (root == null) {
             try {
                 Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
@@ -6555,6 +6586,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         )
         val radiusPx = 22f * density
         val view = bar.view
+        com.flowlynx.browser.toolbar.SnackbarSwipeDismiss.bind(bar)
         view.background = android.graphics.drawable.GradientDrawable().apply {
             shape = android.graphics.drawable.GradientDrawable.RECTANGLE
             cornerRadius = radiusPx

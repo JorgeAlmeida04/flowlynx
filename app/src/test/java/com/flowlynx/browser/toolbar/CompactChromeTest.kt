@@ -138,6 +138,17 @@ class CompactChromeTest {
         assertFalse(state.hidden)
     }
 
+    @Test fun manualBubbleCollapseWorksEvenWhenAutoMorphDisabledAndHonorsProtected() {
+        val state = CompactChromeState()
+        state.autoMorphEnabled = false
+        assertFalse(state.collapseManually(protected = true))
+        assertFalse(state.hidden)
+        assertTrue(state.collapseManually(protected = false))
+        assertTrue(state.hidden)
+        state.reveal()
+        assertFalse(state.hidden)
+    }
+
     @Test fun bubbleArrowRotationPointsInwardOnPhoneAndWide() {
         // Phone: lower region points up (0°), upper region points down (180°).
         assertEquals(0f, BubbleGeometry.arrowRotationDegrees(false, 300f, 500f, 56f, 400f, 800f), 0.001f)
@@ -257,5 +268,27 @@ class CompactChromeTest {
             scope.cancel()
             dir.deleteRecursively()
         }
+    }
+
+    @Test fun bubbleOpacityIsTranslucentAtRestAndBrightensWhileDragging() {
+        assertTrue(BubbleGeometry.BUBBLE_IDLE_ALPHA in 0.35f..0.75f)
+        assertTrue(BubbleGeometry.BUBBLE_CONTAINER_ALPHA in 0.50f..0.85f)
+        assertTrue(BubbleGeometry.BUBBLE_DRAG_ALPHA > BubbleGeometry.BUBBLE_IDLE_ALPHA)
+        assertTrue(BubbleGeometry.BUBBLE_DRAG_ALPHA <= 1f)
+    }
+
+    @Test fun snackbarFastSwipeDismissWorksBidirectionallyLeftAndRight() {
+        val density = 2f
+        val barWidth = 600f
+        // Distance dismiss in both directions (>= min(150px, 144px) = 144px).
+        assertTrue(SnackbarSwipeDismiss.shouldDismiss(dxPx = 150f, widthPx = barWidth, velocityPxPerSec = 0f, density = density))
+        assertTrue(SnackbarSwipeDismiss.shouldDismiss(dxPx = -150f, widthPx = barWidth, velocityPxPerSec = 0f, density = density))
+        // Fast flick dismiss in both directions (>= 24dp = 48px and >= 600dp/s = 1200px/s).
+        assertTrue(SnackbarSwipeDismiss.shouldDismiss(dxPx = 60f, widthPx = barWidth, velocityPxPerSec = 1400f, density = density))
+        assertTrue(SnackbarSwipeDismiss.shouldDismiss(dxPx = -60f, widthPx = barWidth, velocityPxPerSec = -1400f, density = density))
+        // Opposite-direction pull-back or tiny accidental drag never dismisses.
+        assertFalse(SnackbarSwipeDismiss.shouldDismiss(dxPx = 60f, widthPx = barWidth, velocityPxPerSec = -1400f, density = density))
+        assertFalse(SnackbarSwipeDismiss.shouldDismiss(dxPx = 20f, widthPx = barWidth, velocityPxPerSec = 200f, density = density))
+        assertFalse(SnackbarSwipeDismiss.shouldDismiss(dxPx = -20f, widthPx = barWidth, velocityPxPerSec = -200f, density = density))
     }
 }

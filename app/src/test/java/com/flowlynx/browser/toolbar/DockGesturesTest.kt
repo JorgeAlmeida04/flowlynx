@@ -263,4 +263,15 @@ class DockGesturesTest {
         assertEquals(DockGestures.isScrubbable(1), UrlPill.isScrubbable(1))
         assertEquals(DockGestures.isScrubbable(2), UrlPill.isScrubbable(2))
     }
+
+    @Test
+    fun navBarSwipeSteps_commitsFullStepsAndQuickRightFlickSymmetrically() {
+        assertEquals(2, DockGestures.resolveNavBarSwipeSteps(dxPx = 70f, stepPx = 32f, quickSwipeMinPx = 20f))
+        assertEquals(-2, DockGestures.resolveNavBarSwipeSteps(dxPx = -64f, stepPx = 32f, quickSwipeMinPx = 20f))
+        // Quick right flick (20..31px) resolves to +1 instead of dropping to 0.
+        assertEquals(1, DockGestures.resolveNavBarSwipeSteps(dxPx = 24f, stepPx = 32f, quickSwipeMinPx = 20f))
+        assertEquals(-1, DockGestures.resolveNavBarSwipeSteps(dxPx = -24f, stepPx = 32f, quickSwipeMinPx = 20f))
+        // Small positive return-to-start cancels cleanly.
+        assertEquals(0, DockGestures.resolveNavBarSwipeSteps(dxPx = 10f, stepPx = 32f, quickSwipeMinPx = 20f))
+    }
 }
