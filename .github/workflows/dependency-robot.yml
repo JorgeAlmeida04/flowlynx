@@ -76,14 +76,13 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        if: steps.scan.outputs.changed == 'true'
-        uses: android-actions/setup-android@v3
-
       - name: Install required Android SDK platform & build-tools
         if: steps.scan.outputs.changed == 'true'
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "${SDK_ROOT}/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
           COMPILE_MAJOR=$(grep -oE 'version\s*=\s*release\([0-9]+\)' app/build.gradle.kts | grep -oE '[0-9]+' | head -n 1)
           COMPILE_MINOR=$(grep -oE 'minorApiLevel\s*=\s*[0-9]+' app/build.gradle.kts | grep -oE '[0-9]+' | head -n 1 || true)
           if [ -n "$COMPILE_MINOR" ]; then
@@ -91,7 +90,7 @@ jobs:
           else
             PLATFORM="platforms;android-${COMPILE_MAJOR}"
           fi
-          sdkmanager "$PLATFORM" "build-tools;${COMPILE_MAJOR}.0.0"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "$PLATFORM" "build-tools;${COMPILE_MAJOR}.0.0"
 
       - name: Setup Gradle cache
         if: steps.scan.outputs.changed == 'true'
