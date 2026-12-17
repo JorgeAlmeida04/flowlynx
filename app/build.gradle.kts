@@ -13,9 +13,6 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-val geckoviewChannel =  "stable"
-val geckoviewVersion = "147.0.20260212191108"
-
 abstract class GeckoDebugLogFactory : AsmClassVisitorFactory<InstrumentationParameters.None> {
     override fun isInstrumentable(classData: ClassData) = StripGeckoDebugLogs.targets(classData.className)
     override fun createClassVisitor(classContext: ClassContext, nextClassVisitor: ClassVisitor): ClassVisitor =
@@ -48,8 +45,8 @@ tasks.named("check") { dependsOn(verifyPackagedGeckoLogs) }
 android {
     namespace = "com.flowlynx"
     compileSdk {
-        version = release(36) {
-            minorApiLevel = 1
+        version = release(37) {
+            minorApiLevel = 2
         }
     }
 
@@ -96,7 +93,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation("com.google.android.material:material:1.11.0")
-    implementation("org.mozilla.geckoview:geckoview:147.0.20260212191108")
+    implementation(libs.mozilla.geckoview)
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     implementation(libs.androidx.datastore.preferences)
