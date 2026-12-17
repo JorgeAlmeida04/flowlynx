@@ -8,8 +8,8 @@ import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
@@ -18,7 +18,11 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -29,7 +33,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -45,7 +51,6 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import com.flowlynx.browser.toolbar.SafeChromeOverlay
 import com.flowlynx.browser.toolbar.SafeUndoHost
@@ -74,8 +79,11 @@ internal class TabOverviewOverlay(
     private val onHidden: () -> Unit,
 ) {
     private companion object {
-        const val OPEN_DURATION_MS = 340
-        const val CLOSE_DURATION_MS = 280
+        const val OPEN_SPRING_DAMPING = 0.88f
+        const val OPEN_SPRING_STIFFNESS = 360f
+        const val CLOSE_SPRING_DAMPING = 0.92f
+        const val CLOSE_SPRING_STIFFNESS = 460f
+        const val HERO_VISIBILITY_THRESHOLD = 0.002f
     }
     private var presentation by mutableStateOf<TabsSheet.Presentation?>(null)
     private var open by mutableStateOf(false)
@@ -177,7 +185,6 @@ internal class TabOverviewOverlay(
                 searchRequestRevision++
             }
             view.visibility = View.VISIBLE
-            view.bringToFront()
             return
         }
         val sameWorkspace = presentation?.workspaceId == next.workspaceId
@@ -203,7 +210,6 @@ internal class TabOverviewOverlay(
             searchRequestRevision++
         }
         view.visibility = View.VISIBLE
-        view.bringToFront()
     }
 
     /** Rebind to a new workspace presentation while already open (cross-fades inside Compose). */
@@ -349,17 +355,21 @@ internal class TabOverviewOverlay(
         rootHeightPx: Float,
         density: Float,
         hasPins: Boolean,
+        safeTopPx: Float,
+        safeBottomPx: Float,
     ): Rect {
         if (rootWidthPx <= 0f || rootHeightPx <= 0f) return Rect.Zero
         val cardWidthPx = minOf(rootWidthPx * 0.78f, 360f * density)
         val innerPaddingPx = 10f * density
         val left = (rootWidthPx - cardWidthPx) / 2f + innerPaddingPx
         val right = left + (cardWidthPx - innerPaddingPx * 2f).coerceAtLeast(48f)
-        val topHeaderReservePx = (if (hasPins) 168f else 112f) * density
-        val cardTitleReservePx = 56f * density
+        // Match SafeChromeOverlay systemBars/cutout + handle (19dp) + header (52dp) + optional pins (52dp)
+        // + list vertical padding (8dp) + card padding (10dp) + card title header (38dp) + spacing (8dp).
+        val topChromePx = (if (hasPins) 187f else 135f) * density
         val bottomDockReservePx = 148f * density
-        val top = topHeaderReservePx + cardTitleReservePx
-        val bottom = (rootHeightPx - bottomDockReservePx - innerPaddingPx).coerceAtLeast(top + 120f * density)
+        val top = safeTopPx + topChromePx
+        val bottom = (rootHeightPx - safeBottomPx - bottomDockReservePx - innerPaddingPx)
+            .coerceAtLeast(top + 120f * density)
         return Rect(left, top, right, bottom)
     }
 
@@ -370,9 +380,12 @@ internal class TabOverviewOverlay(
         val motion = rememberOverviewMotionEnabled()
         val focus = LocalFocusManager.current
         val density = LocalDensity.current
-        val dockIndicatorMemory = remember(sessionNonce) { WorkspaceDockIndicatorMemory() }
-        val contentScale = remember(sessionNonce) { Animatable(if (motion) 0.94f else 1f) }
+        val dockIndicatorMemory = remember { WorkspaceDockIndicatorMemory() }
+        val contentScale = remember { Animatable(1f) }
         val radius20Px = with(density) { PageCardGeometry.PREVIEW_CORNER_RADIUS_DP.dp.toPx() }
+        val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+        val safeTopPx = safeInsets.getTop(density).toFloat()
+        val safeBottomPx = safeInsets.getBottom(density).toFloat()
 
         LaunchedEffect(current.workspaceId, open) { if (open) focus.clearFocus(force = true) }
 
@@ -401,16 +414,29 @@ internal class TabOverviewOverlay(
             if (motion) {
                 val hasHero = motionBitmap != null && current.pageViewport != null && !current.pageViewport.isEmpty
                 heroOverlayActive = hasHero
-                val fullDuration = if (closing) CLOSE_DURATION_MS else OPEN_DURATION_MS
-                val remaining = kotlin.math.abs(target - start).coerceIn(0f, 1f)
-                val duration = (fullDuration * remaining).toInt().coerceIn(110, fullDuration)
-                val easing = FastOutSlowInEasing
+                if (!hasHero && !closing) contentScale.snapTo(0.94f)
+                // Anchor the spring start after Frame 0 paints so initial visibility / texture
+                // upload work never eats the first 80-100ms of the hero flight.
+                withFrameNanos { }
+                val heroSpec = if (closing) {
+                    spring(
+                        dampingRatio = CLOSE_SPRING_DAMPING,
+                        stiffness = CLOSE_SPRING_STIFFNESS,
+                        visibilityThreshold = HERO_VISIBILITY_THRESHOLD,
+                    )
+                } else {
+                    spring(
+                        dampingRatio = OPEN_SPRING_DAMPING,
+                        stiffness = OPEN_SPRING_STIFFNESS,
+                        visibilityThreshold = HERO_VISIBILITY_THRESHOLD,
+                    )
+                }
                 coroutineScope {
                     launch {
                         animate(
                             initialValue = start,
                             targetValue = target,
-                            animationSpec = tween(duration, easing = easing),
+                            animationSpec = heroSpec,
                         ) { value, _ ->
                             val clamped = OverviewMotion.clampProgress(value)
                             heroProgressState.floatValue = clamped
@@ -421,7 +447,7 @@ internal class TabOverviewOverlay(
                         if (hasHero) {
                             contentScale.snapTo(1f)
                         } else {
-                            contentScale.animateTo(scaleTarget, tween(duration, easing = easing))
+                            contentScale.animateTo(scaleTarget, heroSpec)
                         }
                     }
                 }
@@ -523,18 +549,18 @@ internal class TabOverviewOverlay(
                                 SideEffect { if (workspace == current.workspaceId) previous = current }
                                 val binding = if (workspace == current.workspaceId) current else previous
                                 val active = open && binding === presentation && !closing
+                                val currentActive by rememberUpdatedState(active)
                                 Box(
                                     Modifier
                                         .fillMaxSize()
-                                        .then(
-                                            if (active) Modifier else Modifier
-                                                .clearAndSetSemantics { }
-                                                .pointerInput(Unit) {
-                                                    awaitPointerEventScope {
-                                                        while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-                                                    }
-                                                },
-                                        ),
+                                        .pointerInput(Unit) {
+                                            awaitPointerEventScope {
+                                                while (true) {
+                                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                    if (!currentActive) event.changes.forEach { it.consume() }
+                                                }
+                                            }
+                                        },
                                 ) {
                                     RenderOverview(
                                         binding = binding,
@@ -549,9 +575,14 @@ internal class TabOverviewOverlay(
                     }
 
                     // Pure GPU hero page-to-card minimize / expand layer directly in the same window.
-                    if (overlayVisible && bitmap != null && pageViewport != null) {
+                    if (overlayVisible) {
                         PageCardSnapshot(
                             bitmap = bitmap,
+                            modifier = Modifier.graphicsLayer {
+                                // Hold full opacity through the flight and cross-fade out cleanly over
+                                // the final 8% while the card preview underneath rises to alpha=1.
+                                alpha = ((1f - heroProgressState.floatValue) / 0.08f).coerceIn(0f, 1f)
+                            },
                             frame = {
                                 val page = pageViewport.translate(-hostOriginInRoot)
                                 val measuredTarget = motionTabId?.let { previewBounds[it] }?.translate(-hostOriginInRoot)
@@ -560,6 +591,8 @@ internal class TabOverviewOverlay(
                                     rootHeightPx = hostSizePx.height.toFloat().takeIf { it > 0f } ?: page.height,
                                     density = density.density,
                                     hasPins = hasPins,
+                                    safeTopPx = safeTopPx,
+                                    safeBottomPx = safeBottomPx,
                                 )
                                 val destination = measuredTarget ?: fallbackTarget.takeUnless { it.isEmpty } ?: page
                                 PageCardGeometry.frame(page, destination, heroProgressState.floatValue)

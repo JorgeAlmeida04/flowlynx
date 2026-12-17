@@ -273,8 +273,8 @@ fun CompactTabOverview(
             }
         }
     }
-    val searchWorkspaceInputs = remember(allowedSearchWorkspaces) {
-        allowedSearchWorkspaces.map { ws ->
+    val searchWorkspaceInputs = remember(searchOpen, allowedSearchWorkspaces) {
+        if (!searchOpen) emptyList() else allowedSearchWorkspaces.map { ws ->
             val wsPrivate = ws.isPrivate
             val tabInputs = ws.tabs
                 .filterNot { it.pendingDelete || it.pendingDismiss }
@@ -291,8 +291,8 @@ fun CompactTabOverview(
             TabSearch.WorkspaceInput(ws.id.toString(), ws.name, wsPrivate, tabInputs)
         }
     }
-    val searchPinInputs = remember(isPrivate, pins, workspaces, coordinatorRevision, rebindRevision, activeId) {
-        if (isPrivate) emptyList() else pins.map { pin ->
+    val searchPinInputs = remember(searchOpen, isPrivate, pins, workspaces, coordinatorRevision, rebindRevision, activeId) {
+        if (!searchOpen || isPrivate) emptyList() else pins.map { pin ->
             val ownerTitle = workspaces
                 .filterNot { it.isPrivate }
                 .flatMap { it.tabs }
@@ -1433,9 +1433,6 @@ fun CompactTabOverview(
                                             }.graphicsLayer {
                                                 shape = previewClipShape
                                                 clip = true
-                                                // Hide the underlying card preview while the hero snapshot is flying into it
-                                                // so the live webpage minimizes cleanly into the card with zero ghosting.
-                                                alpha = if (hiddenHeroTabId == tab.id) 0f else 1f
                                             }.background(MaterialTheme.colorScheme.surfaceContainerLowest)
                                                 .testTag("tab-preview-${tab.id}").clickable {
                                                     if (selecting) selection = if (tab.id in currentSelection) selection - tab.id else selection + tab.id else onSelect(tab.id)
@@ -1450,7 +1447,15 @@ fun CompactTabOverview(
                                                 Image(
                                                     bitmap.asImageBitmap(),
                                                     "Page preview for $domain",
-                                                    Modifier.fillMaxSize(),
+                                                    Modifier.fillMaxSize().graphicsLayer {
+                                                        // Keep the real preview ready underneath while the hero snapshot
+                                                        // cross-fades out over the final 8% of the flight for zero pop.
+                                                        alpha = if (hiddenHeroTabId == tab.id) {
+                                                            ((heroProgress() - 0.90f) / 0.10f).coerceIn(0f, 1f)
+                                                        } else {
+                                                            1f
+                                                        }
+                                                    },
                                                     contentScale = ContentScale.Crop,
                                                     alignment = Alignment.TopCenter,
                                                 )
@@ -1481,7 +1486,10 @@ fun CompactTabOverview(
                                             Surface(
                                                 modifier = Modifier
                                                     .align(Alignment.BottomStart)
-                                                    .padding(10.dp),
+                                                    .padding(10.dp)
+                                                    .graphicsLayer {
+                                                        alpha = if (isActiveCard) PageCardGeometry.headerAlpha(heroProgress()) else 1f
+                                                    },
                                                 shape = CircleShape,
                                                 color = if (isCurrent || (selecting && highlighted)) {
                                                     MaterialTheme.colorScheme.primary

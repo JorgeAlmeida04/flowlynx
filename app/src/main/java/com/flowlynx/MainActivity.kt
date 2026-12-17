@@ -1635,7 +1635,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             when (HistoryInspector.resolveBack(editorExpanded, sheetVisible, canGoBack)) {
                 HistoryInspector.BackResolution.CANCEL_EDITOR -> {
                     try {
-                        toolbarFragment.cancelExpandedInput()
+                        if (toolbarFragment.isExpanded()) toolbarFragment.cancelExpandedInput()
                     } catch (_: Exception) {
                     }
                 }
@@ -1724,7 +1724,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             beforeSheetCommit?.invoke()
             replacingNavigationSurface = true
             try {
-                toolbarFragment.cancelExpandedInput()
+                if (toolbarFragment.isExpanded()) toolbarFragment.cancelExpandedInput()
                 // Never stack a modal sheet on top of the in-window Tab Overview.
                 if (sheet !is TabsSheet && tabOverviewOverlay?.isVisible == true) {
                     tabOverviewOverlay?.dismissImmediate()
@@ -3177,7 +3177,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      */
     private fun showOverflowMenu() {
         if (!browserActionsReady()) return
-        toolbarFragment.cancelExpandedInput()
+        if (toolbarFragment.isExpanded()) toolbarFragment.cancelExpandedInput()
         toolbarFragment.revealControls()
         val workspace = coordinator.activeWorkspace()
         val ownerTabId = coordinator.activeTabOrNull()?.id
@@ -3296,7 +3296,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
     private fun showBrowserSettings() {
         if (!browserActionsReady()) return
-        toolbarFragment.cancelExpandedInput()
+        if (toolbarFragment.isExpanded()) toolbarFragment.cancelExpandedInput()
         val workspace = coordinator.activeWorkspace()
         val tabId = coordinator.activeTabOrNull()?.id
         val token = Any()
@@ -5940,7 +5940,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             onProgressChanged = { p ->
                 val toolbarView = findViewById<View>(R.id.toolbar_fragment)
                 if (toolbarView != null) {
-                    toolbarView.alpha = (1f - p).coerceIn(0f, 1f)
+                    val alpha = (1f - p * 1.35f).coerceIn(0f, 1f)
+                    toolbarView.alpha = alpha
+                    toolbarView.visibility = if (alpha <= 0.005f) View.INVISIBLE else View.VISIBLE
                     val shiftPx = (if (isWideLayout()) 20f else 24f) * resources.displayMetrics.density * p
                     if (isWideLayout()) {
                         val railRight = NavigationDockConfig.resolveSideRailPosition(storedSideRail, isRtlLayout()) == AppPreferences.SIDE_RAIL_RIGHT
@@ -5954,6 +5956,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             },
             onHidden = {
                 val toolbarView = findViewById<View>(R.id.toolbar_fragment)
+                toolbarView?.visibility = View.VISIBLE
                 toolbarView?.alpha = 1f
                 toolbarView?.translationX = 0f
                 toolbarView?.translationY = 0f
@@ -5962,8 +5965,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             },
         )
         overlay.view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-        findViewById<android.widget.FrameLayout>(R.id.root_horizontal).addView(
+        val root = findViewById<android.widget.FrameLayout>(R.id.root_horizontal)
+        val toolbarIdx = root.indexOfChild(findViewById(R.id.toolbar_fragment))
+        val insertIdx = if (toolbarIdx >= 0) toolbarIdx else root.childCount
+        root.addView(
             overlay.view,
+            insertIdx,
             android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -6121,7 +6128,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             (pageLocation[0] + geckoView.width).toFloat(),
             (pageLocation[1] + geckoView.height).toFloat(),
         )
-        toolbarFragment.cancelExpandedInput()
+        if (toolbarFragment.isExpanded()) toolbarFragment.cancelExpandedInput()
         if (!preserveScrub) abandonActiveOverviewScrub()
         visibleSheet()?.let { sheet ->
             runCatching { sheet.dismissNow() }
@@ -6139,7 +6146,11 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             initialScrubProgress = initialScrubProgress,
             openSearch = openSearch,
         )
-        setTabOverviewAccessibilityModal(true)
+        overlay.view.post {
+            if (tabOverviewOverlay === overlay && overlay.isVisible && !overlay.isClosing) {
+                setTabOverviewAccessibilityModal(true)
+            }
+        }
         if (coordinator.pendingDismissCount() > 0) showUndoSnackbar()
     }
 
@@ -6165,9 +6176,14 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             tabs = workspace.tabs,
             pageViewport = pageViewport,
             onTabSelected = { index ->
-                coordinator.switchToTab(index)
-                attachActiveSession()
-                refreshToolbar()
+                val activeWs = coordinator.activeWorkspace()
+                val alreadyActive = activeWs.activeTabIndex == index &&
+                    activeWs.tabs.getOrNull(index)?.session?.let { it === geckoView.session } == true
+                if (!alreadyActive) {
+                    coordinator.switchToTab(index)
+                    attachActiveSession()
+                    refreshToolbar()
+                }
             },
             onNewTabClicked = {
                 coordinator.createTab()

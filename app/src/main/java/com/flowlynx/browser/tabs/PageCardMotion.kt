@@ -93,6 +93,8 @@ internal fun PageCardSnapshot(
 ) {
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
     val path = remember { Path() }
+    val clipRect = remember { RectF() }
+    val dstRect = remember { RectF() }
     Canvas(modifier.fillMaxSize().testTag("page-card-transition")) {
         val frame = frame()
         if (!bitmap.isRecycled && !frame.isEmpty) drawIntoCanvas { canvas ->
@@ -101,20 +103,17 @@ internal fun PageCardSnapshot(
             val radius = cornerRadius().takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
             val maxRadius = minOf(frame.width, frame.height) / 2f
             val clamped = radius.coerceAtMost(maxRadius)
+            clipRect.set(frame.left, frame.top, frame.right, frame.bottom)
+            dstRect.set(dst.left, dst.top, dst.right, dst.bottom)
             val save = native.save()
             if (clamped > 0.01f) {
-                path.reset()
-                path.addRoundRect(
-                    RectF(frame.left, frame.top, frame.right, frame.bottom),
-                    clamped,
-                    clamped,
-                    Path.Direction.CW,
-                )
+                path.rewind()
+                path.addRoundRect(clipRect, clamped, clamped, Path.Direction.CW)
                 native.clipPath(path)
             } else {
-                native.clipRect(frame.left, frame.top, frame.right, frame.bottom)
+                native.clipRect(clipRect)
             }
-            native.drawBitmap(bitmap, null, RectF(dst.left, dst.top, dst.right, dst.bottom), paint)
+            native.drawBitmap(bitmap, null, dstRect, paint)
             native.restoreToCount(save)
         }
     }
