@@ -1,7 +1,7 @@
 plugins { `java-library` }
 
 dependencies {
-    implementation("org.ow2.asm:asm:9.9")
+    implementation(libs.ow2.asm)
     testImplementation(libs.junit)
 }
 

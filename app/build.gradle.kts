@@ -28,7 +28,7 @@ androidComponents {
     }
 }
 
-val verifyPackagedGeckoLogs by tasks.registering(Exec::class) {
+val verifyPackagedGeckoLogs = tasks.register<Exec>("verifyPackagedGeckoLogs") {
     group = "verification"
     description = "Verify packaged Gecko dependency classes emit no Android verbose/debug logs."
     dependsOn("assembleDebug", "assembleRelease")
@@ -84,13 +84,13 @@ android {
             isUniversalApk = false
         }
     }
-    sourceSets.getByName("androidTest").resources.srcDir("src/test/resources")
+    sourceSets.getByName("androidTest").resources.directories.add("src/test/resources")
 }
 
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
-    implementation("androidx.window:window:1.5.0")
+    implementation(libs.androidx.window)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
@@ -100,7 +100,7 @@ dependencies {
     implementation(libs.androidx.constraintlayout)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation("com.google.android.material:material:1.11.0")
+    implementation(libs.google.material)
     implementation(libs.mozilla.geckoview)
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)

@@ -1,20 +1,23 @@
 [versions]
-agp = "9.2.0"
-coreKtx = "1.10.1"
+agp = "9.5.3"
+coreKtx = "1.20.0"
 junit = "4.13.2"
 junitVersion = "1.3.0"
 espressoCore = "3.7.0"
-lifecycleRuntimeKtx = "2.6.1"
-activityCompose = "1.8.0"
+lifecycleRuntimeKtx = "2.11.1"
+activityCompose = "1.13.0"
 kotlin = "2.4.21"
-composeBom = "2026.02.01"
-constraintlayout = "2.2.1"
-appcompat = "1.7.1"
-room = "2.7.2"
-datastorePreferences = "1.1.1"
+composeBom = "2026.12.00"
+constraintlayout = "2.2.2"
+appcompat = "1.8.0"
+room = "2.8.5"
+datastorePreferences = "1.3.0"
 ksp = "2.3.16"
-coroutines = "1.9.0"
+coroutines = "1.11.0"
+window = "1.5.1"
+material = "1.14.0"
 geckoview = "162.0.20261214154921"
+asm = "9.11.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -34,16 +37,18 @@ androidx-compose-material3 = { group = "androidx.compose.material3", name = "mat
 androidx-compose-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
 androidx-constraintlayout = { group = "androidx.constraintlayout", name = "constraintlayout", version.ref = "constraintlayout" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
+androidx-window = { group = "androidx.window", name = "window", version.ref = "window" }
 androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
 androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastorePreferences" }
+google-material = { group = "com.google.android.material", name = "material", version.ref = "material" }
 kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "coroutines" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 mozilla-geckoview = { group = "org.mozilla.geckoview", name = "geckoview", version.ref = "geckoview" }
+ow2-asm = { group = "org.ow2.asm", name = "asm", version.ref = "asm" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
-
