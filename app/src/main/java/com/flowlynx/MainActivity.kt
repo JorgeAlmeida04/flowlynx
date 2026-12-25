@@ -2494,6 +2494,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         // A translucent permission dialog only pauses the Activity; backgrounding interrupts it.
         if (::coordinator.isInitialized) coordinator.setPermissionUiActive(this, false)
         if (::coordinator.isInitialized && !isChangingConfigurations) coordinator.onUiBackgrounded(this)
+        if (!isChangingConfigurations) {
+            com.flowlynx.browser.settings.AppIconManager.applyPending(applicationContext)
+        }
         removeTransientNavigation()
         dismissUndoSnackbar()
         super.onStop()
@@ -4762,6 +4765,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 .collectAsState(initial = AppPreferences.DEFAULT_MAX_ACTIVE_SESSIONS)
             val storedHandle by (prefs?.handlePosition ?: kotlinx.coroutines.flow.flowOf(AppPreferences.SIDE_RAIL_RIGHT to 0.6f))
                 .collectAsState(initial = AppPreferences.SIDE_RAIL_RIGHT to 0.6f)
+            val storedAppIconVariant by (prefs?.appIconVariant ?: kotlinx.coroutines.flow.flowOf(com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_VARIANT))
+                .collectAsState(initial = com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_VARIANT)
+            val storedAppIconDark by (prefs?.appIconDark ?: kotlinx.coroutines.flow.flowOf(com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_DARK))
+                .collectAsState(initial = com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_DARK)
             var activeTabDesktop by remember(tabId) {
                 mutableStateOf(coordinator.activeTabOrNull()?.desktopSite == true)
             }
@@ -4838,6 +4845,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                             workspaceName = workspace.name,
                             themeMode = composeThemeMode,
                             extraExpressiveRadii = composeExtraExpressiveRadii,
+                            appIconVariant = storedAppIconVariant,
+                            appIconDark = storedAppIconDark,
                             autoMorphBubble = autoMorph,
                             bubbleMagneticSnap = magneticSnap,
                             wideTabLayoutMode = wideTabLayoutMode,
@@ -4890,6 +4899,18 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                                             composeExtraExpressiveRadii = previousRadii
                                             toolbarFragment.updateAppearance(composeThemeMode, previousRadii)
                                         }
+                                    }
+                                }
+                            },
+                            onAppIconChange = icon@{ nextVariant, nextDark ->
+                                val safeVariant = com.flowlynx.browser.settings.AppIconPolicy.sanitizeVariant(nextVariant)
+                                com.flowlynx.browser.settings.AppIconManager.stage(safeVariant, nextDark)
+                                lifecycleScope.launch {
+                                    try {
+                                        prefs?.setAppIcon(safeVariant, nextDark)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
                                     }
                                 }
                             },
