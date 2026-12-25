@@ -51,6 +51,8 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         val EXTRA_EXPRESSIVE_RADII = booleanPreferencesKey("extra_expressive_radii")
         val WIDE_TAB_LAYOUT_MODE = stringPreferencesKey("wide_tab_layout_mode")
         val ZEN_SIDEBAR_WIDTH_DP = floatPreferencesKey("zen_sidebar_width_dp")
+        val APP_ICON_VARIANT = stringPreferencesKey("app_icon_variant")
+        val APP_ICON_DARK = booleanPreferencesKey("app_icon_dark")
 
         const val WIDE_TAB_LAYOUT_CARD_VIEW = "CARD_VIEW"
         const val WIDE_TAB_LAYOUT_ZEN_SIDEBAR = "ZEN_SIDEBAR"
@@ -102,6 +104,12 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
             } else {
                 DEFAULT_ZEN_SIDEBAR_WIDTH_DP
             }
+
+        fun sanitizeAppIconVariant(raw: String?): String =
+            com.flowlynx.browser.settings.AppIconPolicy.sanitizeVariant(raw)
+
+        fun resolveAppIconDark(stored: Boolean?): Boolean =
+            stored ?: com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_DARK
 
         val SIDE_RAIL_POSITION = stringPreferencesKey("side_rail_position")
 
@@ -456,6 +464,17 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setZenSidebarWidthDp(widthDp: Float) = editPreferences {
         it[ZEN_SIDEBAR_WIDTH_DP] = sanitizeZenSidebarWidthDp(widthDp)
+    }
+
+    val appIconVariant: Flow<String> =
+        dataStore.data.map { sanitizeAppIconVariant(it[APP_ICON_VARIANT]) }
+
+    val appIconDark: Flow<Boolean> =
+        dataStore.data.map { resolveAppIconDark(it[APP_ICON_DARK]) }
+
+    suspend fun setAppIcon(variant: String, dark: Boolean) = editPreferences {
+        it[APP_ICON_VARIANT] = sanitizeAppIconVariant(variant)
+        it[APP_ICON_DARK] = dark
     }
 
     val sideRailPosition: Flow<String?> =

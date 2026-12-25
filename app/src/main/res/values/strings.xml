@@ -253,4 +253,15 @@
     <string name="split_remove_from_split">Remove from split view</string>
     <string name="split_need_second_tab">Open another tab to split</string>
     <string name="split_pane_badge">Split</string>
+    <!-- App icon switcher -->
+    <string name="setting_app_icon_title">App icon</string>
+    <string name="setting_app_icon_summary">Auto adapts to system dark mode; Dark always uses obsidian glass</string>
+    <string name="setting_app_icon_mode_auto">Auto</string>
+    <string name="setting_app_icon_mode_dark">Dark</string>
+    <string name="setting_app_icon_default">Default</string>
+    <string name="setting_app_icon_red">Crimson</string>
+    <string name="setting_app_icon_teal">Emerald</string>
+    <string name="setting_app_icon_purple">Violet</string>
+    <string name="setting_app_icon_orange">Amber</string>
+    <string name="setting_app_icon_classic">Classic</string>
 </resources>

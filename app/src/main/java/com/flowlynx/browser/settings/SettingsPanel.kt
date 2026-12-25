@@ -1,11 +1,25 @@
 package com.flowlynx.browser.settings
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -13,10 +27,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.flowlynx.ui.theme.FlowlynxIcons
 import com.flowlynx.R
 import com.flowlynx.browser.panels.ExpressiveActionRow
 import com.flowlynx.browser.panels.ExpressiveCardDivider
@@ -49,6 +73,8 @@ fun SettingsPanel(
     workspaceName: String,
     themeMode: String,
     extraExpressiveRadii: Boolean,
+    appIconVariant: String = AppIconPolicy.DEFAULT_ICON_VARIANT,
+    appIconDark: Boolean = AppIconPolicy.DEFAULT_ICON_DARK,
     autoMorphBubble: Boolean,
     bubbleMagneticSnap: Boolean,
     wideTabLayoutMode: String = AppPreferences.DEFAULT_WIDE_TAB_LAYOUT_MODE,
@@ -64,6 +90,7 @@ fun SettingsPanel(
     onBack: () -> Unit,
     onThemeModeChange: (String) -> Unit,
     onExtraExpressiveRadiiChange: (Boolean) -> Unit,
+    onAppIconChange: (variant: String, dark: Boolean) -> Unit = { _, _ -> },
     onOpenWorkspaces: () -> Unit,
     onAutoMorphBubbleChange: (Boolean) -> Unit,
     onBubbleMagneticSnapChange: (Boolean) -> Unit,
@@ -138,6 +165,13 @@ fun SettingsPanel(
                     enabled = prefsAvailable,
                     onCheckedChange = onExtraExpressiveRadiiChange,
                     modifier = Modifier.testTag("settings-extra-radii-row"),
+                )
+                ExpressiveCardDivider()
+                AppIconPickerSection(
+                    selectedVariant = AppIconPolicy.sanitizeVariant(appIconVariant),
+                    darkMode = appIconDark,
+                    enabled = prefsAvailable,
+                    onSelect = onAppIconChange,
                 )
                 ExpressiveCardDivider()
                 ExpressiveActionRow(
@@ -406,6 +440,144 @@ fun HandlePositionSettingsContent(
                 valueRange = 0f..1f,
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+    }
+}
+
+@Composable
+private fun AppIconPickerSection(
+    selectedVariant: String,
+    darkMode: Boolean,
+    enabled: Boolean,
+    onSelect: (variant: String, dark: Boolean) -> Unit,
+) {
+    val systemDark = isSystemInDarkTheme()
+    val previewDark = darkMode || systemDark
+    val modeOptions = listOf(
+        AppIconPolicy.MODE_AUTO to stringResource(R.string.setting_app_icon_mode_auto),
+        AppIconPolicy.MODE_DARK to stringResource(R.string.setting_app_icon_mode_dark),
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings-app-icon-section"),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.setting_app_icon_title),
+            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = stringResource(R.string.setting_app_icon_summary),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        ExpressiveSegmentedPills(
+            options = modeOptions,
+            selected = if (darkMode) AppIconPolicy.MODE_DARK else AppIconPolicy.MODE_AUTO,
+            onSelect = { mode ->
+                onSelect(selectedVariant, mode == AppIconPolicy.MODE_DARK)
+            },
+            enabled = enabled,
+            testTagPrefix = "settings-app-icon-mode",
+        )
+        val rows = AppIconPolicy.catalog.chunked(3)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            rows.forEach { rowIcons ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    rowIcons.forEach { spec ->
+                        val isSelected = spec.id == selectedVariant
+                        val gradColors = (if (previewDark) spec.darkGradientArgb else spec.standardGradientArgb)
+                            .map { Color(it) }
+                        val shape = RoundedCornerShape(18.dp)
+                        val label = stringResource(spec.labelRes)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(
+                                    enabled = enabled,
+                                    role = Role.RadioButton,
+                                    onClick = { onSelect(spec.id, darkMode) },
+                                )
+                                .semantics { selected = isSelected }
+                                .padding(vertical = 6.dp, horizontal = 4.dp)
+                                .testTag("settings-app-icon-${spec.id}"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .then(
+                                        if (isSelected) {
+                                            Modifier.border(
+                                                BorderStroke(2.5.dp, MaterialTheme.colorScheme.primary),
+                                                shape,
+                                            )
+                                        } else {
+                                            Modifier.border(
+                                                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                                shape,
+                                            )
+                                        },
+                                    )
+                                    .padding(3.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(15.dp))
+                                        .background(Brush.linearGradient(gradColors)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Image(
+                                        painter = painterResource(spec.foregroundRes),
+                                        contentDescription = label,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.requiredSize(88.dp),
+                                    )
+                                }
+                                if (isSelected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = FlowlynxIcons.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
