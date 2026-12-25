@@ -293,6 +293,7 @@ private fun ContextMenuActionRow(
 private fun iconForWebAction(id: ContextMenuPolicy.WebContextActionId): ImageVector = when (id) {
     ContextMenuPolicy.WebContextActionId.OPEN_LINK_NEW_TAB -> FlowlynxIcons.OpenInNew
     ContextMenuPolicy.WebContextActionId.OPEN_LINK_BACKGROUND_TAB -> FlowlynxIcons.Add
+    ContextMenuPolicy.WebContextActionId.OPEN_LINK_SPLIT_VIEW -> FlowlynxIcons.DesktopWindows
     ContextMenuPolicy.WebContextActionId.OPEN_LINK_PRIVATE_TAB -> FlowlynxIcons.ShieldLock
     ContextMenuPolicy.WebContextActionId.COPY_LINK -> FlowlynxIcons.ContentCopy
     ContextMenuPolicy.WebContextActionId.SHARE_LINK -> FlowlynxIcons.Explore
@@ -303,6 +304,7 @@ private fun iconForWebAction(id: ContextMenuPolicy.WebContextActionId): ImageVec
 
 private fun iconForTabAction(id: ContextMenuPolicy.TabContextActionId): ImageVector = when (id) {
     ContextMenuPolicy.TabContextActionId.SWITCH_TO_TAB -> FlowlynxIcons.OpenInNew
+    ContextMenuPolicy.TabContextActionId.TOGGLE_SPLIT_VIEW -> FlowlynxIcons.DesktopWindows
     ContextMenuPolicy.TabContextActionId.RELOAD_TAB -> FlowlynxIcons.Refresh
     ContextMenuPolicy.TabContextActionId.TOGGLE_PIN -> FlowlynxIcons.PushPin
     ContextMenuPolicy.TabContextActionId.DUPLICATE_TAB -> FlowlynxIcons.Duplicate

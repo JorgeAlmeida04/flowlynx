@@ -96,6 +96,7 @@ class FlowlynxApp : Application() {
     }
 
     data class WebContextMenuRequest(
+        val tabId: UUID,
         val screenX: Int,
         val screenY: Int,
         val linkUrl: String?,
@@ -564,9 +565,19 @@ class FlowlynxApp : Application() {
         }
     }
 
+    /** RAM-only tab IDs currently visible in active split-screen panes (pinned against eviction). */
+    private val visibleSplitPaneTabIds: MutableSet<UUID> = mutableSetOf()
+
+    fun updateVisibleSplitPaneTabIds(tabIds: Set<UUID>) {
+        visibleSplitPaneTabIds.clear()
+        visibleSplitPaneTabIds.addAll(tabIds)
+    }
+
     fun protectedEvictionIds(activeId: UUID?): Set<UUID> {
         val pinned = audioPinTabId
-        return movingTabIds + if (pinned != null && pinned != activeId) setOf(pinned) else emptySet()
+        return movingTabIds +
+            visibleSplitPaneTabIds +
+            if (pinned != null && pinned != activeId) setOf(pinned) else emptySet()
     }
 
     /**
@@ -1847,7 +1858,9 @@ class FlowlynxApp : Application() {
                 if (tab.session !== sess || tab.pendingDelete || tab.pendingDismiss) return
                 if (ownerId != null && tab.id != ownerId) return
                 if (tab.generation != creationGeneration) return
-                if (activeWorkspace().id != workspace.id || activeTabOrNull() !== tab) return
+                val isVisiblePane = activeWorkspace().id == workspace.id &&
+                    (activeTabOrNull() === tab || tab.id in visibleSplitPaneTabIds)
+                if (!isVisiblePane) return
                 val kind = when (element.type) {
                     GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE ->
                         com.flowlynx.browser.menu.ContextMenuPolicy.MediaKind.IMAGE
@@ -1861,6 +1874,7 @@ class FlowlynxApp : Application() {
                     ?: element.altText?.takeIf { it.isNotBlank() }
                 uiCallbacks?.onContextMenuRequested(
                     WebContextMenuRequest(
+                        tabId = tab.id,
                         screenX = screenX,
                         screenY = screenY,
                         linkUrl = element.linkUri,
@@ -3565,6 +3579,35 @@ class FlowlynxApp : Application() {
         } catch (_: Exception) {
             0
         }
+    }
+
+    /**
+     * PR 4: ensure a live GeckoSession for a visible split pane in the active
+     * workspace. Enforces strict workspace isolation and resident-pool pinning
+     * (via [visibleSplitPaneTabIds]) so opening pane 3 never evicts pane 1.
+     */
+    fun ensureSessionForSplitPane(workspaceId: UUID, tabId: UUID): GeckoSession? {
+        requireMainThread()
+        val workspace = activeWorkspace()
+        if (workspace.id != workspaceId) return null
+        if (workspace.id in purgingWorkspaceIds || tabCoordinator.isWorkspaceFenced(workspace.id.toString())) {
+            return null
+        }
+        val tab = workspace.tabs.firstOrNull { it.id == tabId && !it.pendingDelete && !it.pendingDismiss }
+            ?: return null
+        val hadSession = tab.session != null
+        val session = ensureSessionForTab(workspace, tab) ?: return null
+        tab.lastActiveSeq = ++activeSeq
+        if (!hadSession && !tab.isReloading && !tab.isCrashed && !tab.isOffline) {
+            val safe = SafeNavigationUrl.produce(tab.currentUrl)
+            if (safe != null && tab.latestStateCopy == null && !checkpointFile(tab.id).isFile) {
+                runCatching {
+                    permissionDocumentChanged(session)
+                    session.loadUri(safe)
+                }
+            }
+        }
+        return session
     }
 
     /**

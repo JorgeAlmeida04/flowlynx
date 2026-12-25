@@ -247,4 +247,10 @@
     <string name="context_menu_download_started">Download started</string>
     <string name="context_menu_download_failed">Couldn’t start download</string>
     <string name="context_menu_share_chooser">Share link</string>
+    <!-- PR 4: Draggable 2- and 3-pane split screen -->
+    <string name="split_release_to_dismiss">Release to close pane</string>
+    <string name="split_open_in_split">Open in split view</string>
+    <string name="split_remove_from_split">Remove from split view</string>
+    <string name="split_need_second_tab">Open another tab to split</string>
+    <string name="split_pane_badge">Split</string>
 </resources>

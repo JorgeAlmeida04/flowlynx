@@ -98,6 +98,25 @@
                         android:focusable="true" />
                 </LinearLayout>
             </LinearLayout>
+
+            <org.mozilla.geckoview.GeckoView
+                android:id="@+id/split_geckoview_1"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+
+            <org.mozilla.geckoview.GeckoView
+                android:id="@+id/split_geckoview_2"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+
+            <androidx.compose.ui.platform.ComposeView
+                android:id="@+id/split_chrome_overlay"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone"
+                android:saveEnabled="false" />
         </FrameLayout>
 
         <androidx.compose.ui.platform.ComposeView

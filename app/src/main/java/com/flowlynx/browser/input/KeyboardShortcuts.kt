@@ -31,6 +31,7 @@ object KeyboardShortcuts {
     const val KEYCODE_R = 46
     const val KEYCODE_S = 47
     const val KEYCODE_T = 48
+    const val KEYCODE_V = 50
     const val KEYCODE_W = 51
     const val KEYCODE_TAB = 61
     const val KEYCODE_LEFT_BRACKET = 71
@@ -53,6 +54,7 @@ object KeyboardShortcuts {
         data object PreviousTab : BrowserShortcut()
         data class SelectTabByNumber(val number: Int) : BrowserShortcut()
         data object ToggleZenSidebar : BrowserShortcut()
+        data object OpenSplitView : BrowserShortcut()
         data object OpenHistory : BrowserShortcut()
         data object Escape : BrowserShortcut()
     }
@@ -101,6 +103,7 @@ object KeyboardShortcuts {
                 KEYCODE_N, KEYCODE_P -> BrowserShortcut.NewPrivateTab
                 KEYCODE_TAB -> BrowserShortcut.PreviousTab
                 KEYCODE_S -> BrowserShortcut.ToggleZenSidebar
+                KEYCODE_V -> BrowserShortcut.OpenSplitView
                 KEYCODE_R -> BrowserShortcut.Reload
                 else -> null
             }

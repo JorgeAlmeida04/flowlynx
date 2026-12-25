@@ -23,6 +23,7 @@ object ContextMenuPolicy {
     enum class WebContextActionId {
         OPEN_LINK_NEW_TAB,
         OPEN_LINK_BACKGROUND_TAB,
+        OPEN_LINK_SPLIT_VIEW,
         OPEN_LINK_PRIVATE_TAB,
         COPY_LINK,
         SHARE_LINK,
@@ -33,6 +34,7 @@ object ContextMenuPolicy {
 
     enum class TabContextActionId {
         SWITCH_TO_TAB,
+        TOGGLE_SPLIT_VIEW,
         RELOAD_TAB,
         TOGGLE_PIN,
         DUPLICATE_TAB,
@@ -47,6 +49,7 @@ object ContextMenuPolicy {
         val mediaKind: MediaKind = MediaKind.NONE,
         val title: String? = null,
         val isPrivateWorkspace: Boolean = false,
+        val canOpenInSplit: Boolean = false,
     )
 
     data class ContextAction<T>(
@@ -74,6 +77,8 @@ object ContextMenuPolicy {
         val isPrivateWorkspace: Boolean,
         val hasSafeUrl: Boolean,
         val canReload: Boolean,
+        val canOpenInSplit: Boolean = false,
+        val isInSplitView: Boolean = false,
     )
 
     data class TabContextMenuModel(
@@ -119,6 +124,9 @@ object ContextMenuPolicy {
             if (validLink != null) {
                 add(ContextAction(WebContextActionId.OPEN_LINK_NEW_TAB, "Open link in new tab"))
                 add(ContextAction(WebContextActionId.OPEN_LINK_BACKGROUND_TAB, "Open in background tab"))
+                if (target.canOpenInSplit) {
+                    add(ContextAction(WebContextActionId.OPEN_LINK_SPLIT_VIEW, "Open link in split view"))
+                }
                 if (!target.isPrivateWorkspace) {
                     add(ContextAction(WebContextActionId.OPEN_LINK_PRIVATE_TAB, "Open in private tab"))
                 }
@@ -159,6 +167,11 @@ object ContextMenuPolicy {
         val actions = buildList {
             if (!target.isSelected) {
                 add(ContextAction(TabContextActionId.SWITCH_TO_TAB, "Switch to tab"))
+            }
+            if (target.isInSplitView) {
+                add(ContextAction(TabContextActionId.TOGGLE_SPLIT_VIEW, "Remove from split view"))
+            } else if (target.canOpenInSplit && !target.isSelected) {
+                add(ContextAction(TabContextActionId.TOGGLE_SPLIT_VIEW, "Open in split view"))
             }
             if (target.canReload) {
                 add(ContextAction(TabContextActionId.RELOAD_TAB, "Reload tab"))

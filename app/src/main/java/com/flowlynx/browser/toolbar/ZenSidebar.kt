@@ -128,6 +128,7 @@ data class ZenSidebarTabItem(
     val isPinned: Boolean,
     val isCrashed: Boolean,
     val isOffline: Boolean,
+    val splitPaneNumber: Int? = null,
 )
 
 data class ZenSidebarWorkspaceItem(
@@ -164,6 +165,8 @@ data class ZenSidebarUiState(
     val startupReady: Boolean = true,
     val urlEditorExpanded: Boolean = false,
     val urlFocusNonce: Long = 0L,
+    val canAddSplitPane: Boolean = false,
+    val activeSplitCount: Int = 0,
 )
 
 data class ZenSidebarCallbacks(
@@ -182,6 +185,7 @@ data class ZenSidebarCallbacks(
     val onCloseTab: (Int) -> Unit = {},
     val onTabContextMenu: (ZenSidebarTabItem, Float?, Float?) -> Unit = { _, _, _ -> },
     val onNewTab: () -> Unit = {},
+    val onOpenSplitView: () -> Unit = {},
     val onOpenSharedPin: (String) -> Unit = {},
     val onSelectWorkspace: (Int) -> Unit = {},
     val onOpenWorkspaceManager: () -> Unit = {},
@@ -644,6 +648,44 @@ fun ZenSidebar(
                                 style = FlowlynxMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                             )
+                        }
+                    }
+                    if (state.canAddSplitPane) {
+                        Surface(
+                            onClick = callbacks.onOpenSplitView,
+                            enabled = actionsEnabled,
+                            shape = CircleShape,
+                            color = if (state.activeSplitCount >= 2) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            contentColor = if (state.activeSplitCount >= 2) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = FlowlynxIcons.DesktopWindows,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = if (state.activeSplitCount >= 2) {
+                                        "${state.activeSplitCount}x"
+                                    } else {
+                                        stringResource(R.string.split_pane_badge)
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                )
+                            }
                         }
                     }
                 }
@@ -1198,14 +1240,33 @@ private fun ZenSidebarTabRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontWeight = if (tab.isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = if (tab.isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    tab.splitPaneNumber?.let { paneNum ->
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ) {
+                            Text(
+                                text = paneNum.toString(),
+                                style = FlowlynxMonoStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
                 if (showSubtitle) {
                     Text(
                         text = tab.domain,

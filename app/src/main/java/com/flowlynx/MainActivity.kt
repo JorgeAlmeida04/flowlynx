@@ -122,6 +122,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             runCatching { geckoView.session?.setActive(false) }
             runCatching { geckoView.releaseSession() }
         }
+        releaseSecondarySplitViews(deactivateSessions = true)
     }
 
     private var composeWorkspaceTheme by mutableStateOf(com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM)
@@ -178,6 +179,386 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private var zenGhostOverlay: ComposeView? = null
     private var activeContextMenu by mutableStateOf<com.flowlynx.browser.menu.ActiveContextMenu?>(null)
     private var contextMenuOverlayView: ComposeView? = null
+    /** PR 4: per-workspace RAM-only split groups (strict workspace isolation; never persisted). */
+    private val workspaceSplitGroups: MutableMap<java.util.UUID, com.flowlynx.browser.split.SplitScreenPolicy.SplitGroup> = mutableMapOf()
+    private var splitGhostPreview by mutableStateOf<com.flowlynx.browser.split.SplitScreenPolicy.SplitDividerGhost?>(null)
+    private var splitChromeState by mutableStateOf(com.flowlynx.browser.split.SplitChromeUiState())
+    private var splitGeckoView1: GeckoView? = null
+    private var splitGeckoView2: GeckoView? = null
+    private var splitChromeOverlayView: ComposeView? = null
+    private var lastSafeInsets: androidx.core.graphics.Insets = androidx.core.graphics.Insets.NONE
+
+    private fun currentMaxSplitPanes(): Int =
+        com.flowlynx.browser.split.SplitScreenPolicy.maxPanesForWidthDp(currentViewportWidthDp())
+
+    private fun resolveCurrentSplitLayout(): com.flowlynx.browser.split.SplitScreenPolicy.VisibleSplitLayout? {
+        if (!::coordinator.isInitialized) return null
+        val ws = runCatching { coordinator.activeWorkspace() }.getOrNull() ?: return null
+        val validIds = ws.tabs.filterNot { it.pendingDelete || it.pendingDismiss }.map { it.id }.toSet()
+        val reconciled = com.flowlynx.browser.split.SplitScreenPolicy.reconcileStoredGroup(
+            group = workspaceSplitGroups[ws.id],
+            workspaceId = ws.id,
+            validWorkspaceTabIds = validIds,
+        )
+        if (reconciled == null) {
+            workspaceSplitGroups.remove(ws.id)
+            return null
+        }
+        workspaceSplitGroups[ws.id] = reconciled
+        return com.flowlynx.browser.split.SplitScreenPolicy.resolveVisibleLayout(
+            storedGroup = reconciled,
+            workspaceId = ws.id,
+            validWorkspaceTabIds = validIds,
+            activeTabId = ws.activeTabOrNull()?.id,
+            windowWidthDp = currentViewportWidthDp(),
+            isFullscreen = contentFullscreen,
+        )
+    }
+
+    private fun isSplitModeActive(): Boolean = resolveCurrentSplitLayout() != null
+
+    private fun releaseSecondarySplitViews(deactivateSessions: Boolean) {
+        val primarySession = if (::geckoView.isInitialized) runCatching { geckoView.session }.getOrNull() else null
+        listOfNotNull(splitGeckoView1, splitGeckoView2).forEach { view ->
+            val sess = runCatching { view.session }.getOrNull()
+            if (deactivateSessions && sess != null && sess !== primarySession) {
+                runCatching { sess.setActive(false) }
+            }
+            if (sess != null) {
+                runCatching { view.releaseSession() }
+            }
+            view.visibility = View.GONE
+        }
+        splitChromeOverlayView?.visibility = View.GONE
+        if (splitGhostPreview != null) {
+            splitGhostPreview = null
+            if (zenGhostDragPreview == null) zenGhostOverlay?.visibility = View.GONE
+        }
+        if (::coordinator.isInitialized) {
+            coordinator.updateVisibleSplitPaneTabIds(emptySet())
+        }
+    }
+
+    private fun focusSplitPaneByIndex(paneIndex: Int) {
+        if (!browserActionsReady()) return
+        val layout = resolveCurrentSplitLayout() ?: return
+        val targetId = layout.visibleTabIds.getOrNull(paneIndex) ?: return
+        val ws = coordinator.activeWorkspace()
+        val fullIdx = ws.tabs.indexOfFirst { it.id == targetId && !it.pendingDelete && !it.pendingDismiss }
+        if (fullIdx < 0) return
+        if (fullIdx != ws.activeTabIndex) {
+            zenSidebarUrlExpanded = false
+            coordinator.switchToTab(fullIdx)
+            attachActiveSession()
+            refreshToolbar()
+        }
+    }
+
+    private fun openTabInSplitView(targetTabId: java.util.UUID) {
+        if (!browserActionsReady()) return
+        val maxPanes = currentMaxSplitPanes()
+        if (maxPanes < 2) return
+        val ws = coordinator.activeWorkspace()
+        val activeTab = ws.activeTabOrNull() ?: return
+        if (ws.tabs.none { it.id == targetTabId && !it.pendingDelete && !it.pendingDismiss }) return
+        val updated = com.flowlynx.browser.split.SplitScreenPolicy.addPane(
+            current = workspaceSplitGroups[ws.id],
+            workspaceId = ws.id,
+            activeTabId = activeTab.id,
+            newTabId = targetTabId,
+            maxPanes = maxPanes,
+        )
+        if (updated != null) {
+            workspaceSplitGroups[ws.id] = updated
+            attachActiveSession()
+            refreshToolbar()
+        }
+    }
+
+    private fun dismissTabFromSplitView(tabId: java.util.UUID) {
+        if (!browserActionsReady()) return
+        val ws = coordinator.activeWorkspace()
+        val updated = com.flowlynx.browser.split.SplitScreenPolicy.removePane(workspaceSplitGroups[ws.id], tabId)
+        if (updated == null) {
+            workspaceSplitGroups.remove(ws.id)
+        } else {
+            workspaceSplitGroups[ws.id] = updated
+        }
+        // If the dismissed tab was focused, focus the first remaining split pane.
+        if (ws.activeTabOrNull()?.id == tabId && updated != null) {
+            val nextId = updated.paneTabIds.firstOrNull()
+            val nextIdx = nextId?.let { id -> ws.tabs.indexOfFirst { it.id == id && !it.pendingDelete && !it.pendingDismiss } } ?: -1
+            if (nextIdx >= 0) coordinator.switchToTab(nextIdx)
+        }
+        attachActiveSession()
+        refreshToolbar()
+    }
+
+    private fun openOrExpandSplitView() {
+        if (!browserActionsReady()) return
+        val maxPanes = currentMaxSplitPanes()
+        if (maxPanes < 2) return
+        val ws = coordinator.activeWorkspace()
+        val activeTab = ws.activeTabOrNull() ?: return
+        val existingIds = workspaceSplitGroups[ws.id]?.paneTabIds.orEmpty().toSet()
+        val candidate = ws.tabs.firstOrNull { tab ->
+            !tab.pendingDelete && !tab.pendingDismiss &&
+                tab.id != activeTab.id && tab.id !in existingIds
+        }
+        if (candidate != null) {
+            openTabInSplitView(candidate.id)
+        } else {
+            toastShort(getString(R.string.split_need_second_tab))
+        }
+    }
+
+    private fun setupSplitScreenViews() {
+        splitGeckoView1 = findViewById<GeckoView>(R.id.split_geckoview_1)?.apply {
+            setOnTouchListener { _, event ->
+                if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                    focusSplitPaneByIndex(1)
+                }
+                false
+            }
+        }
+        splitGeckoView2 = findViewById<GeckoView>(R.id.split_geckoview_2)?.apply {
+            setOnTouchListener { _, event ->
+                if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                    focusSplitPaneByIndex(2)
+                }
+                false
+            }
+        }
+        geckoView.setOnTouchListener { _, event ->
+            if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN && isSplitModeActive()) {
+                focusSplitPaneByIndex(0)
+            }
+            false
+        }
+        splitChromeOverlayView = findViewById<ComposeView>(R.id.split_chrome_overlay)?.apply {
+            isSaveEnabled = false
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setBrowserContent {
+                com.flowlynx.browser.split.SplitScreenChromeOverlay(
+                    state = splitChromeState,
+                    callbacks = com.flowlynx.browser.split.SplitChromeCallbacks(
+                        onFocusPane = ::focusSplitPaneByIndex,
+                        onDismissPane = { paneIndex ->
+                            val layout = resolveCurrentSplitLayout() ?: return@SplitChromeCallbacks
+                            layout.visibleTabIds.getOrNull(paneIndex)?.let(::dismissTabFromSplitView)
+                        },
+                        onSwapPanes = { fromIdx, toIdx ->
+                            if (!browserActionsReady()) return@SplitChromeCallbacks
+                            val ws = coordinator.activeWorkspace()
+                            val current = workspaceSplitGroups[ws.id] ?: return@SplitChromeCallbacks
+                            val swapped = com.flowlynx.browser.split.SplitScreenPolicy.swapPanes(current, fromIdx, toIdx)
+                            if (swapped != null) {
+                                workspaceSplitGroups[ws.id] = swapped
+                                attachActiveSession()
+                                refreshToolbar()
+                            }
+                        },
+                        onDividerGhostUpdate = { ghost ->
+                            splitGhostPreview = ghost
+                            zenGhostOverlay?.visibility =
+                                if (ghost != null || zenGhostDragPreview != null) View.VISIBLE else View.GONE
+                        },
+                        onDividerGhostCommit = { commit ->
+                            splitGhostPreview = null
+                            if (zenGhostDragPreview == null) zenGhostOverlay?.visibility = View.GONE
+                            if (!browserActionsReady()) return@SplitChromeCallbacks
+                            val ws = coordinator.activeWorkspace()
+                            val current = workspaceSplitGroups[ws.id] ?: return@SplitChromeCallbacks
+                            when (commit) {
+                                is com.flowlynx.browser.split.SplitScreenPolicy.SplitDividerCommit.CommitWeights -> {
+                                    if (commit.weights.size == current.paneTabIds.size) {
+                                        workspaceSplitGroups[ws.id] = current.copy(weights = commit.weights)
+                                    } else {
+                                        val visible = resolveCurrentSplitLayout()
+                                        if (visible != null && commit.weights.size == visible.visibleTabIds.size) {
+                                            val updatedWeights = current.weights.toMutableList()
+                                            visible.visibleTabIds.forEachIndexed { visIdx, id ->
+                                                val storedIdx = current.paneTabIds.indexOf(id)
+                                                if (storedIdx in updatedWeights.indices) {
+                                                    updatedWeights[storedIdx] = commit.weights[visIdx]
+                                                }
+                                            }
+                                            workspaceSplitGroups[ws.id] = current.copy(
+                                                weights = com.flowlynx.browser.split.SplitScreenPolicy.normalizeWeights(
+                                                    updatedWeights,
+                                                    current.paneTabIds.size,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                    applyAdaptiveLayout()
+                                }
+                                is com.flowlynx.browser.split.SplitScreenPolicy.SplitDividerCommit.DismissPane -> {
+                                    val visible = resolveCurrentSplitLayout()
+                                    visible?.visibleTabIds?.getOrNull(commit.paneIndex)?.let(::dismissTabFromSplitView)
+                                }
+                            }
+                        },
+                        onResetEqualWeights = {
+                            if (!browserActionsReady()) return@SplitChromeCallbacks
+                            val ws = coordinator.activeWorkspace()
+                            val current = workspaceSplitGroups[ws.id] ?: return@SplitChromeCallbacks
+                            workspaceSplitGroups[ws.id] = current.copy(
+                                weights = com.flowlynx.browser.split.SplitScreenPolicy.equalWeights(current.paneTabIds.size),
+                            )
+                            applyAdaptiveLayout()
+                        },
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun syncSplitScreenViews(
+        visibleLayout: com.flowlynx.browser.split.SplitScreenPolicy.VisibleSplitLayout?,
+        sidebarLeftMarginPx: Int,
+        sidebarRightMarginPx: Int,
+    ) {
+        val mainCol = findViewById<View>(R.id.main_column) ?: return
+        val mainLp = mainCol.layoutParams as? android.widget.FrameLayout.LayoutParams ?: return
+        if (visibleLayout == null || visibleLayout.visibleTabIds.size < 2 || !browserActionsReady()) {
+            releaseSecondarySplitViews(deactivateSessions = true)
+            if (mainLp.width != ViewGroup.LayoutParams.MATCH_PARENT ||
+                mainLp.leftMargin != 0 || mainLp.topMargin != 0 || mainLp.bottomMargin != 0
+            ) {
+                mainLp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                mainLp.leftMargin = 0
+                mainLp.topMargin = 0
+                mainLp.bottomMargin = 0
+                mainCol.layoutParams = mainLp
+            }
+            if (browserActionsReady()) {
+                attachSession(coordinator.activeTabOrNull()?.session)
+            }
+            return
+        }
+
+        val ws = coordinator.activeWorkspace()
+        coordinator.updateVisibleSplitPaneTabIds(visibleLayout.visibleTabIds.toSet())
+
+        val density = resources.displayMetrics.density.coerceAtLeast(0.1f)
+        val windowWidthPx = currentViewportWidthPx().roundToInt().coerceAtLeast(1)
+        val insetLeft = if (sidebarLeftMarginPx > 0) 0 else lastSafeInsets.left
+        val insetRight = if (sidebarRightMarginPx > 0) 0 else lastSafeInsets.right
+        val insetTop = lastSafeInsets.top
+        val insetBottom = lastSafeInsets.bottom
+        val contentWidthPx = (windowWidthPx - sidebarLeftMarginPx - sidebarRightMarginPx - insetLeft - insetRight)
+            .coerceAtLeast(1)
+        val headerPx = (com.flowlynx.browser.split.SplitScreenPolicy.PANE_HEADER_HEIGHT_DP * density).roundToInt()
+        val dividerPx = (com.flowlynx.browser.split.SplitScreenPolicy.DIVIDER_WIDTH_DP * density).roundToInt()
+        val bounds = com.flowlynx.browser.split.SplitScreenPolicy.computePaneHorizontalBoundsPx(
+            weights = visibleLayout.weights,
+            contentWidthPx = contentWidthPx,
+            dividerWidthPx = dividerPx,
+        )
+
+        // Resolve target live sessions for every visible split pane first.
+        val paneViews = listOfNotNull(geckoView, splitGeckoView1, splitGeckoView2)
+        val targetSessions = visibleLayout.visibleTabIds.map { tabId ->
+            coordinator.ensureSessionForSplitPane(ws.id, tabId)
+        }
+        val targetSessionSet = targetSessions.filterNotNull().toSet()
+
+        // Release-before-attach across all 3 GeckoViews so swapping panes never throws Already Attached.
+        paneViews.forEachIndexed { idx, gv ->
+            val current = runCatching { gv.session }.getOrNull()
+            val desired = targetSessions.getOrNull(idx)
+            if (current != null && current !== desired) {
+                if (current !in targetSessionSet) {
+                    runCatching { current.setActive(false) }
+                }
+                runCatching { gv.releaseSession() }
+            }
+        }
+        updateSecureFlag()
+        paneViews.forEachIndexed { idx, gv ->
+            val desired = targetSessions.getOrNull(idx)
+            if (desired != null) {
+                val current = runCatching { gv.session }.getOrNull()
+                if (current !== desired) {
+                    runCatching { gv.setSession(desired) }.onFailure {
+                        runCatching { gv.releaseSession() }
+                        runCatching { gv.setSession(desired) }
+                    }
+                }
+                runCatching { desired.setActive(true) }
+            }
+        }
+
+        // Position Pane 0 (main_column)
+        val (pane0Left, pane0Width) = bounds[0]
+        mainCol.setPadding(0, 0, 0, 0)
+        if (mainLp.width != pane0Width ||
+            mainLp.leftMargin != insetLeft + pane0Left ||
+            mainLp.topMargin != insetTop + headerPx ||
+            mainLp.bottomMargin != insetBottom
+        ) {
+            mainLp.width = pane0Width
+            mainLp.leftMargin = insetLeft + pane0Left
+            mainLp.topMargin = insetTop + headerPx
+            mainLp.bottomMargin = insetBottom
+            mainCol.layoutParams = mainLp
+        }
+
+        // Position secondary panes (split_geckoview_1, split_geckoview_2)
+        val secondaryViews = listOf(splitGeckoView1, splitGeckoView2)
+        for (secIdx in secondaryViews.indices) {
+            val paneIdx = secIdx + 1
+            val gv = secondaryViews[secIdx] ?: continue
+            if (paneIdx < bounds.size) {
+                val (pLeft, pWidth) = bounds[paneIdx]
+                val lp = (gv.layoutParams as? android.widget.FrameLayout.LayoutParams)
+                    ?: android.widget.FrameLayout.LayoutParams(pWidth, ViewGroup.LayoutParams.MATCH_PARENT)
+                if (lp.width != pWidth ||
+                    lp.leftMargin != insetLeft + pLeft ||
+                    lp.topMargin != insetTop + headerPx ||
+                    lp.bottomMargin != insetBottom
+                ) {
+                    lp.width = pWidth
+                    lp.leftMargin = insetLeft + pLeft
+                    lp.topMargin = insetTop + headerPx
+                    lp.bottomMargin = insetBottom
+                    gv.layoutParams = lp
+                }
+                if (gv.visibility != View.VISIBLE) gv.visibility = View.VISIBLE
+            } else {
+                gv.visibility = View.GONE
+            }
+        }
+
+        // Hide Start Page overlay during multi-pane split
+        emptyCanvasView?.visibility = View.GONE
+
+        // Update razor-thin focus bar + divider overlay state
+        val headerItems = visibleLayout.visibleTabIds.mapIndexed { idx, tabId ->
+            val tab = ws.tabs.firstOrNull { it.id == tabId }
+            val (pLeft, pWidth) = bounds[idx]
+            com.flowlynx.browser.split.SplitPaneHeaderItem(
+                paneIndex = idx,
+                tabId = tabId.toString(),
+                title = tab?.title.orEmpty(),
+                domain = com.flowlynx.browser.toolbar.UrlPill.domainLabelFor(tab?.currentUrl.orEmpty()),
+                isFocused = idx == visibleLayout.focusedPaneIndex,
+                leftPx = insetLeft + pLeft,
+                widthPx = pWidth,
+            )
+        }
+        splitChromeState = com.flowlynx.browser.split.SplitChromeUiState(
+            panes = headerItems,
+            weights = visibleLayout.weights,
+            topInsetPx = insetTop,
+            bottomInsetPx = insetBottom,
+            contentLeftInWindowPx = (sidebarLeftMarginPx + insetLeft).toFloat(),
+            contentWidthPx = contentWidthPx,
+        )
+        splitChromeOverlayView?.visibility = View.VISIBLE
+        splitChromeOverlayView?.bringToFront()
+    }
 
     private fun showContextMenu(menu: com.flowlynx.browser.menu.ActiveContextMenu) {
         if (!browserActionsReady() || isFinishing || isDestroyed) return
@@ -228,6 +609,27 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     if (coordinator.openUrlInNewTab(url, inBackground = true, openInPrivate = false) != null) {
                         refreshToolbar()
                         toastShort(getString(R.string.context_menu_opened_background))
+                    }
+                }
+            }
+            com.flowlynx.browser.menu.ContextMenuPolicy.WebContextActionId.OPEN_LINK_SPLIT_VIEW -> {
+                model.validatedLinkUrl?.let { url ->
+                    val ws = coordinator.activeWorkspace()
+                    val currentActiveId = ws.activeTabOrNull()?.id
+                    val opened = coordinator.openUrlInNewTab(url, inBackground = false, openInPrivate = false)
+                    if (opened != null) {
+                        val maxPanes = currentMaxSplitPanes()
+                        if (currentActiveId != null && maxPanes >= 2) {
+                            com.flowlynx.browser.split.SplitScreenPolicy.addPane(
+                                current = workspaceSplitGroups[ws.id],
+                                workspaceId = ws.id,
+                                activeTabId = currentActiveId,
+                                newTabId = opened.id,
+                                maxPanes = maxPanes,
+                            )?.let { workspaceSplitGroups[ws.id] = it }
+                        }
+                        attachActiveSession()
+                        refreshToolbar()
                     }
                 }
             }
@@ -287,6 +689,14 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 coordinator.switchToTab(tabIndex)
                 attachActiveSession()
                 refreshToolbar()
+            }
+            com.flowlynx.browser.menu.ContextMenuPolicy.TabContextActionId.TOGGLE_SPLIT_VIEW -> {
+                val inSplit = workspaceSplitGroups[workspace.id]?.paneTabIds?.contains(tab.id) == true
+                if (inSplit) {
+                    dismissTabFromSplitView(tab.id)
+                } else {
+                    openTabInSplitView(tab.id)
+                }
             }
             com.flowlynx.browser.menu.ContextMenuPolicy.TabContextActionId.RELOAD_TAB -> {
                 if (coordinator.reloadTab(tabIndex)) {
@@ -521,6 +931,15 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     false
                 }
             }
+            com.flowlynx.browser.input.KeyboardShortcuts.BrowserShortcut.OpenSplitView -> {
+                dismissContextMenu()
+                if (currentMaxSplitPanes() >= 2) {
+                    openOrExpandSplitView()
+                    true
+                } else {
+                    false
+                }
+            }
             com.flowlynx.browser.input.KeyboardShortcuts.BrowserShortcut.OpenHistory -> {
                 dismissContextMenu()
                 showHistorySheet(com.flowlynx.browser.toolbar.ChromeFocusTarget.MENU)
@@ -557,8 +976,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private fun buildZenSidebarUiState(): com.flowlynx.browser.toolbar.ZenSidebarUiState {
         val ws = runCatching { coordinator.activeWorkspace() }.getOrNull()
         val activeTab = runCatching { coordinator.activeTabOrNull() }.getOrNull()
+        val visibleSplitIds = resolveCurrentSplitLayout()?.visibleTabIds.orEmpty()
         val visibleTabs = ws?.tabs?.mapIndexedNotNull { fullIdx, tab ->
             if (tab.pendingDelete || tab.pendingDismiss) return@mapIndexedNotNull null
+            val paneNum = visibleSplitIds.indexOf(tab.id).takeIf { it >= 0 }?.plus(1)
             com.flowlynx.browser.toolbar.ZenSidebarTabItem(
                 id = tab.id.toString(),
                 fullIndex = fullIdx,
@@ -568,6 +989,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 isPinned = tab.isSharedPinned,
                 isCrashed = tab.isCrashed,
                 isOffline = tab.isOffline,
+                splitPaneNumber = paneNum,
             )
         } ?: emptyList()
         val pins = if (ws?.isPrivate == true) {
@@ -616,6 +1038,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             startupReady = runCatching { coordinator.isStartupReady }.getOrDefault(false),
             urlEditorExpanded = zenSidebarUrlExpanded,
             urlFocusNonce = zenSidebarUrlFocusNonce,
+            canAddSplitPane = currentMaxSplitPanes() >= 2 && visibleTabs.size >= 2,
+            activeSplitCount = visibleSplitIds.size,
         )
     }
 
@@ -689,6 +1113,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                                 val ws = coordinator.activeWorkspace()
                                 val liveTab = ws.tabs.getOrNull(tabItem.fullIndex)
                                 val hasSafeUrl = liveTab != null && SafeNavigationUrl.produce(liveTab.currentUrl) != null
+                                val inSplit = liveTab != null &&
+                                    workspaceSplitGroups[ws.id]?.paneTabIds?.contains(liveTab.id) == true
                                 val model = com.flowlynx.browser.menu.ContextMenuPolicy.buildTabMenu(
                                     com.flowlynx.browser.menu.ContextMenuPolicy.TabContextTarget(
                                         tabId = tabItem.id,
@@ -700,6 +1126,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                                         isPrivateWorkspace = ws.isPrivate,
                                         hasSafeUrl = hasSafeUrl,
                                         canReload = canReloadTab(liveTab),
+                                        canOpenInSplit = currentMaxSplitPanes() >= 2 && visibleWorkspaceTabs().size >= 2,
+                                        isInSplitView = inSplit,
                                     ),
                                 )
                                 showContextMenu(
@@ -719,6 +1147,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                                 refreshToolbar()
                             }
                         },
+                        onOpenSplitView = { openOrExpandSplitView() },
                         onOpenSharedPin = { tabIdStr ->
                             if (browserActionsReady()) {
                                 zenSidebarUrlExpanded = false
@@ -800,6 +1229,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setBrowserContent {
                 com.flowlynx.browser.toolbar.ZenGhostGuideOverlay(preview = zenGhostDragPreview)
+                com.flowlynx.browser.split.SplitDividerGhostOverlay(ghost = splitGhostPreview)
             }
         }
     }
@@ -1281,21 +1711,24 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         setContentView(R.layout.activity_main)
         syncSystemBarAppearance()
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.main_column)) { page, insets ->
-            if (contentFullscreen) {
+            val safe = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+            val insetsChanged = safe != lastSafeInsets
+            lastSafeInsets = safe
+            if (contentFullscreen || isSplitModeActive()) {
                 page.setPadding(0, 0, 0, 0)
+            } else if (isZenSidebarDocked()) {
+                val dockRight = isZenSidebarDockedRight()
+                page.setPadding(
+                    if (dockRight) safe.left else 0,
+                    safe.top,
+                    if (dockRight) 0 else safe.right,
+                    safe.bottom,
+                )
             } else {
-                val safe = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or androidx.core.view.WindowInsetsCompat.Type.displayCutout())
-                if (isZenSidebarDocked()) {
-                    val dockRight = isZenSidebarDockedRight()
-                    page.setPadding(
-                        if (dockRight) safe.left else 0,
-                        safe.top,
-                        if (dockRight) 0 else safe.right,
-                        safe.bottom,
-                    )
-                } else {
-                    page.setPadding(safe.left, safe.top, safe.right, safe.bottom)
-                }
+                page.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            }
+            if (insetsChanged && isSplitModeActive()) {
+                page.post { if (!isFinishing && !isDestroyed) applyAdaptiveLayout() }
             }
             insets
         }
@@ -1478,6 +1911,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
         setupZenSidebarViews()
         setupContextMenuOverlay()
+        setupSplitScreenViews()
         lifecycleScope.launch {
             try {
                 updateCachedExtensionCount(queryInstalledExtensions())
@@ -2121,6 +2555,11 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             } catch (_: Exception) {
             }
         }
+        releaseSecondarySplitViews(deactivateSessions = ownedUi)
+        splitChromeOverlayView?.disposeComposition()
+        splitChromeOverlayView = null
+        splitGeckoView1 = null
+        splitGeckoView2 = null
         overviewPrewarmJob?.cancel()
         overviewPrewarmJob = null
         overviewWarmRefreshJob?.cancel()
@@ -2334,7 +2773,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         // Spec 5.3: tab/workspace/selection changes end popup ownership.
         closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
         rememberWorkspaceSelectionRam()
-        attachSession(coordinator.activeTabOrNull()?.session)
+        if (resolveCurrentSplitLayout() == null) {
+            attachSession(coordinator.activeTabOrNull()?.session)
+        }
         refreshRecoveryUi()
         syncFullscreenPresentation()
     }
@@ -2763,6 +3204,26 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         val dockRight = isZenSidebarDockedRight()
         toolbarFragment.configureLayout(wide, dockRight)
 
+        val visibleSplit = resolveCurrentSplitLayout()
+        val viewportWidthDp = currentViewportWidthDp()
+        val clampedSidebarDp = com.flowlynx.browser.toolbar.ZenSidebarPolicy.clampSidebarWidthDp(
+            requestedDp = zenSidebarWidthDp,
+            viewportWidthDp = viewportWidthDp,
+        )
+        // Auto-tuck floor (Sally & Winston): opening 2 or 3 panes when remaining width
+        // drops below MIN_PANE_WIDTH_DP per pane tucks the Zen Sidebar back into the pill.
+        if (visibleSplit != null && zenSidebarOpen &&
+            com.flowlynx.browser.split.SplitScreenPolicy.shouldAutoTuckSidebar(
+                visiblePaneCount = visibleSplit.visibleTabIds.size,
+                windowWidthDp = viewportWidthDp,
+                sidebarWidthDp = clampedSidebarDp,
+            )
+        ) {
+            zenSidebarOpen = false
+            zenSidebarUrlExpanded = false
+            toolbarFragment.revealControls()
+        }
+
         val sidebarDocked = isZenSidebarDocked()
         val showFloating = com.flowlynx.browser.toolbar.ZenSidebarPolicy.shouldShowFloatingChrome(
             isWide = wide,
@@ -2771,17 +3232,15 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             isFullscreen = contentFullscreen,
         )
 
+        var appliedSidebarLeftMargin = 0
+        var appliedSidebarRightMargin = 0
         val contentViewport = findViewById<android.widget.FrameLayout>(R.id.content_viewport)
         val sidebarView = zenSidebarHost
         if (contentViewport != null && sidebarView != null) {
             val contentLp = contentViewport.layoutParams as? android.widget.FrameLayout.LayoutParams
             val sidebarLp = sidebarView.layoutParams as? android.widget.FrameLayout.LayoutParams
             if (sidebarDocked) {
-                val clampedDp = com.flowlynx.browser.toolbar.ZenSidebarPolicy.clampSidebarWidthDp(
-                    requestedDp = zenSidebarWidthDp,
-                    viewportWidthDp = currentViewportWidthDp(),
-                )
-                val targetWidthPx = (clampedDp * resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
+                val targetWidthPx = (clampedSidebarDp * resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
                 val targetGravity = if (dockRight) android.view.Gravity.RIGHT else android.view.Gravity.LEFT
                 if (sidebarLp != null && (sidebarLp.width != targetWidthPx || sidebarLp.gravity != targetGravity)) {
                     sidebarLp.width = targetWidthPx
@@ -2790,6 +3249,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 }
                 val targetLeftMargin = if (dockRight) 0 else targetWidthPx
                 val targetRightMargin = if (dockRight) targetWidthPx else 0
+                appliedSidebarLeftMargin = targetLeftMargin
+                appliedSidebarRightMargin = targetRightMargin
                 if (contentLp != null && (contentLp.leftMargin != targetLeftMargin || contentLp.rightMargin != targetRightMargin)) {
                     contentLp.leftMargin = targetLeftMargin
                     contentLp.rightMargin = targetRightMargin
@@ -2809,13 +3270,19 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 }
                 if (zenGhostDragPreview != null) {
                     zenGhostDragPreview = null
-                    zenGhostOverlay?.visibility = View.GONE
+                    if (splitGhostPreview == null) zenGhostOverlay?.visibility = View.GONE
                 }
                 if (zenSidebarUrlExpanded) {
                     zenSidebarUrlExpanded = false
                 }
             }
         }
+
+        syncSplitScreenViews(
+            visibleLayout = visibleSplit,
+            sidebarLeftMarginPx = appliedSidebarLeftMargin,
+            sidebarRightMarginPx = appliedSidebarRightMargin,
+        )
 
         toolbarFragment.setSidebarDockedSuppressed(sidebarDocked)
         findViewById<View>(R.id.toolbar_fragment)?.visibility =
@@ -2862,7 +3329,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         } else null
         // Remove the inactive canvas View too: a transparent Compose host can occlude
         // Gecko's SurfaceView on device compositors even after its content is removed.
-        emptyCanvasView?.visibility = if (emptyCanvasTitle != null && browserWindowFocused) View.VISIBLE else View.GONE
+        emptyCanvasView?.visibility =
+            if (emptyCanvasTitle != null && browserWindowFocused && !isSplitModeActive()) View.VISIBLE else View.GONE
         if (::toolbarFragment.isInitialized) {
             toolbarFragment.setEmptySurfaceVisible(emptyCanvasTitle != null)
         }
@@ -3331,13 +3799,21 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     mediaKind = request.mediaKind,
                     title = request.title,
                     isPrivateWorkspace = workspace.isPrivate,
+                    canOpenInSplit = currentMaxSplitPanes() >= 2,
                 ),
             ) ?: return@runOnUiThread
             val anchorX: Float?
             val anchorY: Float?
             if (request.screenX > 0 || request.screenY > 0) {
+                val visibleSplit = resolveCurrentSplitLayout()
+                val paneIdx = visibleSplit?.visibleTabIds?.indexOf(request.tabId) ?: 0
+                val hostGecko = when (paneIdx) {
+                    1 -> splitGeckoView1 ?: geckoView
+                    2 -> splitGeckoView2 ?: geckoView
+                    else -> geckoView
+                }
                 val loc = IntArray(2)
-                geckoView.getLocationInWindow(loc)
+                hostGecko.getLocationInWindow(loc)
                 anchorX = (loc[0] + request.screenX).toFloat()
                 anchorY = (loc[1] + request.screenY).toFloat()
             } else {
