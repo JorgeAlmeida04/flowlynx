@@ -6,12 +6,33 @@ import com.android.build.api.instrumentation.ClassContext
 import com.android.build.api.instrumentation.ClassData
 import com.flowlynx.build.StripGeckoDebugLogs
 import org.objectweb.asm.ClassVisitor
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
 }
+
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun signingProp(envName: String, propName: String): String? =
+    System.getenv(envName)?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty(propName)?.takeIf { it.isNotBlank() }
+
+val releaseKeystorePath = signingProp("FLOWLYNX_KEYSTORE_PATH", "flowlynx.keystore.path")
+val releaseKeystorePassword = signingProp("FLOWLYNX_KEYSTORE_PASSWORD", "flowlynx.keystore.password")
+val releaseKeyAlias = signingProp("FLOWLYNX_KEY_ALIAS", "flowlynx.key.alias")
+val releaseKeyPassword = signingProp("FLOWLYNX_KEY_PASSWORD", "flowlynx.key.password")
+val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
+    !releaseKeystorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
 
 abstract class GeckoDebugLogFactory : AsmClassVisitorFactory<InstrumentationParameters.None> {
     override fun isInstrumentable(classData: ClassData) = StripGeckoDebugLogs.targets(classData.className)
@@ -28,6 +49,12 @@ androidComponents {
     }
 }
 
+val releaseArm64ApkName = if (hasReleaseSigning) {
+    "app-arm64-v8a-release.apk"
+} else {
+    "app-arm64-v8a-release-unsigned.apk"
+}
+
 val verifyPackagedGeckoLogs = tasks.register<Exec>("verifyPackagedGeckoLogs") {
     group = "verification"
     description = "Verify packaged Gecko dependency classes emit no Android verbose/debug logs."
@@ -37,7 +64,7 @@ val verifyPackagedGeckoLogs = tasks.register<Exec>("verifyPackagedGeckoLogs") {
         "--sdk", androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath,
         "--output", layout.buildDirectory.file("reports/gecko-logging.json").get().asFile.absolutePath,
         layout.buildDirectory.file("outputs/apk/debug/app-arm64-v8a-debug.apk").get().asFile.absolutePath,
-        layout.buildDirectory.file("outputs/apk/release/app-arm64-v8a-release-unsigned.apk").get().asFile.absolutePath,
+        layout.buildDirectory.file("outputs/apk/release/$releaseArm64ApkName").get().asFile.absolutePath,
     )
 }
 tasks.named("check") { dependsOn(verifyPackagedGeckoLogs) }
@@ -55,15 +82,29 @@ android {
         minSdk = 30
         targetSdk = 36
         versionCode = 1
-        versionName = "1.0"
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
