@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="root_horizontal" type="id" />
+    <item name="browser_workspace_row" type="id" />
+    <item name="content_viewport" type="id" />
+    <item name="main_column" type="id" />
+    <item name="recovery_status" type="id" />
+    <item name="toolbar_fragment" type="id" />
+    <item name="my_geckoview" type="id" />
+</resources>

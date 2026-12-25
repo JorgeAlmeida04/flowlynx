@@ -361,18 +361,22 @@ fun SafeChromeOverlay(
     }
     var folds by remember { mutableStateOf(emptyList<ChromeFold>()) }
     LaunchedEffect(activity) {
-        if (activity != null) androidx.window.layout.WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity).collect { info ->
-            folds = info.displayFeatures.filterIsInstance<androidx.window.layout.FoldingFeature>()
-                .filter { it.isSeparating || it.occlusionType == androidx.window.layout.FoldingFeature.OcclusionType.FULL }
-                .map {
-                    ChromeFold(
-                        it.bounds.left,
-                        it.bounds.top,
-                        it.bounds.right,
-                        it.bounds.bottom,
-                        it.orientation == androidx.window.layout.FoldingFeature.Orientation.VERTICAL,
-                    )
-                }
+        if (activity != null) {
+            // Yield past Frame 0 so Jetpack WindowManager sidecar binding never stalls cold start.
+            androidx.compose.runtime.withFrameNanos { }
+            androidx.window.layout.WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity).collect { info ->
+                folds = info.displayFeatures.filterIsInstance<androidx.window.layout.FoldingFeature>()
+                    .filter { it.isSeparating || it.occlusionType == androidx.window.layout.FoldingFeature.OcclusionType.FULL }
+                    .map {
+                        ChromeFold(
+                            it.bounds.left,
+                            it.bounds.top,
+                            it.bounds.right,
+                            it.bounds.bottom,
+                            it.orientation == androidx.window.layout.FoldingFeature.Orientation.VERTICAL,
+                        )
+                    }
+            }
         }
     }
     var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }

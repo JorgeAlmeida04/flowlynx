@@ -723,12 +723,68 @@ class FlowlynxApp : Application() {
         }
     }
 
+    @Volatile
+    private var storageInitDeferred: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+    /**
+     * Fast non-sensitive appearance cache (theme mode + radii toggle only; zero URLs/IDs)
+     * so MainActivity avoids blocking the Main thread on DataStore disk I/O during cold start.
+     */
+    fun readCachedAppearance(): Pair<String, Boolean> {
+        return try {
+            val sp = getSharedPreferences("flowlynx_ui_cache", MODE_PRIVATE)
+            AppPreferences.resolveThemeMode(sp.getString("theme_mode", null)) to
+                sp.getBoolean("extra_expressive_radii", AppPreferences.DEFAULT_EXTRA_EXPRESSIVE_RADII)
+        } catch (_: Exception) {
+            AppPreferences.DEFAULT_THEME_MODE to AppPreferences.DEFAULT_EXTRA_EXPRESSIVE_RADII
+        }
+    }
+
+    fun cacheAppearance(themeMode: String, extraExpressiveRadii: Boolean) {
+        try {
+            getSharedPreferences("flowlynx_ui_cache", MODE_PRIVATE).edit()
+                .putString("theme_mode", AppPreferences.sanitizeThemeMode(themeMode))
+                .putBoolean("extra_expressive_radii", extraExpressiveRadii)
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
-        queryDeviceTier()
+        // Gecko child processes (:tab*, :gpu, :socket, :utility, :media) inherit
+        // FlowlynxApp; skip browser storage/DB/Keystore initialization outside main process.
+        val procName = runCatching { getProcessName() }.getOrNull()
+        if (!procName.isNullOrEmpty() && procName != packageName) {
+            return
+        }
         ensureDefaultWorkspace()
-        initRecoveryStorage()
-        initMetadataStore()
+        appPreferences = try {
+            AppPreferences(this)
+        } catch (_: Exception) {
+            null
+        }
+        val deferred = kotlinx.coroutines.CompletableDeferred<Unit>()
+        storageInitDeferred = deferred
+        metadataScope.launch {
+            try {
+                // Parallelize Room DB open, Keystore IPC, RAM tier query, and UI cache pre-warm
+                // off the Main thread so Keystore latency never blocks Room workspace hydration.
+                kotlinx.coroutines.coroutineScope {
+                    launch { runCatching { getSharedPreferences("flowlynx_ui_cache", MODE_PRIVATE) } }
+                    launch { runCatching { appPreferences?.readRawPreferencesSnapshot() } }
+                    launch { queryDeviceTier() }
+                    launch { initRecoveryStorage() }
+                    launch {
+                        initMetadataStore()
+                        // Pre-open SQLite WAL connection in background while Frame 0 paints.
+                        runCatching { metadataRepository?.listWorkspacesOrdered() }
+                    }
+                }
+            } finally {
+                deferred.complete(Unit)
+            }
+        }
     }
 
     private fun initRecoveryStorage() {
@@ -892,7 +948,9 @@ class FlowlynxApp : Application() {
         }
     }
 
+    @Synchronized
     private fun initMetadataStore() {
+        if (metadataRepository != null && appPreferences != null) return
         metadataInitializationFailure = null
         val repository = try {
             MetadataRepository(BrowserDatabase.create(this).browserDao())
@@ -909,11 +967,13 @@ class FlowlynxApp : Application() {
             Log.w(TAG, "permission store unavailable; requests deny safely")
             null
         }
-        appPreferences = try {
-            AppPreferences(this)
-        } catch (_: Exception) {
-            Log.w(TAG, "preferences store unavailable; using built-in defaults")
-            null
+        if (appPreferences == null) {
+            appPreferences = try {
+                AppPreferences(this)
+            } catch (_: Exception) {
+                Log.w(TAG, "preferences store unavailable; using built-in defaults")
+                null
+            }
         }
         storedWorkspaces = repository.observeWorkspaces()
             .stateIn(metadataScope, SharingStarted.Eagerly, emptyList())
@@ -1117,30 +1177,51 @@ class FlowlynxApp : Application() {
         ensureStartupHandlers()
         val start = SystemClock.elapsedRealtime()
         try {
+            // Capture the seed workspace on the caller thread before entering IO so we never
+            // hop IO -> Main -> IO while Frame 1 Compose is busy on the Main thread.
+            val seed = workspaces.firstOrNull()
+            val seedId = seed?.id?.toString()
+            val seedName = seed?.name ?: "Personal"
+            val seedEmoji = seed?.emoji ?: "♥"
+            val seedTheme = seed?.theme ?: com.flowlynx.browser.workspaces.WorkspaceTheme.INDIGO_BLOOM.key
+            storageInitDeferred?.await()
             if (metadataRepository == null || appPreferences == null) initMetadataStore()
             metadataInitializationFailure?.let { throw it }
             checkNotNull(appPreferences)
-            withContext(Dispatchers.IO) {
+            val (hydrated, preloadedPrefs) = withContext(Dispatchers.IO) {
                 startupStorageBoundary?.invoke()
                 val repository = checkNotNull(metadataRepository)
-                val seed = withContext(Dispatchers.Main) { workspaces.firstOrNull() }
                 repository.seedDefaultWorkspace(
-                    seed?.id?.toString(),
-                    seed?.name ?: "Personal",
-                    seed?.emoji ?: "♥",
-                    theme = seed?.theme ?: com.flowlynx.browser.workspaces.WorkspaceTheme.INDIGO_BLOOM.key,
+                    seedId,
+                    seedName,
+                    seedEmoji,
+                    theme = seedTheme,
                 )
-                appPreferences?.ensureActiveWorkspacePointer(seed?.id?.toString())
+                appPreferences?.ensureActiveWorkspacePointer(seedId)
+                val hydratedList = readHydratedWorkspacesFromIo(repository)
+                val prefsSnap = appPreferences?.readRawPreferencesSnapshot()
+                hydratedList to prefsSnap
             }
-            hydrateWorkspacesFromMetadata()
+            coroutineContext.ensureActive()
+            if (hydrated.isNotEmpty()) {
+                workspaces.clear()
+                workspaces.addAll(hydrated)
+                workspaceIndex = workspaceIndex.coerceIn(workspaces.indices)
+                for (workspace in workspaces) {
+                    workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(
+                        0, maxOf(0, workspace.tabs.size - 1),
+                    )
+                }
+            }
             // The dispatcher owns admission; registered handlers must use already-locked bodies.
             tabCoordinator.replayStartupHandlers()
-            resolveStartupPointersAndSelect()
+            resolveStartupPointersAndSelect(preloadedPrefs)
             val knownTabs = workspaces.filterNot { it.isPrivate }
                 .flatMap { it.tabs }.filterNot { it.isPrivate }.map { it.id.toString() }.toSet()
-            withContext(Dispatchers.IO) { deleteStrayCheckpointFiles(knownTabs) }
             coroutineContext.ensureActive()
             initiateSingleForegroundRestore()
+            // Clean up any stray checkpoint temp files asynchronously after startup completes.
+            metadataScope.launch { runCatching { deleteStrayCheckpointFiles(knownTabs) } }
         } catch (error: Exception) {
             // Settle partially created sessions before publishing failure or
             // admitting retry. A canceled attempt cannot later mutate RAM.
@@ -1170,9 +1251,7 @@ class FlowlynxApp : Application() {
      * Private state is never hydrated (all entries are standard); rows with
      * non-UUID ids are skipped defensively.
      */
-    private suspend fun hydrateWorkspacesFromMetadata() {
-        val hydrated = withContext(Dispatchers.IO) {
-        val repository = checkNotNull(metadataRepository)
+    private suspend fun readHydratedWorkspacesFromIo(repository: MetadataRepository): ArrayList<Workspace> {
         val entities = repository.listWorkspacesOrdered()
         val hydrated = ArrayList<Workspace>(entities.size)
         for (entity in entities) {
@@ -1188,21 +1267,21 @@ class FlowlynxApp : Application() {
             // ever hydrating into a private one.
             val hydratedIsPrivate = false
             for (row in visible) {
-                val hydrated = StartupRecovery.hydrateTab(
+                val hydratedTab = StartupRecovery.hydrateTab(
                     row.id,
                     row.safeUrl,
                     hasCheckpointFileFor(row.id),
                 ) ?: continue
                 tabs.add(
                     Tab(
-                        id = hydrated.tabId,
+                        id = hydratedTab.tabId,
                         session = null,
-                        currentUrl = hydrated.currentUrl,
+                        currentUrl = hydratedTab.currentUrl,
                         title = "",
                         checkpointRevision = row.checkpointRevision,
-                        recoveryQuality = if (row.checkpointRevision > 0) hydrated.quality
-                            else if (hydrated.fallbackUrl.isNotEmpty()) RecoveryQuality.RELOAD_ONLY else RecoveryQuality.NONE,
-                        recoveryFallbackUrl = hydrated.fallbackUrl,
+                        recoveryQuality = if (row.checkpointRevision > 0) hydratedTab.quality
+                            else if (hydratedTab.fallbackUrl.isNotEmpty()) RecoveryQuality.RELOAD_ONLY else RecoveryQuality.NONE,
+                        recoveryFallbackUrl = hydratedTab.fallbackUrl,
                         // Pins resolve only from surviving standard rows after
                         // marker replay; stale entries never recreate tabs.
                         isSharedPinned = row.sharedPinned && !hydratedIsPrivate,
@@ -1225,7 +1304,12 @@ class FlowlynxApp : Application() {
                 ),
             )
         }
-        hydrated
+        return hydrated
+    }
+
+    private suspend fun hydrateWorkspacesFromMetadata() {
+        val hydrated = withContext(Dispatchers.IO) {
+            readHydratedWorkspacesFromIo(checkNotNull(metadataRepository))
         }
         coroutineContext.ensureActive()
         if (hydrated.isEmpty()) return
@@ -1253,7 +1337,9 @@ class FlowlynxApp : Application() {
      * workspace creates the default before navigation. Private pointers are
      * never recovered: only ids present in the hydrated standard order win.
      */
-    private suspend fun resolveStartupPointersAndSelect() {
+    private suspend fun resolveStartupPointersAndSelect(
+        preloadedPrefs: androidx.datastore.preferences.core.Preferences? = null,
+    ) {
         if (workspaces.isEmpty()) {
             withContext(Dispatchers.Main) { ensureDefaultWorkspace() }
             val seed = workspaces.firstOrNull() ?: return
@@ -1274,18 +1360,19 @@ class FlowlynxApp : Application() {
         }
         val preferences = appPreferences
         val orderedWorkspaces = workspaces.map { it.id.toString() }
-        val storedWorkspace = withContext(Dispatchers.IO) { preferences?.activeWorkspaceId?.first() }
+        // Single DataStore snapshot read instead of 1 + N sequential flow reads.
+        val rawPrefs = preloadedPrefs ?: preferences?.readRawPreferencesSnapshot()
+        val storedWorkspace = rawPrefs?.let { preferences?.activeWorkspaceIdFrom(it) }
         val tabsByWorkspace =
             workspaces.associate { it.id.toString() to it.tabs.map { tab -> tab.id.toString() } }
-        // Suspend reads of the per-workspace tab pointers with the same
-        // first-by-order fallback; private ids never match standard order.
+        // Resolve per-workspace tab pointers from the single snapshot with first-by-order fallback.
         val layout = StartupRecovery.resolveStartupLayout(
             orderedWorkspaces,
             storedWorkspace,
             tabsByWorkspace,
         ) { workspaceId ->
-            withContext(Dispatchers.IO) {
-                preferences?.resolvedActiveTabId(workspaceId, tabsByWorkspace[workspaceId] ?: emptyList())
+            rawPrefs?.let {
+                preferences?.resolvedActiveTabIdFrom(it, workspaceId, tabsByWorkspace[workspaceId] ?: emptyList())
             }
         }
         workspaceIndex = layout.workspaceIndex.coerceIn(workspaces.indices)

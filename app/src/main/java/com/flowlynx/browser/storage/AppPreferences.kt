@@ -392,6 +392,33 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
     val zenSidebarWidthDp: Flow<Float> =
         dataStore.data.map { sanitizeZenSidebarWidthDp(it[ZEN_SIDEBAR_WIDTH_DP]) }
 
+    /** Coalesced UI-chrome preference snapshot so MainActivity uses a single DataStore subscription. */
+    data class ChromeUiPrefsSnapshot(
+        val handleSide: String,
+        val handleHeight: Float,
+        val autoMorphBubble: Boolean,
+        val bubbleMagneticSnap: Boolean,
+        val themeMode: String,
+        val extraExpressiveRadii: Boolean,
+        val wideTabLayoutMode: String,
+        val zenSidebarWidthDp: Float,
+        val sideRailPosition: String?,
+    )
+
+    val chromeUiPrefs: Flow<ChromeUiPrefsSnapshot> = dataStore.data.map { prefs ->
+        ChromeUiPrefsSnapshot(
+            handleSide = sanitizeSideRailPosition(prefs[HANDLE_SIDE]) ?: SIDE_RAIL_RIGHT,
+            handleHeight = sanitizeHandleHeight(prefs[HANDLE_HEIGHT] ?: 0.6f),
+            autoMorphBubble = resolveAutoMorphBubble(prefs[AUTO_MORPH_BUBBLE]),
+            bubbleMagneticSnap = resolveBubbleMagneticSnap(prefs[BUBBLE_MAGNETIC_SNAP]),
+            themeMode = resolveThemeMode(prefs[THEME_MODE]),
+            extraExpressiveRadii = resolveExtraExpressiveRadii(prefs[EXTRA_EXPRESSIVE_RADII]),
+            wideTabLayoutMode = resolveWideTabLayoutMode(prefs[WIDE_TAB_LAYOUT_MODE]),
+            zenSidebarWidthDp = sanitizeZenSidebarWidthDp(prefs[ZEN_SIDEBAR_WIDTH_DP]),
+            sideRailPosition = sanitizeSideRailPosition(prefs[SIDE_RAIL_POSITION]),
+        )
+    }
+
     /** One-shot initial appearance read for pre-composition hydration. */
     suspend fun readAppearanceSnapshot(): Pair<String, Boolean> {
         val stored = dataStore.data.first()
@@ -499,6 +526,17 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
     suspend fun setMaxActiveSessions(max: Int) = editPreferences {
         it[MAX_ACTIVE_SESSIONS] = clampPoolOverride(max)
     }
+
+    suspend fun readRawPreferencesSnapshot(): Preferences =
+        withContext(Dispatchers.IO) { dataStore.data.first() }
+
+    fun activeWorkspaceIdFrom(prefs: Preferences): String? = prefs[ACTIVE_WORKSPACE_ID]
+
+    fun resolvedActiveTabIdFrom(
+        prefs: Preferences,
+        workspaceId: String,
+        orderedTabIds: List<String>,
+    ): String? = resolvePointer(orderedTabIds, prefs[activeTabKey(workspaceId)])
 
     suspend fun resolvedActiveWorkspaceId(orderedIds: List<String>): String? =
         resolvePointer(orderedIds, activeWorkspaceId.first())
