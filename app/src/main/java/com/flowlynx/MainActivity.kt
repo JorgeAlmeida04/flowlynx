@@ -160,6 +160,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         content = content,
     )
 
+    private var contentFullscreen: Boolean = false
+    private var urlEditorExpanded by mutableStateOf(false)
+
     private fun syncSystemBarAppearance(
         theme: String = composeWorkspaceTheme,
         isPrivate: Boolean = composeWorkspacePrivate,
@@ -172,8 +175,62 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = lightBars
             isAppearanceLightNavigationBars = lightBars
+            if (contentFullscreen) {
+                systemBarsBehavior =
+                    androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            }
         }
         findViewById<View>(R.id.root_horizontal)?.setBackgroundColor(surfaceArgb)
+    }
+
+    /**
+     * Authoritative HTML5 fullscreen immersion sync: hides/restores system bars,
+     * display-cutout edge mode, content inset padding, and floating browser chrome.
+     * Re-applied on fullscreen callbacks, rotation/config changes, focus regain,
+     * tab attach, and Activity recreation so the nav pill never respawns over video.
+     */
+    private fun syncFullscreenPresentation(forceFullscreen: Boolean? = null) {
+        val activeFullscreen = forceFullscreen
+            ?: (::coordinator.isInitialized && coordinator.isActiveTabFullscreen())
+        val presentation = com.flowlynx.browser.toolbar.FullscreenPolicy.resolvePresentation(activeFullscreen)
+        contentFullscreen = presentation.active
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+        if (presentation.hideSystemBars) {
+            controller.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            val targetCutoutMode = if (presentation.hideSystemBars) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            } else {
+                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+            }
+            val attrs = window.attributes
+            if (attrs.layoutInDisplayCutoutMode != targetCutoutMode) {
+                attrs.layoutInDisplayCutoutMode = targetCutoutMode
+                window.attributes = attrs
+            }
+        }
+        findViewById<View>(R.id.main_column)?.let { mainColumn ->
+            if (!presentation.applySystemInsetsToContent) {
+                mainColumn.setPadding(0, 0, 0, 0)
+            }
+            androidx.core.view.ViewCompat.requestApplyInsets(mainColumn)
+        }
+        if (::toolbarFragment.isInitialized) {
+            toolbarFragment.setFullscreenSuppressed(presentation.hideBrowserChrome)
+        }
+        findViewById<View>(R.id.toolbar_fragment)?.visibility =
+            if (presentation.hideBrowserChrome) View.GONE else View.VISIBLE
     }
 
     private fun updateWorkspaceChromeTheme(theme: String, isPrivate: Boolean) {
@@ -325,6 +382,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         super.onWindowFocusChanged(hasFocus)
         browserWindowFocused = hasFocus || visibleSheet() != null
         emptyCanvasView?.visibility = if (browserWindowFocused && emptyCanvasTitle != null) View.VISIBLE else View.GONE
+        if (hasFocus && contentFullscreen) syncFullscreenPresentation()
         if (hasFocus && ::toolbarFragment.isInitialized) toolbarFragment.resumeEditorFocus()
         if (hasFocus) {
             if (overviewPrewarmed) maybeRefreshHiddenOverviewWarm(450L)
@@ -583,8 +641,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         setContentView(R.layout.activity_main)
         syncSystemBarAppearance()
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.main_column)) { page, insets ->
-            val safe = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or androidx.core.view.WindowInsetsCompat.Type.displayCutout())
-            page.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            if (contentFullscreen) {
+                page.setPadding(0, 0, 0, 0)
+            } else {
+                val safe = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+                page.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            }
             insets
         }
         androidx.core.view.ViewCompat.requestApplyInsets(findViewById(R.id.main_column))
@@ -664,6 +726,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         toolbarFragment =
             supportFragmentManager.findFragmentById(R.id.toolbar_fragment) as ToolbarFragment
         toolbarFragment.listener = this
+        toolbarFragment.onExpandedChanged = { urlEditorExpanded = it }
+        urlEditorExpanded = toolbarFragment.isUrlExpanded()
         toolbarFragment.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
         emptyRecoveryCard?.let(toolbarFragment::hostRecoveryCard)
         toolbarFragment.modalActive = {
@@ -762,6 +826,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .imePadding()
                                     .verticalScroll(androidx.compose.foundation.rememberScrollState())
                                     .padding(horizontal = 20.dp)
                                     .padding(top = 48.dp, bottom = 112.dp),
@@ -840,36 +905,42 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                                     Spacer(Modifier.height(22.dp))
                                 }
 
-                                Surface(
-                                    onClick = { toolbarFragment.focusUrlInput() },
-                                    modifier = Modifier
-                                        .widthIn(max = 520.dp)
-                                        .fillMaxWidth()
-                                        .heightIn(min = 52.dp),
-                                    shape = androidx.compose.foundation.shape.CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                if (com.flowlynx.browser.toolbar.FullscreenPolicy.shouldShowStartPageSearchBar(
+                                        emptyCanvasVisible = true,
+                                        urlEditorExpanded = urlEditorExpanded,
+                                    )
                                 ) {
-                                    Row(
+                                    Surface(
+                                        onClick = { toolbarFragment.focusUrlInput() },
                                         modifier = Modifier
+                                            .widthIn(max = 520.dp)
                                             .fillMaxWidth()
-                                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            .heightIn(min = 52.dp),
+                                        shape = androidx.compose.foundation.shape.CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     ) {
-                                        androidx.compose.material3.Icon(
-                                            imageVector = com.flowlynx.ui.theme.FlowlynxIcons.Search,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                        Text(
-                                            text = "Search or enter address",
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            androidx.compose.material3.Icon(
+                                                imageVector = com.flowlynx.ui.theme.FlowlynxIcons.Search,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                            Text(
+                                                text = "Search or enter address",
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                 }
 
@@ -890,6 +961,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                                             val pinLabel = com.flowlynx.browser.workspaces.WorkspaceManager.sharedPinLabel(pin)
                                             Surface(
                                                 onClick = {
+                                                    if (toolbarFragment.isUrlExpanded()) toolbarFragment.cancelExpandedInput()
                                                     runCatching { java.util.UUID.fromString(pin.tabId) }.getOrNull()?.let { uuid ->
                                                         coordinator.openSharedPin(uuid)
                                                         attachActiveSession()
@@ -961,6 +1033,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         // tab/workspace stable with no new runtime/session/reload; the old
         // view binding releases before the new one attaches (attachSession).
         applyAdaptiveLayout()
+        syncFullscreenPresentation()
         observeSideRailPreference()
         // Claimed deliveries outlive any individual Activity waiter.
         if (savedInstanceState == null) {
@@ -1264,6 +1337,8 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
         if (::toolbarFragment.isInitialized) {
             toolbarFragment.listener = this
+            toolbarFragment.onExpandedChanged = { urlEditorExpanded = it }
+            urlEditorExpanded = toolbarFragment.isUrlExpanded()
         }
         if (browserActionsReady()) {
             try {
@@ -1272,9 +1347,17 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             }
         }
         applyAdaptiveLayout()
+        syncFullscreenPresentation()
         if (browserActionsReady() && coordinator.pendingDismissCount() > 0) showUndoSnackbar()
         dispatchPendingExternalDeliveries()
         maybeScheduleOverviewPrewarm(600L)
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyAdaptiveLayout()
+        syncSystemBarAppearance()
+        syncFullscreenPresentation()
     }
 
     override fun onPause() {
@@ -1339,6 +1422,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
         if (::toolbarFragment.isInitialized && toolbarFragment.listener === this) {
             toolbarFragment.listener = null
+            toolbarFragment.onExpandedChanged = {}
         }
         if (::geckoView.isInitialized) {
             try {
@@ -1368,6 +1452,25 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         // content/preview is visible.
         updateSecureFlag()
         if (session == null) {
+            val outgoing = try {
+                geckoView.session
+            } catch (_: Exception) {
+                null
+            }
+            if (outgoing != null) {
+                val outgoingTab = findTabBySession(outgoing)
+                if (com.flowlynx.browser.toolbar.FullscreenPolicy.shouldExitFullscreenOnTabChange(
+                        outgoingTabFullscreen = outgoingTab?.isFullscreen == true,
+                        sameSession = false,
+                    )
+                ) {
+                    outgoingTab?.isFullscreen = false
+                    try {
+                        outgoing.exitFullScreen()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
             try {
                 geckoView.session?.setActive(false)
             } catch (_: Exception) {
@@ -1388,6 +1491,18 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         // switch never shows two sessions at once.
         if (current !== session) toolbarFragment.resetPageScroll()
         if (current != null && current !== session) {
+            val outgoingTab = findTabBySession(current)
+            if (com.flowlynx.browser.toolbar.FullscreenPolicy.shouldExitFullscreenOnTabChange(
+                    outgoingTabFullscreen = outgoingTab?.isFullscreen == true,
+                    sameSession = false,
+                )
+            ) {
+                outgoingTab?.isFullscreen = false
+                try {
+                    current.exitFullScreen()
+                } catch (_: Exception) {
+                }
+            }
             // Spec 4.3: capture the deactivating foreground tab's RAM-only
             // preview before its pixels leave the view (best-effort; a miss
             // renders the domain-plus-fallback icon instead).
@@ -1527,6 +1642,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         rememberWorkspaceSelectionRam()
         attachSession(coordinator.activeTabOrNull()?.session)
         refreshRecoveryUi()
+        syncFullscreenPresentation()
     }
 
     /**
@@ -1632,7 +1748,19 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             } catch (_: Exception) {
                 false
             }
-            when (HistoryInspector.resolveBack(editorExpanded, sheetVisible, canGoBack)) {
+            val isFullscreen = try {
+                coordinator.isActiveTabFullscreen()
+            } catch (_: Exception) {
+                false
+            }
+            when (HistoryInspector.resolveBack(editorExpanded, sheetVisible, canGoBack, isFullscreen)) {
+                HistoryInspector.BackResolution.EXIT_FULLSCREEN -> {
+                    try {
+                        coordinator.exitActiveFullscreen()
+                    } catch (_: Exception) {
+                        syncFullscreenPresentation(forceFullscreen = false)
+                    }
+                }
                 HistoryInspector.BackResolution.CANCEL_EDITOR -> {
                     try {
                         if (toolbarFragment.isExpanded()) toolbarFragment.cancelExpandedInput()
@@ -2409,6 +2537,17 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 toolbarFragment.updateSecurityState(isSecure)
             } catch (_: Exception) {
             }
+        }
+    }
+
+    override fun onFullScreenChanged(fullScreen: Boolean) {
+        runOnUiThread {
+            if (!coordinator.ownsUi(this) || isFinishing || isDestroyed) return@runOnUiThread
+            if (fullScreen) {
+                dismissVisibleSheet()
+                tabOverviewOverlay?.dismissImmediate()
+            }
+            syncFullscreenPresentation(forceFullscreen = fullScreen)
         }
     }
 

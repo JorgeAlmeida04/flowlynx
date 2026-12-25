@@ -111,6 +111,12 @@ data class Tab(
      */
     var restoreFailed: Boolean = false,
     @Transient var latestStateCopy: String? = null,
+    /**
+     * RAM-only HTML5 fullscreen state reported by `GeckoSession.ContentDelegate.onFullScreen`.
+     * Lives on the Application-scoped [Tab] so rotation and Activity recreation keep
+     * immersive mode locked; never persisted.
+     */
+    @Transient var isFullscreen: Boolean = false,
 ) {
     val hasSession: Boolean get() = session != null
 

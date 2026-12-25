@@ -225,4 +225,44 @@ class HistoryInspectorTest {
             ),
         )
     }
+
+    @Test
+    fun resolveBack_fullscreenExitsBeforePageNavigation_butAfterEditorAndSheet() {
+        assertEquals(
+            HistoryInspector.BackResolution.EXIT_FULLSCREEN,
+            HistoryInspector.resolveBack(
+                editorExpanded = false,
+                sheetVisible = false,
+                canGoBack = true,
+                isFullscreen = true,
+            ),
+        )
+        assertEquals(
+            HistoryInspector.BackResolution.EXIT_FULLSCREEN,
+            HistoryInspector.resolveBack(
+                editorExpanded = false,
+                sheetVisible = false,
+                canGoBack = false,
+                isFullscreen = true,
+            ),
+        )
+        assertEquals(
+            HistoryInspector.BackResolution.CANCEL_EDITOR,
+            HistoryInspector.resolveBack(
+                editorExpanded = true,
+                sheetVisible = false,
+                canGoBack = true,
+                isFullscreen = true,
+            ),
+        )
+        assertEquals(
+            HistoryInspector.BackResolution.DISMISS_SHEET,
+            HistoryInspector.resolveBack(
+                editorExpanded = false,
+                sheetVisible = true,
+                canGoBack = true,
+                isFullscreen = true,
+            ),
+        )
+    }
 }

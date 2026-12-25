@@ -89,6 +89,8 @@ class FlowlynxApp : Application() {
         fun onExternalLinkRouted(workspaceName: String) {}
         /** Spec 6.3 engine-truthful lock refresh: null means no signal yet. */
         fun onSecurityStateChanged(isSecure: Boolean?) {}
+        /** HTML5 fullscreen state for the currently active foreground tab. */
+        fun onFullScreenChanged(fullScreen: Boolean) {}
     }
 
     var uiCallbacks: UiCallbacks? = null
@@ -1806,6 +1808,21 @@ class FlowlynxApp : Application() {
                 }
             }
 
+            override fun onFullScreen(sess: GeckoSession, fullScreen: Boolean) {
+                val (workspace, tabIndex) = findTab(sess)
+                if (workspace != null && tabIndex != -1) {
+                    if (tabCoordinator.isWorkspaceFenced(workspace.id.toString()) || workspace.id in purgingWorkspaceIds) return
+                    val tab = workspace.tabs[tabIndex]
+                    if (tab.session !== sess || tab.pendingDelete || tab.pendingDismiss) return
+                    if (ownerId != null && tab.id != ownerId) return
+                    if (tab.generation != creationGeneration) return
+                    tab.isFullscreen = fullScreen
+                    if (activeWorkspace().id == workspace.id && activeTabOrNull() === tab) {
+                        uiCallbacks?.onFullScreenChanged(fullScreen)
+                    }
+                }
+            }
+
             override fun onCrash(sess: GeckoSession) {
                 try {
                     handleContentCrash(sess, ownerId, creationGeneration)
@@ -2436,6 +2453,8 @@ class FlowlynxApp : Application() {
         } catch (_: Exception) {
         }
         located.session = null
+        val wasFullscreen = located.isFullscreen
+        located.isFullscreen = false
         located.latestStateCopy = null
         located.generation = retired.newGeneration
         located.recoveryQuality = RecoveryQuality.RELOAD_ONLY
@@ -2450,6 +2469,9 @@ class FlowlynxApp : Application() {
         located.isReloading = false
         located.restoreFailed = false
         clearNavigationAbility(located.id)
+        if (wasFullscreen && activeTabOrNull() === located) {
+            uiCallbacks?.onFullScreenChanged(false)
+        }
         uiCallbacks?.onRecoveryLoading(null)
         uiCallbacks?.onErrorSurfaceChanged()
         notifyToolbarState()
@@ -3119,6 +3141,7 @@ class FlowlynxApp : Application() {
         } catch (_: Exception) {
         }
         victim.session = null
+        victim.isFullscreen = false
         victim.latestStateCopy = null
         clearNavigationAbility(victim.id)
     }
@@ -4272,6 +4295,37 @@ class FlowlynxApp : Application() {
      * private holds stay RAM-only. Closing the last tab exposes the empty
      * workspace (zero sessions, URL focus).
      */
+    /** True when the active foreground tab holds a live session currently in HTML5 fullscreen. */
+    fun isActiveTabFullscreen(): Boolean {
+        val tab = activeTabOrNull() ?: return false
+        return tab.session != null && tab.isFullscreen
+    }
+
+    /**
+     * Request HTML5 fullscreen exit on the active tab's live session.
+     * Falls back to clearing local fullscreen state if the session is absent
+     * or throws so the user can never be trapped in immersive mode.
+     */
+    fun exitActiveFullscreen(): Boolean {
+        requireMainThread()
+        val tab = activeTabOrNull() ?: return false
+        if (!tab.isFullscreen) return false
+        val session = tab.session
+        if (session == null) {
+            tab.isFullscreen = false
+            uiCallbacks?.onFullScreenChanged(false)
+            return true
+        }
+        return try {
+            session.exitFullScreen()
+            true
+        } catch (_: Exception) {
+            tab.isFullscreen = false
+            uiCallbacks?.onFullScreenChanged(false)
+            true
+        }
+    }
+
     fun closeTab(tabIndex: Int) {
         requireMainThread()
         val workspace = activeWorkspace()
@@ -4378,6 +4432,7 @@ class FlowlynxApp : Application() {
                     runCatching { session.close() }
                 }
                 tab.session = null
+                tab.isFullscreen = false
                 clearNavigationAbility(tab.id)
                 dropTabPreview(tab.id)
                 runCatching { recoveryStorage?.delete(tab.id.toString()) }
