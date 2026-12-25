@@ -750,6 +750,13 @@ class FlowlynxApp : Application() {
         }
     }
 
+    private fun fastStartupUuid(): UUID {
+        val r = java.util.concurrent.ThreadLocalRandom.current()
+        val msb = (r.nextLong() and -0xf001L) or 0x4000L
+        val lsb = (r.nextLong() and 0x3fffffffffffffffL) or Long.MIN_VALUE
+        return UUID(msb, lsb)
+    }
+
     override fun onCreate() {
         super.onCreate()
         // Gecko child processes (:tab*, :gpu, :socket, :utility, :media) inherit
@@ -759,20 +766,24 @@ class FlowlynxApp : Application() {
             return
         }
         ensureDefaultWorkspace()
-        appPreferences = try {
-            AppPreferences(this)
-        } catch (_: Exception) {
-            null
-        }
         val deferred = kotlinx.coroutines.CompletableDeferred<Unit>()
         storageInitDeferred = deferred
         metadataScope.launch {
             try {
-                // Parallelize Room DB open, Keystore IPC, RAM tier query, and UI cache pre-warm
-                // off the Main thread so Keystore latency never blocks Room workspace hydration.
+                // Parallelize DataStore init, Room DB open, Keystore IPC, RAM tier query, and
+                // UI cache pre-warm strictly off the Main thread while Frame 0 renders.
                 kotlinx.coroutines.coroutineScope {
                     launch { runCatching { getSharedPreferences("flowlynx_ui_cache", MODE_PRIVATE) } }
-                    launch { runCatching { appPreferences?.readRawPreferencesSnapshot() } }
+                    launch {
+                        if (appPreferences == null) {
+                            appPreferences = try {
+                                AppPreferences(this@FlowlynxApp)
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                        runCatching { appPreferences?.readRawPreferencesSnapshot() }
+                    }
                     launch { queryDeviceTier() }
                     launch { initRecoveryStorage() }
                     launch {
@@ -1712,6 +1723,7 @@ class FlowlynxApp : Application() {
         requireMainThread()
         if (workspaces.isNotEmpty()) return
         val default = Workspace(
+            id = fastStartupUuid(),
             name = "Personal",
             emoji = "♥",
             theme = com.flowlynx.browser.workspaces.WorkspaceTheme.INDIGO_BLOOM.key,
@@ -1723,7 +1735,7 @@ class FlowlynxApp : Application() {
         // Empty entry: no session allocated until navigation.
         // Spec 6.2: fresh tabs adopt the global desktop default before
         // their session first navigates; existing overrides never change here.
-        default.tabs.add(Tab(currentUrl = "", desktopSite = desktopSiteDefault))
+        default.tabs.add(Tab(id = fastStartupUuid(), currentUrl = "", desktopSite = desktopSiteDefault))
         default.activeTabIndex = 0
     }
 

@@ -37,7 +37,7 @@ import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.core.view.doOnLayout
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -98,7 +98,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import androidx.core.view.doOnPreDraw
 
-class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbacks {
+class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallbacks {
 
     private lateinit var coordinator: FlowlynxApp
     private lateinit var geckoView: GeckoView
@@ -1012,6 +1012,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
     }
 
+    @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (event.action == android.view.KeyEvent.ACTION_DOWN &&
             event.repeatCount == 0 &&
@@ -1838,8 +1839,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private var siteSettingsDialogShown: Boolean = false
 
     companion object {
-        // A new process never reuses an old process's launcher identity.
-        private val PERMISSION_RESULT_KEY = "site-permission-os:${java.util.UUID.randomUUID()}"
+        // A new process never reuses an old process's launcher identity (avoids SecureRandom in <clinit>).
+        private val PERMISSION_RESULT_KEY =
+            "site-permission-os:${android.os.Process.myPid()}:${android.os.SystemClock.elapsedRealtimeNanos()}"
         // Only launcher routing primitives, in process RAM. No request, origin, URI or decision
         // enters saved instance state, even when private UI recreation clears the Bundle.
         private var permissionResultRouting: Bundle? = null
