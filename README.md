@@ -5,7 +5,7 @@
 <h1 align="center">Flowlynx</h1>
 
 <p align="center">
-  <strong>Workspaces, multi-pane split view, and Firefox extensions on Android.</strong><br>
+  <strong>Workspaces, multi-pane split view, a Zen-style sidebar, and Firefox extensions on Android.</strong><br>
   An independent Android browser powered by Mozilla GeckoView and Jetpack Compose (Material 3), built for phones, foldables, tablets, and Android laptops.
 </p>
 
@@ -38,7 +38,9 @@ Under the hood, Flowlynx runs on **Mozilla GeckoView** with support for Firefox 
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/flowlynx-split-landscape.png" alt="Flowlynx side-by-side split view on landscape tablet" width="760" />
+  <img src="docs/screenshots/flowlynx-zen-sidebar.png" alt="Flowlynx docked resizable Zen Sidebar on landscape tablet" width="440" />
+  &nbsp;
+  <img src="docs/screenshots/flowlynx-split-landscape.png" alt="Flowlynx side-by-side split view on landscape tablet" width="440" />
 </p>
 
 ## An independent browser
@@ -125,68 +127,73 @@ Flowlynx runs on **GeckoView 162** and supports Mozilla-signed Firefox extension
 
 ---
 
-## Tech Stack
+## Architecture
 
-- **Language**: Kotlin `2.5.0` (target JVM bytecode Java 17, Gradle daemon Java 21)
-- **Browser Engine**: Mozilla GeckoView `162` (Mozilla Maven repository)
-- **UI**: Jetpack Compose (BOM `2026.12.00`), Material 3, Jetpack WindowManager `1.5.1`
-- **Persistence**: Room `2.8.5` (with KSP), AndroidX DataStore Preferences `1.3.0`
-- **Android SDK**: `minSdk 30` (Android 11), `targetSdk 36`, `compileSdk 37`
-- **ABI Splits**: `arm64-v8a`, `armeabi-v7a`, `x86_64`
+```mermaid
+flowchart TD
+    subgraph UI["Adaptive Chrome (Jetpack Compose & Material 3)"]
+        Shell["Fast Frame-0 Launch Shell"]
+        Compact["Phone Floating Pill & Bubble"]
+        Wide["Vertical Rail & Docked Zen Sidebar"]
+        Split["2-Pane Portrait / 2-3 Pane Landscape Split"]
+        Input["Context Menus & Keyboard Shortcuts"]
+    end
 
-## Project Structure
+    subgraph Core["Browser Coordinator (FlowlynxApp)"]
+        Workspaces["Workspaces, Shared Pins & Private Isolation"]
+        Pool["Bounded Resident Session Pool"]
+        Recovery["Cold-Start & Crash/Offline Recovery"]
+        Perms["Workspace-Scoped Site Permissions"]
+    end
 
-```text
-app/src/main/java/com/flowlynx/
-├── FlowlynxApp.kt              # Application entry point, shared GeckoRuntime, workspace/tab coordinator
-├── MainActivity.kt             # Host Activity, Frame-0 shell, adaptive chrome, split-screen host, shortcuts
-├── ui/theme/                   # Material 3 expressive theme tokens, typography, vendored icon vectors
-└── browser/
-    ├── downloads/              # Download handling
-    ├── extensions/             # GeckoView WebExtension manager, AMO store, consent & popup sheets
-    ├── history/                # Tab and browsing history UI
-    ├── ime/                    # Soft keyboard coordination
-    ├── input/                  # Hardware keyboard shortcut resolver
-    ├── menu/                   # Context menu policy, anchored/bottom overlay, page menu sheets
-    ├── panels/                 # Shared Material 3 expressive sheet & card components
-    ├── permissions/            # Workspace-scoped site permission prompts and settings
-    ├── recovery/               # Cold-start recovery, crash/offline/cert surfaces, URL sanitization
-    ├── settings/               # In-sheet Settings navigation, App Icon catalog & switcher, search providers
-    ├── split/                  # Multi-pane split policy (2/3-pane landscape, 2-pane portrait) & chrome
-    ├── storage/                # Room database, DataStore preferences, encrypted checkpoint storage
-    ├── tabs/                   # Tab models, Card View overview, resident session pool, preview cache
-    ├── toolbar/                # Adaptive phone pill, wide vertical rail, Zen Sidebar, fullscreen policy
-    └── workspaces/             # Workspace manager, themes, icons, Shared Pins, move/switch sheets
+    subgraph Storage["Persistence & Security"]
+        Room["Room Metadata DB"]
+        Prefs["DataStore Preferences"]
+        Crypto["Keystore Encrypted Checkpoints"]
+        RamOnly["RAM-Only Private State (FLAG_SECURE)"]
+    end
+
+    subgraph Engine["Mozilla GeckoView 162"]
+        Runtime["Single Shared GeckoRuntime"]
+        Sessions["Live GeckoSessions (1 to 3 Visible Panes)"]
+        Addons["WebExtensions (.xpi & AMO Store)"]
+    end
+
+    Shell --> Compact
+    Shell --> Wide
+    Compact --> Workspaces
+    Wide --> Workspaces
+    Split --> Pool
+    Input --> Workspaces
+
+    Workspaces --> Room
+    Workspaces --> Prefs
+    Workspaces --> RamOnly
+    Recovery --> Crypto
+    Recovery --> Pool
+    Perms --> Room
+
+    Pool --> Sessions
+    Sessions --> Runtime
+    Addons --> Runtime
 ```
 
-## Building and Testing
+<details>
+<summary><strong>Building from Source</strong></summary>
 
-### Prerequisites
-- Android SDK installed with `ANDROID_HOME` exported or `sdk.dir` configured in `local.properties`.
-- Java 21 runtime for the Gradle daemon.
-- Python 3 (used by the `verifyPackagedGeckoLogs` verification task).
-
-### Commands
+Requires the Android SDK (`ANDROID_HOME` or `sdk.dir` in `local.properties`), Java 21 for the Gradle daemon, and Python 3 for `verifyPackagedGeckoLogs`.
 
 ```bash
-# Build debug APKs
+# Build debug, R8 benchmark, or release APKs
 ./gradlew :app:assembleDebug
-
-# Build R8-minified + ART Baseline Profile APKs (signed with debug keystore for local benchmarking)
 ./gradlew :app:assembleBenchmark
-
-# Build release APKs
 ./gradlew :app:assembleRelease
 
-# Run JVM unit tests
-./gradlew :app:testDebugUnitTest
-
-# Run Android Lint
-./gradlew :app:lintDebug
-
-# Verify packaged APKs emit zero stripped Gecko debug/verbose logs
-./gradlew :app:verifyPackagedGeckoLogs
+# Run unit tests, Android Lint, and Gecko log stripping verification
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:verifyPackagedGeckoLogs
 ```
+
+</details>
 
 ## License
 
