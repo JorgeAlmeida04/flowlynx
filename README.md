@@ -45,6 +45,17 @@ Flowlynx keeps your tabs organized without getting in your way—no matter what 
 Everything runs locally on **Mozilla GeckoView** with Mozilla-signed Firefox extensions (`.xpi`), named workspaces with Shared Pins, RAM-only private workspaces, and zero telemetry.
 
 <p align="center">
+  <img src="docs/screenshots/flowlynx-phone-pill.png" alt="Flowlynx on phone with floating bottom address pill" height="340" />
+  &nbsp;
+  <img src="docs/screenshots/flowlynx-phone-tabs.png" alt="Flowlynx phone Card View tab switcher with workspaces and swipe gestures" height="340" />
+  &nbsp;
+  <img src="docs/screenshots/flowlynx-phone-extensions.png" alt="Flowlynx built-in Mozilla Add-ons (AMO) Firefox extensions store on Android" height="340" />
+</p>
+<p align="center">
+  <em>On phones: floating bottom address bar, Card View tab switcher with workspaces, and built-in Mozilla Add-ons store.</em>
+</p>
+
+<p align="center">
   <img src="docs/screenshots/flowlynx-start-page.png" alt="Flowlynx Start Page on portrait tablet with floating vertical rail" height="320" />
   &nbsp;
   <img src="docs/screenshots/flowlynx-split-portrait.png" alt="Flowlynx 2-pane horizontal top and bottom split view on portrait tablet" height="320" />
