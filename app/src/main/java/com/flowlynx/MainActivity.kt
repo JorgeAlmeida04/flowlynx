@@ -794,6 +794,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             axis = visibleLayout.axis,
             contentTopInWindowPx = insetTop.toFloat(),
             contentHeightPx = contentHeightPx,
+            floatingRailSide = if (sidebarLeftMarginPx == 0 && sidebarRightMarginPx == 0) {
+                if (isZenSidebarDockedRight()) AppPreferences.SIDE_RAIL_RIGHT else AppPreferences.SIDE_RAIL_LEFT
+            } else {
+                null
+            },
         )
         splitChromeOverlayView?.visibility = View.VISIBLE
         splitChromeOverlayView?.bringToFront()

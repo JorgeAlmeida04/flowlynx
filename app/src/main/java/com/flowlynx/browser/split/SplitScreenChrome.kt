@@ -83,6 +83,7 @@ data class SplitChromeUiState(
     val axis: SplitScreenPolicy.SplitAxis = SplitScreenPolicy.SplitAxis.SIDE_BY_SIDE,
     val contentTopInWindowPx: Float = 0f,
     val contentHeightPx: Int = 0,
+    val floatingRailSide: String? = null,
 )
 
 data class SplitChromeCallbacks(
@@ -213,10 +214,18 @@ fun SplitScreenChromeOverlay(
                         ),
                 )
 
+                val railClearanceDp = if (isTopBottom && pane.paneIndex > 0 && state.floatingRailSide != null) {
+                    (com.flowlynx.browser.toolbar.BubbleGeometry.WIDE_RAIL_WIDTH_DP +
+                        com.flowlynx.browser.toolbar.BubbleGeometry.WIDE_RAIL_INSET_DP + 10f).dp
+                } else {
+                    8.dp
+                }
+                val rowStartPad = if (state.floatingRailSide == "LEFT") railClearanceDp else 8.dp
+                val rowEndPad = if (state.floatingRailSide == "RIGHT") railClearanceDp else 8.dp
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 8.dp),
+                        .padding(start = rowStartPad, end = rowEndPad),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
