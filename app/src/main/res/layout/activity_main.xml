@@ -30,123 +30,14 @@
                     android:padding="8dp"
                     android:textSize="13sp"
                     android:contentDescription="@string/recovery_restoring" />
-
-                <!-- The Browser Engine -->
-                <org.mozilla.geckoview.GeckoView
-                    android:id="@+id/my_geckoview"
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1" />
-
-                <!-- Reparented into the safe, scrolling chrome group by ToolbarFragment.
-                     Recovery actions and the pill share layout space and touch ordering. -->
-                <LinearLayout
-                    android:id="@+id/empty_recovery_card"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:gravity="center_vertical"
-                    android:visibility="gone"
-                    android:padding="12dp">
-
-                    <TextView
-                        android:id="@+id/empty_recovery_text"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="@string/recovery_empty_body"
-                        android:contentDescription="@string/recovery_empty_title" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btn_recovery_retry"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:minWidth="48dp"
-                        android:minHeight="48dp"
-                        android:visibility="gone"
-                        android:insetTop="0dp"
-                        android:insetBottom="0dp"
-                        android:text="@string/recovery_retry"
-                        android:contentDescription="@string/recovery_retry"
-                        android:tooltipText="@string/recovery_retry"
-                        android:focusable="true" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btn_recovery_cached"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:minWidth="48dp"
-                        android:minHeight="48dp"
-                        android:visibility="gone"
-                        android:insetTop="0dp"
-                        android:insetBottom="0dp"
-                        android:text="@string/recovery_cached"
-                        android:contentDescription="@string/recovery_cached"
-                        android:tooltipText="@string/recovery_cached"
-                        android:focusable="true" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btn_recovery_close"
-                        android:layout_width="48dp"
-                        android:layout_height="wrap_content"
-                        android:minWidth="48dp"
-                        android:insetTop="0dp"
-                        android:insetBottom="0dp"
-                        android:padding="0dp"
-                        android:text="X"
-                        android:contentDescription="@string/recovery_close"
-                        android:tooltipText="@string/recovery_close"
-                        android:focusable="true" />
-                </LinearLayout>
             </LinearLayout>
-
-            <org.mozilla.geckoview.GeckoView
-                android:id="@+id/split_geckoview_1"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:visibility="gone" />
-
-            <org.mozilla.geckoview.GeckoView
-                android:id="@+id/split_geckoview_2"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:visibility="gone" />
-
-            <androidx.compose.ui.platform.ComposeView
-                android:id="@+id/split_chrome_overlay"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:visibility="gone"
-                android:saveEnabled="false" />
         </FrameLayout>
-
-        <androidx.compose.ui.platform.ComposeView
-            android:id="@+id/zen_sidebar_host"
-            android:layout_width="280dp"
-            android:layout_height="match_parent"
-            android:layout_gravity="left"
-            android:visibility="gone"
-            android:saveEnabled="false" />
     </FrameLayout>
 
-    <androidx.compose.ui.platform.ComposeView
-        android:id="@+id/zen_ghost_overlay"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:visibility="gone"
-        android:saveEnabled="false" />
-
-    <androidx.fragment.app.FragmentContainerView
+    <FrameLayout
         android:id="@+id/toolbar_fragment"
-        android:name="com.flowlynx.browser.toolbar.ToolbarFragment"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:saveEnabled="false" />
-
-    <androidx.compose.ui.platform.ComposeView
-        android:id="@+id/context_menu_overlay"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:visibility="gone"
         android:saveEnabled="false" />
 
 </FrameLayout>

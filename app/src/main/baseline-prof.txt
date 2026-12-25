@@ -1,0 +1,25 @@
+# ART Baseline Profile for Flowlynx cold-start hot paths.
+# Packaged into release/benchmark APKs so Android AOT-compiles startup classes at install time.
+HSPLcom/flowlynx/FlowlynxApp**;->**(**)**
+HSPLcom/flowlynx/MainActivity**;->**(**)**
+HSPLcom/flowlynx/browser/toolbar/ToolbarFragment**;->**(**)**
+HSPLcom/flowlynx/browser/toolbar/CompactChrome**;->**(**)**
+HSPLcom/flowlynx/browser/toolbar/AdaptiveChromeBar**;->**(**)**
+HSPLcom/flowlynx/browser/toolbar/FullscreenPolicy**;->**(**)**
+HSPLcom/flowlynx/browser/toolbar/ZenSidebarPolicy**;->**(**)**
+HSPLcom/flowlynx/browser/toolbar/NavigationDockConfig**;->**(**)**
+HSPLcom/flowlynx/browser/split/SplitScreenPolicy**;->**(**)**
+HSPLcom/flowlynx/browser/storage/AppPreferences**;->**(**)**
+HSPLcom/flowlynx/browser/storage/BrowserDatabase**;->**(**)**
+HSPLcom/flowlynx/browser/storage/MetadataRepository**;->**(**)**
+HSPLcom/flowlynx/browser/recovery/ProcessStartup**;->**(**)**
+HSPLcom/flowlynx/browser/recovery/StartupRecovery**;->**(**)**
+HSPLcom/flowlynx/browser/tabs/Tab**;->**(**)**
+HSPLcom/flowlynx/browser/workspaces/Workspace**;->**(**)**
+HSPLcom/flowlynx/ui/theme/Theme**;->**(**)**
+HSPLcom/flowlynx/ui/theme/FlowlynxIcons**;->**(**)**
+HSPLcom/flowlynx/ui/theme/FlowlynxIconVectors**;->**(**)**
+Landroidx/compose/runtime/**;
+Landroidx/compose/ui/platform/ComposeView;
+Landroidx/compose/ui/platform/AndroidComposeView;
+Landroidx/compose/material3/MaterialTheme;

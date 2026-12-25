@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/empty_recovery_card"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:gravity="center_vertical"
+    android:visibility="gone"
+    android:padding="12dp">
+
+    <TextView
+        android:id="@+id/empty_recovery_text"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/recovery_empty_body"
+        android:contentDescription="@string/recovery_empty_title" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btn_recovery_retry"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:minWidth="48dp"
+        android:minHeight="48dp"
+        android:visibility="gone"
+        android:insetTop="0dp"
+        android:insetBottom="0dp"
+        android:text="@string/recovery_retry"
+        android:contentDescription="@string/recovery_retry"
+        android:tooltipText="@string/recovery_retry"
+        android:focusable="true" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btn_recovery_cached"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:minWidth="48dp"
+        android:minHeight="48dp"
+        android:visibility="gone"
+        android:insetTop="0dp"
+        android:insetBottom="0dp"
+        android:text="@string/recovery_cached"
+        android:contentDescription="@string/recovery_cached"
+        android:tooltipText="@string/recovery_cached"
+        android:focusable="true" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btn_recovery_close"
+        android:layout_width="48dp"
+        android:layout_height="wrap_content"
+        android:minWidth="48dp"
+        android:insetTop="0dp"
+        android:insetBottom="0dp"
+        android:padding="0dp"
+        android:text="X"
+        android:contentDescription="@string/recovery_close"
+        android:tooltipText="@string/recovery_close"
+        android:focusable="true" />
+</LinearLayout>

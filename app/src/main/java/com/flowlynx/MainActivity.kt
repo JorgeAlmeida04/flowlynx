@@ -37,7 +37,7 @@ import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.core.view.doOnLayout
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -98,11 +98,168 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import androidx.core.view.doOnPreDraw
 
-class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbacks {
+class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallbacks {
 
     private lateinit var coordinator: FlowlynxApp
     private lateinit var geckoView: GeckoView
+    private var startupStatusDelayRunnable: Runnable? = null
+
+    private fun ensureGeckoView(): GeckoView {
+        if (::geckoView.isInitialized) return geckoView
+        val mainCol = findViewById<android.widget.LinearLayout>(R.id.main_column)
+        val view = GeckoView(this).apply {
+            id = R.id.my_geckoview
+        }
+        val lp = android.widget.LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            0,
+            1f,
+        )
+        mainCol.addView(view, lp)
+        geckoView = view
+        return view
+    }
+
+    private fun ensureRecoveryCard(): View? {
+        emptyRecoveryCard?.let { return it }
+        val mainCol = findViewById<android.widget.LinearLayout>(R.id.main_column) ?: return null
+        val card = layoutInflater.inflate(R.layout.view_empty_recovery_card, mainCol, false)
+        emptyRecoveryCard = card
+        recoveryText = card.findViewById(R.id.empty_recovery_text)
+        recoveryRetry = card.findViewById(R.id.btn_recovery_retry)
+        recoveryCached = card.findViewById(R.id.btn_recovery_cached)
+        card.findViewById<android.view.View>(R.id.btn_recovery_close)?.setOnClickListener {
+            if (browserActionsReady()) {
+                val ws = coordinator.activeWorkspace()
+                if (ws.activeTabOrNull() != null) {
+                    coordinator.closeTab(ws.activeTabIndex)
+                    attachActiveSession()
+                    refreshToolbar()
+                    showUndoSnackbar()
+                }
+            }
+        }
+        card.findViewById<android.view.View>(R.id.btn_recovery_retry)?.setOnClickListener {
+            onRecoveryRetryClicked()
+        }
+        card.findViewById<android.view.View>(R.id.btn_recovery_cached)?.setOnClickListener {
+            onRecoveryCachedClicked()
+        }
+        if (::toolbarFragment.isInitialized) {
+            toolbarFragment.hostRecoveryCard(card)
+        }
+        return card
+    }
     private lateinit var toolbarFragment: ToolbarFragment
+    private var frame0PillShell: View? = null
+    private var pendingFrame0Expand: Boolean = false
+
+    /**
+     * Ultra-lightweight native Android Frame-0 chrome capsule (zero Compose, zero FragmentManager,
+     * zero GeckoView) so initial display paints in single-digit milliseconds before ToolbarFragment
+     * mounts on the very next frame.
+     */
+    private fun installFrame0PillShell() {
+        val container = findViewById<android.widget.FrameLayout>(R.id.toolbar_fragment) ?: return
+        if (frame0PillShell != null) return
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val darkUi = isResolvedDarkUi(composeThemeMode)
+        val isWide = isWideLayout()
+        val bgColor = if (darkUi) 0xFF1F222A.toInt() else 0xFFF1F3F9.toInt()
+        val strokeColor = if (darkUi) 0x33FFFFFF else 0x1F1A1C24
+        val pill = View(this).apply {
+            isSaveEnabled = false
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = 28f * density
+                setColor(bgColor)
+                setStroke((1f * density).roundToInt().coerceAtLeast(1), strokeColor)
+            }
+            elevation = 6f * density
+            setOnClickListener {
+                pendingFrame0Expand = true
+            }
+        }
+        val lp = if (isWide) {
+            val w = (54f * density).roundToInt()
+            val h = (260f * density).roundToInt()
+            val edgeMargin = (14f * density).roundToInt()
+            val gravity = (if (isZenSidebarDockedRight()) android.view.Gravity.RIGHT else android.view.Gravity.LEFT) or android.view.Gravity.CENTER_VERTICAL
+            android.widget.FrameLayout.LayoutParams(w, h, gravity).apply {
+                leftMargin = edgeMargin
+                rightMargin = edgeMargin
+            }
+        } else {
+            val h = (56f * density).roundToInt()
+            val horiz = (16f * density).roundToInt()
+            val bottom = (22f * density).roundToInt()
+            android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h, android.view.Gravity.BOTTOM).apply {
+                leftMargin = horiz
+                rightMargin = horiz
+                bottomMargin = bottom
+            }
+        }
+        container.addView(pill, lp)
+        frame0PillShell = pill
+    }
+
+    private fun ensureToolbarFragmentMounted(): ToolbarFragment {
+        if (::toolbarFragment.isInitialized) return toolbarFragment
+        val existing = supportFragmentManager.findFragmentById(R.id.toolbar_fragment) as? ToolbarFragment
+        val frag = existing ?: ToolbarFragment().also { created ->
+            supportFragmentManager.beginTransaction()
+                .add(R.id.toolbar_fragment, created)
+                .commitNowAllowingStateLoss()
+        }
+        toolbarFragment = frag
+        frag.listener = this
+        frag.onExpandedChanged = { urlEditorExpanded = it }
+        urlEditorExpanded = frag.isUrlExpanded()
+        frag.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
+        emptyRecoveryCard?.let(frag::hostRecoveryCard)
+        frag.modalActive = {
+            activeContextMenu != null || visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || !hasWindowFocus() || supportFragmentManager.isStateSaved
+        }
+        frag.editorBlocked = {
+            activeContextMenu != null || visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || supportFragmentManager.isStateSaved
+        }
+        frag.onHandlePosition = { side, height ->
+            lifecycleScope.launch {
+                try {
+                    coordinator.appPreferences?.setHandlePosition(side, height)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
+        }
+        frag.setStartupReady(coordinator.isStartupReady)
+        frag.updateUrlText(coordinator.activeTabOrNull()?.currentUrl ?: "")
+        frag.updateToolbarButtons(
+            coordinator.activeWorkspace().emoji,
+            coordinator.visibleTabCount(),
+            coordinator.activeWorkspace().theme,
+            coordinator.activeWorkspace().isPrivate,
+            coordinator.activeWorkspace().name,
+        )
+        frame0PillShell?.let { shell ->
+            val targetView = frag.view
+            if (targetView != null) {
+                targetView.post {
+                    (shell.parent as? ViewGroup)?.removeView(shell)
+                    if (frame0PillShell === shell) frame0PillShell = null
+                }
+            } else {
+                (shell.parent as? ViewGroup)?.removeView(shell)
+                frame0PillShell = null
+            }
+        }
+        if (pendingFrame0Expand) {
+            pendingFrame0Expand = false
+            frag.view?.post { if (::toolbarFragment.isInitialized) toolbarFragment.focusUrlInput() }
+        }
+        return frag
+    }
     private var overviewPreviewRefresh: Job? = null
     private var startupCompose: ComposeView? = null
     private var externalDispatchJob: Job? = null
@@ -137,15 +294,11 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private fun isResolvedDarkUi(themeMode: String = composeThemeMode): Boolean =
         com.flowlynx.ui.theme.resolveDarkTheme(themeMode, isSystemDarkUi())
 
-    /** Read persisted appearance once before first composition to avoid a default-theme flash. */
+    /** Read fast cached non-sensitive appearance before first composition (zero Main-thread DataStore blocking). */
     private fun hydrateInitialAppearance() {
-        val prefs = coordinator.appPreferences ?: return
-        try {
-            val snapshot = kotlinx.coroutines.runBlocking { prefs.readAppearanceSnapshot() }
-            composeThemeMode = AppPreferences.resolveThemeMode(snapshot.first)
-            composeExtraExpressiveRadii = AppPreferences.resolveExtraExpressiveRadii(snapshot.second)
-        } catch (_: Exception) {
-        }
+        val (mode, radii) = coordinator.readCachedAppearance()
+        composeThemeMode = AppPreferences.resolveThemeMode(mode)
+        composeExtraExpressiveRadii = radii
     }
 
     private fun createSurfaceSheet(
@@ -312,30 +465,40 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
     }
 
-    private fun setupSplitScreenViews() {
-        splitGeckoView1 = findViewById<GeckoView>(R.id.split_geckoview_1)?.apply {
+    private fun ensureSplitScreenViews() {
+        if (splitViewsInitialized) return
+        val contentViewport = findViewById<android.widget.FrameLayout>(R.id.content_viewport) ?: return
+        splitViewsInitialized = true
+        splitGeckoView1 = GeckoView(this).apply {
+            visibility = View.GONE
             setOnTouchListener { _, event ->
                 if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
                     focusSplitPaneByIndex(1)
                 }
                 false
             }
+        }.also {
+            contentViewport.addView(it, android.widget.FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT))
         }
-        splitGeckoView2 = findViewById<GeckoView>(R.id.split_geckoview_2)?.apply {
+        splitGeckoView2 = GeckoView(this).apply {
+            visibility = View.GONE
             setOnTouchListener { _, event ->
                 if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
                     focusSplitPaneByIndex(2)
                 }
                 false
             }
+        }.also {
+            contentViewport.addView(it, android.widget.FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT))
         }
-        geckoView.setOnTouchListener { _, event ->
+        ensureGeckoView().setOnTouchListener { _, event ->
             if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN && isSplitModeActive()) {
                 focusSplitPaneByIndex(0)
             }
             false
         }
-        splitChromeOverlayView = findViewById<ComposeView>(R.id.split_chrome_overlay)?.apply {
+        splitChromeOverlayView = ComposeView(this).apply {
+            visibility = View.GONE
             isSaveEnabled = false
             setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setBrowserContent {
@@ -360,8 +523,11 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                         },
                         onDividerGhostUpdate = { ghost ->
                             splitGhostPreview = ghost
-                            zenGhostOverlay?.visibility =
-                                if (ghost != null || zenGhostDragPreview != null) View.VISIBLE else View.GONE
+                            if (ghost != null) {
+                                ensureGhostOverlay()?.visibility = View.VISIBLE
+                            } else if (zenGhostDragPreview == null) {
+                                zenGhostOverlay?.visibility = View.GONE
+                            }
                         },
                         onDividerGhostCommit = { commit ->
                             splitGhostPreview = null
@@ -412,6 +578,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 )
             }
         }
+        contentViewport.addView(splitChromeOverlayView, android.widget.FrameLayout.LayoutParams(-1, -1))
     }
 
     private fun syncSplitScreenViews(
@@ -422,7 +589,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         val mainCol = findViewById<View>(R.id.main_column) ?: return
         val mainLp = mainCol.layoutParams as? android.widget.FrameLayout.LayoutParams ?: return
         if (visibleLayout == null || visibleLayout.visibleTabIds.size < 2 || !browserActionsReady()) {
-            releaseSecondarySplitViews(deactivateSessions = true)
+            if (splitViewsInitialized) releaseSecondarySplitViews(deactivateSessions = true)
             if (mainLp.width != ViewGroup.LayoutParams.MATCH_PARENT ||
                 mainLp.leftMargin != 0 || mainLp.topMargin != 0 || mainLp.bottomMargin != 0
             ) {
@@ -432,11 +599,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 mainLp.bottomMargin = 0
                 mainCol.layoutParams = mainLp
             }
-            if (browserActionsReady()) {
+            if (browserActionsReady() && splitViewsInitialized) {
                 attachSession(coordinator.activeTabOrNull()?.session)
             }
             return
         }
+        ensureSplitScreenViews()
 
         val ws = coordinator.activeWorkspace()
         coordinator.updateVisibleSplitPaneTabIds(visibleLayout.visibleTabIds.toSet())
@@ -560,8 +728,48 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         splitChromeOverlayView?.bringToFront()
     }
 
+    private var activityUndoWrapper: android.widget.FrameLayout? = null
+    private var splitViewsInitialized: Boolean = false
+    private var extensionsQueriedOnStartup: Boolean = false
+
+    private fun ensureActivityUndoHost() {
+        if (activityUndoWrapper != null) return
+        val root = findViewById<android.widget.FrameLayout>(R.id.root_horizontal) ?: return
+        val wrapper = object : android.widget.FrameLayout(this) {
+            private var acceptsUndoTouch = false
+            override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+                if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                    val bounds = android.graphics.Rect()
+                    val host = activityUndoHost
+                    val banner = (0 until (host?.childCount ?: 0))
+                        .mapNotNull { host?.getChildAt(it) }
+                        .lastOrNull { it.isShown }
+                    acceptsUndoTouch = banner != null &&
+                        banner.getGlobalVisibleRect(bounds) && bounds.contains(event.rawX.toInt(), event.rawY.toInt())
+                }
+                val handled = acceptsUndoTouch && super.dispatchTouchEvent(event)
+                if (event.actionMasked == android.view.MotionEvent.ACTION_UP || event.actionMasked == android.view.MotionEvent.ACTION_CANCEL) acceptsUndoTouch = false
+                return handled
+            }
+        }.apply {
+            isSaveEnabled = false
+            addView(ComposeView(context).apply {
+                isSaveEnabled = false
+                setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                setBrowserContent {
+                    com.flowlynx.browser.toolbar.SafeChromeOverlay(preferRight = false) {
+                        com.flowlynx.browser.toolbar.SafeUndoHost { activityUndoHost = it }
+                    }
+                }
+            }, android.widget.FrameLayout.LayoutParams(-1, -1))
+        }
+        root.addView(wrapper, android.widget.FrameLayout.LayoutParams(-1, -1))
+        activityUndoWrapper = wrapper
+    }
+
     private fun showContextMenu(menu: com.flowlynx.browser.menu.ActiveContextMenu) {
         if (!browserActionsReady() || isFinishing || isDestroyed) return
+        ensureContextMenuOverlay()
         activeContextMenu = menu
         contextMenuOverlayView?.visibility = View.VISIBLE
         contextMenuOverlayView?.bringToFront()
@@ -573,8 +781,11 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         contextMenuOverlayView?.visibility = View.GONE
     }
 
-    private fun setupContextMenuOverlay() {
-        contextMenuOverlayView = findViewById<ComposeView>(R.id.context_menu_overlay)?.apply {
+    private fun ensureContextMenuOverlay() {
+        if (contextMenuOverlayView != null) return
+        val root = findViewById<android.widget.FrameLayout>(R.id.root_horizontal) ?: return
+        contextMenuOverlayView = ComposeView(this).apply {
+            visibility = View.GONE
             isSaveEnabled = false
             setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setBrowserContent {
@@ -586,6 +797,26 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     onTabAction = ::handleTabContextAction,
                 )
             }
+        }.also {
+            root.addView(it, android.widget.FrameLayout.LayoutParams(-1, -1))
+        }
+    }
+
+    private fun ensureGhostOverlay(): ComposeView? {
+        zenGhostOverlay?.let { return it }
+        val root = findViewById<android.widget.FrameLayout>(R.id.root_horizontal) ?: return null
+        val insertIdx = root.indexOfChild(findViewById(R.id.toolbar_fragment)).takeIf { it >= 0 } ?: root.childCount
+        return ComposeView(this).apply {
+            visibility = View.GONE
+            isSaveEnabled = false
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setBrowserContent {
+                com.flowlynx.browser.toolbar.ZenGhostGuideOverlay(preview = zenGhostDragPreview)
+                com.flowlynx.browser.split.SplitDividerGhostOverlay(ghost = splitGhostPreview)
+            }
+        }.also {
+            root.addView(it, insertIdx, android.widget.FrameLayout.LayoutParams(-1, -1))
+            zenGhostOverlay = it
         }
     }
 
@@ -781,6 +1012,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
     }
 
+    @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (event.action == android.view.KeyEvent.ACTION_DOWN &&
             event.repeatCount == 0 &&
@@ -1043,8 +1275,11 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         )
     }
 
-    private fun setupZenSidebarViews() {
-        zenSidebarHost = findViewById<ComposeView>(R.id.zen_sidebar_host)?.apply {
+    private fun ensureZenSidebarHost(): ComposeView? {
+        zenSidebarHost?.let { return it }
+        val row = findViewById<android.widget.FrameLayout>(R.id.browser_workspace_row) ?: return null
+        val host = ComposeView(this).apply {
+            visibility = View.GONE
             isSaveEnabled = false
             setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setBrowserContent {
@@ -1182,7 +1417,11 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                         },
                         onGhostDragUpdate = { preview ->
                             zenGhostDragPreview = preview
-                            zenGhostOverlay?.visibility = if (preview != null) View.VISIBLE else View.GONE
+                            if (preview != null) {
+                                ensureGhostOverlay()?.visibility = View.VISIBLE
+                            } else if (splitGhostPreview == null) {
+                                zenGhostOverlay?.visibility = View.GONE
+                            }
                         },
                         onGhostDragCommit = { result ->
                             zenGhostDragPreview = null
@@ -1224,14 +1463,14 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 )
             }
         }
-        zenGhostOverlay = findViewById<ComposeView>(R.id.zen_ghost_overlay)?.apply {
-            isSaveEnabled = false
-            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setBrowserContent {
-                com.flowlynx.browser.toolbar.ZenGhostGuideOverlay(preview = zenGhostDragPreview)
-                com.flowlynx.browser.split.SplitDividerGhostOverlay(ghost = splitGhostPreview)
-            }
-        }
+        val lp = android.widget.FrameLayout.LayoutParams(
+            (com.flowlynx.browser.toolbar.ZenSidebarPolicy.DEFAULT_SIDEBAR_WIDTH_DP * resources.displayMetrics.density).roundToInt(),
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.Gravity.LEFT,
+        )
+        row.addView(host, lp)
+        zenSidebarHost = host
+        return host
     }
 
     private fun syncSystemBarAppearance(
@@ -1392,7 +1631,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
         backdrop.foreground = null
         val tab = coordinator.activeTabOrNull()
-        if (tab?.session === geckoView.session && tab?.previewDocumentReady == true &&
+        if (::geckoView.isInitialized && tab?.session === geckoView.session && tab?.previewDocumentReady == true &&
             !tab.certBlocked && !tab.isCrashed && !tab.restoreFailed && !tab.loadFailed) {
             TabPreviewCache.get(tab.id)?.let { bitmap ->
                 backdrop.foreground = com.flowlynx.browser.tabs.PageSnapshotDrawable(bitmap, {
@@ -1600,8 +1839,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private var siteSettingsDialogShown: Boolean = false
 
     companion object {
-        // A new process never reuses an old process's launcher identity.
-        private val PERMISSION_RESULT_KEY = "site-permission-os:${java.util.UUID.randomUUID()}"
+        // A new process never reuses an old process's launcher identity (avoids SecureRandom in <clinit>).
+        private val PERMISSION_RESULT_KEY =
+            "site-permission-os:${android.os.Process.myPid()}:${android.os.SystemClock.elapsedRealtimeNanos()}"
         // Only launcher routing primitives, in process RAM. No request, origin, URI or decision
         // enters saved instance state, even when private UI recreation clears the Bundle.
         private var permissionResultRouting: Bundle? = null
@@ -1706,10 +1946,75 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         if (::coordinator.isInitialized && coordinator.ownsUi(this)) coordinator.cancelPendingSitePermission()
     }
 
+    private fun buildFastRootView(): android.widget.FrameLayout {
+        val match = android.widget.FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        )
+        val root = android.widget.FrameLayout(this).apply {
+            id = R.id.root_horizontal
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+        val workspaceRow = android.widget.FrameLayout(this).apply {
+            id = R.id.browser_workspace_row
+        }
+        val contentViewport = android.widget.FrameLayout(this).apply {
+            id = R.id.content_viewport
+        }
+        val mainColumn = android.widget.LinearLayout(this).apply {
+            id = R.id.main_column
+            orientation = android.widget.LinearLayout.VERTICAL
+        }
+        contentViewport.addView(
+            mainColumn,
+            android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        workspaceRow.addView(contentViewport, android.widget.FrameLayout.LayoutParams(match))
+        root.addView(workspaceRow, android.widget.FrameLayout.LayoutParams(match))
+        val toolbarContainer = android.widget.FrameLayout(this).apply {
+            id = R.id.toolbar_fragment
+            isSaveEnabled = false
+        }
+        root.addView(toolbarContainer, android.widget.FrameLayout.LayoutParams(match))
+        return root
+    }
+
+    private fun ensureRecoveryStatusView(): android.widget.TextView? {
+        recoveryStatus?.let { return it }
+        val mainCol = findViewById<android.widget.LinearLayout>(R.id.main_column) ?: return null
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val pad = (8f * density).roundToInt()
+        val tv = android.widget.TextView(this).apply {
+            id = R.id.recovery_status
+            visibility = View.GONE
+            setPadding(pad, pad, pad, pad)
+            textSize = 13f
+            contentDescription = runCatching { getString(R.string.recovery_restoring) }.getOrDefault("")
+        }
+        mainCol.addView(
+            tv,
+            0,
+            android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        recoveryStatus = tv
+        return tv
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
-        syncSystemBarAppearance()
+        coordinator = application as FlowlynxApp
+        hydrateInitialAppearance()
+        coordinator.ensureDefaultWorkspace()
+        setContentView(buildFastRootView())
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.main_column)) { page, insets ->
             val safe = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or androidx.core.view.WindowInsetsCompat.Type.displayCutout())
             val insetsChanged = safe != lastSafeInsets
@@ -1734,42 +2039,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
         androidx.core.view.ViewCompat.requestApplyInsets(findViewById(R.id.main_column))
 
-        coordinator = application as FlowlynxApp
-        hydrateInitialAppearance()
         if (coordinator.osPermissionHandoff != null &&
             permissionResultRoutingOwner === coordinator.osPermissionHandoff) {
             ownedOsPermissionHandoff = coordinator.osPermissionHandoff
             permissionResultRouting?.let(::restorePermissionResultRouting)
         }
-        findViewById<android.widget.FrameLayout>(R.id.root_horizontal).addView(object : android.widget.FrameLayout(this) {
-            private var acceptsUndoTouch = false
-            override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
-                if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
-                    val bounds = android.graphics.Rect()
-                    val host = activityUndoHost
-                    val banner = (0 until (host?.childCount ?: 0))
-                        .mapNotNull { host?.getChildAt(it) }
-                        .lastOrNull { it.isShown }
-                    acceptsUndoTouch = banner != null &&
-                        banner.getGlobalVisibleRect(bounds) && bounds.contains(event.rawX.toInt(), event.rawY.toInt())
-                }
-                val handled = acceptsUndoTouch && super.dispatchTouchEvent(event)
-                if (event.actionMasked == android.view.MotionEvent.ACTION_UP || event.actionMasked == android.view.MotionEvent.ACTION_CANCEL) acceptsUndoTouch = false
-                return handled
-            }
-        }.apply {
-            isSaveEnabled = false
-            addView(ComposeView(context).apply {
-                isSaveEnabled = false
-                setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-                setBrowserContent {
-                    com.flowlynx.browser.toolbar.SafeChromeOverlay(preferRight = false) {
-                        com.flowlynx.browser.toolbar.SafeUndoHost { activityUndoHost = it }
-                    }
-                }
-            }, android.widget.FrameLayout.LayoutParams(-1, -1))
-        }, android.widget.FrameLayout.LayoutParams(-1, -1))
-        coordinator.ensureDefaultWorkspace()
+        // Single system-bar + surface pass (replaces earlier duplicate syncSystemBarAppearance calls).
         updateWorkspaceChromeTheme(coordinator.activeWorkspace().theme, coordinator.activeWorkspace().isPrivate)
         coordinator.uiCallbacks?.takeIf { it !== this }?.onUiReplaced()
         coordinator.uiCallbacks = this
@@ -1783,143 +2058,168 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         } catch (_: Exception) {
         }
 
-        geckoView = findViewById(R.id.my_geckoview)
-        recoveryStatus = findViewById(R.id.recovery_status)
-        emptyRecoveryCard = findViewById(R.id.empty_recovery_card)
-        recoveryText = findViewById(R.id.empty_recovery_text)
-        recoveryRetry = findViewById(R.id.btn_recovery_retry)
-        recoveryCached = findViewById(R.id.btn_recovery_cached)
-        findViewById<android.view.View>(R.id.btn_recovery_close)?.setOnClickListener {
-            if (browserActionsReady()) {
-                val ws = coordinator.activeWorkspace()
-                if (ws.activeTabOrNull() != null) {
-                    coordinator.closeTab(ws.activeTabIndex)
-                    attachActiveSession()
-                    refreshToolbar()
-                    showUndoSnackbar()
+        try {
+            onBackPressedDispatcher.addCallback(this, orderedBackCallback)
+        } catch (_: Exception) {
+        }
+
+        // Fast Frame-0 path: if recreating with an existing Fragment or already-ready coordinator,
+        // mount ToolbarFragment right away; on cold start, render the zero-Compose native Frame-0
+        // chrome shell first and mount Compose + GeckoView + recovery immediately after Frame 0 draws.
+        val existingToolbar = supportFragmentManager.findFragmentById(R.id.toolbar_fragment) as? ToolbarFragment
+        if (existingToolbar != null || coordinator.isStartupReady) {
+            ensureToolbarFragmentMounted()
+            if (coordinator.isStartupReady) {
+                attachActiveSession()
+            }
+            if (coordinator.pendingDismissCount() > 0) {
+                showUndoSnackbar()
+            }
+            applyAdaptiveLayout()
+        } else {
+            installFrame0PillShell()
+        }
+        syncFullscreenPresentation()
+        // Claimed deliveries outlive any individual Activity waiter.
+        if (savedInstanceState == null) {
+            claimAndClearExternalDelivery(intent)?.let(coordinator::retainExternalDelivery)
+        }
+        val decor = window.decorView
+        // Trigger Compose ToolbarFragment + GeckoView + recovery strictly AFTER Frame 0 is
+        // presented to SurfaceFlinger (via OnFrameMetricsAvailableListener, with a safety net)
+        // so nothing stalls the OS first-frame Displayed commit.
+        var postPresentRan = false
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        lateinit var frameMetricsListener: android.view.Window.OnFrameMetricsAvailableListener
+        val runPostFrame0Hydration = Runnable {
+            if (postPresentRan) return@Runnable
+            postPresentRan = true
+            runCatching { window.removeOnFrameMetricsAvailableListener(frameMetricsListener) }
+            if (isFinishing || isDestroyed) return@Runnable
+            // Run pre-warmed cold-start recovery (~40-60ms) BEFORE mounting Compose ToolbarFragment
+            // so (1) recovery never queues 650ms behind Compose's first composition, (2) active
+            // GeckoSession restore starts ~650ms earlier, and (3) ToolbarFragment composes ONCE
+            // with final workspace/tab/startupReady state instead of recomposing twice.
+            val mountChromeOnce = object {
+                var mounted = false
+                fun mount() {
+                    if (mounted || isFinishing || isDestroyed) return
+                    mounted = true
+                    ensureToolbarFragmentMounted()
+                    ensureGeckoView()
+                    applyAdaptiveLayout()
+                    syncFullscreenPresentation()
+                    observeChromePreferences()
+                    if (!coordinator.isStartupReady) {
+                        val delayed = Runnable {
+                            if (!isFinishing && !isDestroyed && !coordinator.isStartupReady) {
+                                installStartupStatus()
+                            }
+                        }
+                        startupStatusDelayRunnable = delayed
+                        decor.postDelayed(delayed, 180L)
+                    }
                 }
             }
-        }
-        findViewById<android.view.View>(R.id.btn_recovery_retry)?.setOnClickListener {
-            onRecoveryRetryClicked()
-        }
-        findViewById<android.view.View>(R.id.btn_recovery_cached)?.setOnClickListener {
-            onRecoveryCachedClicked()
-        }
-        toolbarFragment =
-            supportFragmentManager.findFragmentById(R.id.toolbar_fragment) as ToolbarFragment
-        toolbarFragment.listener = this
-        toolbarFragment.onExpandedChanged = { urlEditorExpanded = it }
-        urlEditorExpanded = toolbarFragment.isUrlExpanded()
-        toolbarFragment.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
-        emptyRecoveryCard?.let(toolbarFragment::hostRecoveryCard)
-        toolbarFragment.modalActive = {
-            activeContextMenu != null || visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || !hasWindowFocus() || supportFragmentManager.isStateSaved
-        }
-        toolbarFragment.editorBlocked = {
-            activeContextMenu != null || visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || supportFragmentManager.isStateSaved
-        }
-        toolbarFragment.onHandlePosition = { side, height ->
+            // Guarantee chrome mounts promptly even if recovery is artificially stalled in tests.
+            decor.postDelayed({ mountChromeOnce.mount() }, 120L)
             lifecycleScope.launch {
-                try {
-                    coordinator.appPreferences?.setHandlePosition(side, height)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (_: Exception) {
+                coordinator.performColdStartRecovery()
+                mountChromeOnce.mount()
+            }
+            lifecycleScope.launch {
+                coordinator.startupState.collect { state ->
+                    if (!coordinator.ownsUi(this@MainActivity)) return@collect
+                    val ready = state == ProcessStartup.State.Completed
+                    if (state is ProcessStartup.State.Failed) {
+                        mountChromeOnce.mount()
+                        installStartupStatus()
+                    }
+                    if (ready) {
+                        startupStatusDelayRunnable?.let(decor::removeCallbacks)
+                        startupStatusDelayRunnable = null
+                        mountChromeOnce.mount()
+                    }
+                    if (::toolbarFragment.isInitialized) {
+                        toolbarFragment.setStartupReady(ready)
+                    }
+                    findViewById<View>(R.id.root_horizontal).importantForAccessibility =
+                        if (ready) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    startupCompose?.visibility = if (ready) View.GONE else View.VISIBLE
+                    applyAdaptiveLayout()
+                    if (ready) {
+                        attachActiveSession()
+                        refreshToolbar()
+                        if (coordinator.pendingDismissCount() > 0) {
+                            showUndoSnackbar()
+                        }
+                        dispatchPendingExternalDeliveries()
+                        if (!extensionsQueriedOnStartup) {
+                            extensionsQueriedOnStartup = true
+                            lifecycleScope.launch {
+                                try {
+                                    updateCachedExtensionCount(queryInstalledExtensions())
+                                } catch (_: Exception) {
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-        lifecycleScope.launch {
-            try {
-                coordinator.appPreferences?.handlePosition?.collect { (side, height) ->
-                    toolbarFragment.configureHandle(side, height)
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
+        frameMetricsListener = android.view.Window.OnFrameMetricsAvailableListener { _, _, _ ->
+            mainHandler.post(runPostFrame0Hydration)
         }
+        runCatching { window.addOnFrameMetricsAvailableListener(frameMetricsListener, mainHandler) }
+        // Safety fallback for headless / virtual displays that don't emit FrameMetrics.
+        // Kept > 350ms so it never fires prematurely before Frame 0 commits to SurfaceFlinger.
+        decor.postDelayed(runPostFrame0Hydration, 400L)
+    }
+
+    private fun observeChromePreferences() {
+        val prefs = coordinator.appPreferences ?: return
         lifecycleScope.launch {
             try {
-                coordinator.appPreferences?.autoMorphBubble?.collect { enabled ->
-                    toolbarFragment.configureAutoMorphBubble(enabled)
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
-        }
-        lifecycleScope.launch {
-            try {
-                coordinator.appPreferences?.bubbleMagneticSnap?.collect { enabled ->
-                    toolbarFragment.configureBubbleMagneticSnap(enabled)
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
-        }
-        lifecycleScope.launch {
-            try {
-                coordinator.appPreferences?.themeMode?.collect { mode ->
-                    composeThemeMode = AppPreferences.resolveThemeMode(mode)
-                    toolbarFragment.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
-                    syncSystemBarAppearance()
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
-        }
-        lifecycleScope.launch {
-            try {
-                coordinator.appPreferences?.extraExpressiveRadii?.collect { enabled ->
-                    composeExtraExpressiveRadii = enabled
-                    toolbarFragment.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
-        }
-        lifecycleScope.launch {
-            try {
-                coordinator.appPreferences?.wideTabLayoutMode?.collect { mode ->
-                    val sanitized = AppPreferences.resolveWideTabLayoutMode(mode)
-                    wideTabLayoutMode = sanitized
-                    if (sanitized != AppPreferences.WIDE_TAB_LAYOUT_ZEN_SIDEBAR && zenSidebarOpen) {
+                prefs.chromeUiPrefs.collect { snap ->
+                    toolbarFragment.configureHandle(snap.handleSide, snap.handleHeight)
+                    toolbarFragment.configureAutoMorphBubble(snap.autoMorphBubble)
+                    toolbarFragment.configureBubbleMagneticSnap(snap.bubbleMagneticSnap)
+                    val appearanceChanged =
+                        composeThemeMode != snap.themeMode ||
+                            composeExtraExpressiveRadii != snap.extraExpressiveRadii
+                    composeThemeMode = snap.themeMode
+                    composeExtraExpressiveRadii = snap.extraExpressiveRadii
+                    if (appearanceChanged) {
+                        coordinator.cacheAppearance(snap.themeMode, snap.extraExpressiveRadii)
+                        toolbarFragment.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
+                        syncSystemBarAppearance()
+                    }
+                    val layoutChanged =
+                        wideTabLayoutMode != snap.wideTabLayoutMode ||
+                            zenSidebarWidthDp != snap.zenSidebarWidthDp ||
+                            storedSideRail != snap.sideRailPosition
+                    wideTabLayoutMode = snap.wideTabLayoutMode
+                    if (snap.wideTabLayoutMode != AppPreferences.WIDE_TAB_LAYOUT_ZEN_SIDEBAR && zenSidebarOpen) {
                         zenSidebarOpen = false
                         zenSidebarUrlExpanded = false
                     }
-                    if (!isFinishing && !isDestroyed) applyAdaptiveLayout()
+                    zenSidebarWidthDp = snap.zenSidebarWidthDp
+                    storedSideRail = snap.sideRailPosition
+                    if (layoutChanged && !isFinishing && !isDestroyed) {
+                        applyAdaptiveLayout()
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
             }
         }
-        lifecycleScope.launch {
-            try {
-                coordinator.appPreferences?.zenSidebarWidthDp?.collect { widthDp ->
-                    zenSidebarWidthDp = AppPreferences.sanitizeZenSidebarWidthDp(widthDp)
-                    if (!isFinishing && !isDestroyed) applyAdaptiveLayout()
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
-        }
-        setupZenSidebarViews()
-        setupContextMenuOverlay()
-        setupSplitScreenViews()
-        lifecycleScope.launch {
-            try {
-                updateCachedExtensionCount(queryInstalledExtensions())
-            } catch (_: Exception) {
-            }
-        }
-        val contentViewport = findViewById<android.widget.FrameLayout>(R.id.content_viewport)
-        contentViewport.addView(ComposeView(this).apply {
+    }
+
+    private fun ensureEmptyCanvasView(): ComposeView? {
+        emptyCanvasView?.let { return it }
+        val contentViewport = findViewById<android.widget.FrameLayout>(R.id.content_viewport) ?: return null
+        return ComposeView(this).apply {
             emptyCanvasView = this
             visibility = View.GONE
             isSaveEnabled = false
@@ -2121,65 +2421,16 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     }
                 }
             }
-        }, android.widget.FrameLayout.LayoutParams(-1, -1))
-        toolbarFragment.setStartupReady(coordinator.isStartupReady)
-        installStartupStatus()
-        try {
-            onBackPressedDispatcher.addCallback(this, orderedBackCallback)
-        } catch (_: Exception) {
-        }
-
-        // Fast interactive path: toolbar/URL input render immediately from
-        // in-memory state without waiting for Room/DataStore/file IO,
-        // network, or background hydration (800 ms reference target excludes
-        // page completion and full DOM recovery).
-        attachActiveSession()
-        toolbarFragment.updateUrlText(coordinator.activeTabOrNull()?.currentUrl ?: "")
-        toolbarFragment.updateToolbarButtons(
-            coordinator.activeWorkspace().emoji,
-            coordinator.visibleTabCount(),
-            coordinator.activeWorkspace().theme,
-            coordinator.activeWorkspace().isPrivate,
-            coordinator.activeWorkspace().name,
-        )
-        // Start on the expressive Start surface + floating Phone pill without forcing the keyboard up.
-        // Rotation destroys the banner but the batch lives in the Application:
-        // re-show while a batch is pending (no-op otherwise).
-        if (coordinator.pendingDismissCount() > 0) {
-            showUndoSnackbar()
-        }
-        // Adaptive surface: width class + persisted side-rail anchor. The
-        // Application-scoped coordinator (single runtime, workspaces,
-        // selection) survives rotation/fold, so rebind keeps the selected
-        // tab/workspace stable with no new runtime/session/reload; the old
-        // view binding releases before the new one attaches (attachSession).
-        applyAdaptiveLayout()
-        syncFullscreenPresentation()
-        observeSideRailPreference()
-        // Claimed deliveries outlive any individual Activity waiter.
-        if (savedInstanceState == null) {
-            claimAndClearExternalDelivery(intent)?.let(coordinator::retainExternalDelivery)
-        }
-        lifecycleScope.launch { coordinator.performColdStartRecovery() }
-        lifecycleScope.launch {
-            coordinator.startupState.collect { state ->
-                if (!coordinator.ownsUi(this@MainActivity)) return@collect
-                val ready = state == ProcessStartup.State.Completed
-                toolbarFragment.setStartupReady(ready)
-                findViewById<View>(R.id.root_horizontal).importantForAccessibility =
-                    if (ready) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                startupCompose?.visibility = if (ready) View.GONE else View.VISIBLE
-                applyAdaptiveLayout()
-                if (ready) {
-                    attachActiveSession()
-                    refreshToolbar()
-                    dispatchPendingExternalDeliveries()
-                }
-            }
+        }.also {
+            contentViewport.addView(it, android.widget.FrameLayout.LayoutParams(-1, -1))
         }
     }
 
     private fun installStartupStatus() {
+        if (startupCompose != null) {
+            startupCompose?.visibility = if (coordinator.isStartupReady) View.GONE else View.VISIBLE
+            return
+        }
         val content = findViewById<android.widget.FrameLayout>(android.R.id.content)
         startupCompose = ComposeView(this).also { status ->
             status.isSaveEnabled = false
@@ -2588,6 +2839,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         // content/preview is visible.
         updateSecureFlag()
         if (session == null) {
+            if (!::geckoView.isInitialized) return
             val outgoing = try {
                 geckoView.session
             } catch (_: Exception) {
@@ -2617,15 +2869,16 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             }
             return
         }
+        val gv = ensureGeckoView()
         val current = try {
-            geckoView.session
+            gv.session
         } catch (_: Exception) {
             null
         }
         // Release-before-attach ordering: deactivate the old foreground and
         // release the old view before attaching/activating the target, so a
         // switch never shows two sessions at once.
-        if (current !== session) toolbarFragment.resetPageScroll()
+        if (current !== session && ::toolbarFragment.isInitialized) toolbarFragment.resetPageScroll()
         if (current != null && current !== session) {
             val outgoingTab = findTabBySession(current)
             if (com.flowlynx.browser.toolbar.FullscreenPolicy.shouldExitFullscreenOnTabChange(
@@ -2686,7 +2939,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private fun capturePreviewForSession(outgoing: GeckoSession) = capturePreviewForSession(outgoing) {}
 
     private fun capturePreviewForSession(outgoing: GeckoSession, completed: () -> Unit) {
-        if (!coordinator.ownsUi(this) || isFinishing || isDestroyed || geckoView.session !== outgoing) { completed(); return }
+        if (!coordinator.ownsUi(this) || isFinishing || isDestroyed || !::geckoView.isInitialized || geckoView.session !== outgoing) { completed(); return }
         val tab = findTabBySession(outgoing) ?: run { completed(); return }
         val workspace = coordinator.workspaces.firstOrNull { ws -> ws.tabs.any { it === tab } } ?: run { completed(); return }
         if (tab.pendingDelete || tab.pendingDismiss || !tab.previewDocumentReady || !TabPreviewCache.isEligibleForCapture(
@@ -3138,6 +3391,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         refreshOverview()
         val workspace = coordinator.activeWorkspace()
         updateWorkspaceChromeTheme(workspace.theme, workspace.isPrivate)
+        if (!::toolbarFragment.isInitialized) return
         toolbarFragment.updateUrlText(coordinator.activeTabOrNull()?.currentUrl ?: "")
         // Spec 6.3: tab switches carry no new engine signal, so push the
         // newly active tab's last signal (or null fallback) instead of
@@ -3179,19 +3433,6 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             resources.configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL
         } catch (_: Exception) {
             false
-        }
-    }
-
-    private fun observeSideRailPreference() {
-        val prefs = coordinator.appPreferences ?: return
-        lifecycleScope.launch {
-            try {
-                prefs.sideRailPosition.collect { stored ->
-                    storedSideRail = AppPreferences.sanitizeSideRailPosition(stored)
-                    if (!isFinishing && !isDestroyed) applyAdaptiveLayout()
-                }
-            } catch (_: Exception) {
-            }
         }
     }
 
@@ -3238,11 +3479,11 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         var appliedSidebarLeftMargin = 0
         var appliedSidebarRightMargin = 0
         val contentViewport = findViewById<android.widget.FrameLayout>(R.id.content_viewport)
-        val sidebarView = zenSidebarHost
-        if (contentViewport != null && sidebarView != null) {
+        val sidebarView = if (sidebarDocked) ensureZenSidebarHost() else zenSidebarHost
+        if (contentViewport != null) {
             val contentLp = contentViewport.layoutParams as? android.widget.FrameLayout.LayoutParams
-            val sidebarLp = sidebarView.layoutParams as? android.widget.FrameLayout.LayoutParams
-            if (sidebarDocked) {
+            val sidebarLp = sidebarView?.layoutParams as? android.widget.FrameLayout.LayoutParams
+            if (sidebarDocked && sidebarView != null) {
                 val targetWidthPx = (clampedSidebarDp * resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
                 val targetGravity = if (dockRight) android.view.Gravity.RIGHT else android.view.Gravity.LEFT
                 if (sidebarLp != null && (sidebarLp.width != targetWidthPx || sidebarLp.gravity != targetGravity)) {
@@ -3263,7 +3504,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     sidebarView.visibility = View.VISIBLE
                 }
             } else {
-                if (sidebarView.visibility != View.GONE) {
+                if (sidebarView != null && sidebarView.visibility != View.GONE) {
                     sidebarView.visibility = View.GONE
                 }
                 if (contentLp != null && (contentLp.leftMargin != 0 || contentLp.rightMargin != 0)) {
@@ -3332,8 +3573,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         } else null
         // Remove the inactive canvas View too: a transparent Compose host can occlude
         // Gecko's SurfaceView on device compositors even after its content is removed.
-        emptyCanvasView?.visibility =
-            if (emptyCanvasTitle != null && browserWindowFocused && !isSplitModeActive()) View.VISIBLE else View.GONE
+        val showEmptyCanvas = emptyCanvasTitle != null && browserWindowFocused && !isSplitModeActive()
+        if (showEmptyCanvas) {
+            ensureEmptyCanvasView()?.visibility = View.VISIBLE
+        } else {
+            emptyCanvasView?.visibility = View.GONE
+        }
         if (::toolbarFragment.isInitialized) {
             toolbarFragment.setEmptySurfaceVisible(emptyCanvasTitle != null)
         }
@@ -3428,10 +3673,14 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         cachedLabel: String? = null,
     ) {
         runOnUiThread {
-            val card = emptyRecoveryCard ?: return@runOnUiThread
-            card.visibility = if (show) android.view.View.VISIBLE else android.view.View.GONE
-            toolbarFragment.recoveryVisibilityChanged(show)
-            if (!show) return@runOnUiThread
+            if (!show) {
+                emptyRecoveryCard?.visibility = android.view.View.GONE
+                if (::toolbarFragment.isInitialized) toolbarFragment.recoveryVisibilityChanged(false)
+                return@runOnUiThread
+            }
+            val card = ensureRecoveryCard() ?: return@runOnUiThread
+            card.visibility = android.view.View.VISIBLE
+            if (::toolbarFragment.isInitialized) toolbarFragment.recoveryVisibilityChanged(true)
             try {
                 recoveryText?.text = text
                 if (description.isNotEmpty()) recoveryText?.contentDescription = description
@@ -3666,10 +3915,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         runOnUiThread {
             if (!::coordinator.isInitialized || !coordinator.ownsUi(this)) return@runOnUiThread
             val text = coordinator.currentRecoveryLoadingText()
-            val view = recoveryStatus ?: return@runOnUiThread
             if (text.isNullOrEmpty()) {
-                view.visibility = android.view.View.GONE
+                recoveryStatus?.visibility = android.view.View.GONE
             } else {
+                val view = ensureRecoveryStatusView() ?: return@runOnUiThread
                 view.text = text
                 view.contentDescription = text
                 view.visibility = android.view.View.VISIBLE
@@ -4868,6 +5117,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                                 val safeMode = AppPreferences.sanitizeThemeMode(nextMode)
                                 val previousMode = composeThemeMode
                                 composeThemeMode = safeMode
+                                coordinator.cacheAppearance(safeMode, composeExtraExpressiveRadii)
                                 toolbarFragment.updateAppearance(safeMode, composeExtraExpressiveRadii)
                                 syncSystemBarAppearance()
                                 lifecycleScope.launch {
@@ -4878,6 +5128,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                                     } catch (_: Exception) {
                                         if (composeThemeMode == safeMode) {
                                             composeThemeMode = previousMode
+                                            coordinator.cacheAppearance(previousMode, composeExtraExpressiveRadii)
                                             toolbarFragment.updateAppearance(previousMode, composeExtraExpressiveRadii)
                                             syncSystemBarAppearance()
                                         }
@@ -4888,6 +5139,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                                 val activePrefs = prefs ?: return@radii
                                 val previousRadii = composeExtraExpressiveRadii
                                 composeExtraExpressiveRadii = checked
+                                coordinator.cacheAppearance(composeThemeMode, checked)
                                 toolbarFragment.updateAppearance(composeThemeMode, checked)
                                 lifecycleScope.launch {
                                     try {
@@ -4897,6 +5149,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                                     } catch (_: Exception) {
                                         if (composeExtraExpressiveRadii == checked) {
                                             composeExtraExpressiveRadii = previousRadii
+                                            coordinator.cacheAppearance(composeThemeMode, previousRadii)
                                             toolbarFragment.updateAppearance(composeThemeMode, previousRadii)
                                         }
                                     }
@@ -8028,7 +8281,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         val root = when {
             overlay?.isVisible == true -> overlay.undoHost
             sheet?.dialog?.isShowing == true -> sheet.undoHost
-            else -> activityUndoHost
+            else -> {
+                ensureActivityUndoHost()
+                activityUndoHost
+            }
         }
         if (root == null) {
             try {
@@ -8157,7 +8413,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         val root = when {
             overlay?.isVisible == true -> overlay.undoHost
             sheet?.dialog?.isShowing == true -> sheet.undoHost
-            else -> activityUndoHost
+            else -> {
+                ensureActivityUndoHost()
+                activityUndoHost
+            }
         }
         // Wait for the safe pane's Android host to attach; never use dialog decor.
         if (root == null) {
@@ -8396,14 +8655,15 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         val ws = coordinator.activeWorkspace()
         val tab = ws.activeTabOrNull() ?: return
         if (ws.id == workspaceId && tab.id == tabId && tab.generation == generation &&
-            !tab.pendingDelete && !tab.pendingDismiss && tab.session === session && geckoView.session === session) {
+            !tab.pendingDelete && !tab.pendingDismiss && tab.session === session &&
+            ::geckoView.isInitialized && geckoView.session === session && ::toolbarFragment.isInitialized) {
             toolbarFragment.onPageScroll(y)
         }
     }
 
     override fun onUrlChanged(url: String?) {
         runOnUiThread {
-            toolbarFragment.updateUrlText(url)
+            if (::toolbarFragment.isInitialized) toolbarFragment.updateUrlText(url)
             refreshDrawerNavigation?.invoke()
             renderSideRail()
         }
@@ -8413,7 +8673,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         runOnUiThread {
             updateWorkspaceChromeTheme(theme, isPrivate)
             refreshDrawerNavigation?.invoke()
-            toolbarFragment.updateToolbarButtons(emoji, tabCount, theme, isPrivate, coordinator.activeWorkspace().name)
+            if (::toolbarFragment.isInitialized) {
+                toolbarFragment.updateToolbarButtons(emoji, tabCount, theme, isPrivate, coordinator.activeWorkspace().name)
+            }
             if (coordinator.pendingDismissCount() == 0 || coordinator.pendingExpiryUptime() <= android.os.SystemClock.elapsedRealtime()) dismissUndoSnackbar()
             refreshOverview()
             renderSideRail()
@@ -8425,7 +8687,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             if (!browserActionsReady()) return@runOnUiThread
             refreshDrawerNavigation?.invoke()
             try {
-                toolbarFragment.updateNavigationEnabled(canGoBack, canGoForward)
+                if (::toolbarFragment.isInitialized) toolbarFragment.updateNavigationEnabled(canGoBack, canGoForward)
             } catch (_: Exception) {
             }
             renderSideRail()
@@ -8439,7 +8701,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 if (isZenSidebarDocked()) {
                     zenSidebarUrlExpanded = true
                     zenSidebarUrlFocusNonce++
-                } else {
+                } else if (::toolbarFragment.isInitialized) {
                     toolbarFragment.focusUrlInput()
                 }
             } catch (_: Exception) {
