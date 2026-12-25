@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -59,7 +60,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -174,6 +180,7 @@ data class ZenSidebarCallbacks(
     val onCopyUrlClick: () -> Unit = {},
     val onSelectTab: (Int) -> Unit = {},
     val onCloseTab: (Int) -> Unit = {},
+    val onTabContextMenu: (ZenSidebarTabItem, Float?, Float?) -> Unit = { _, _, _ -> },
     val onNewTab: () -> Unit = {},
     val onOpenSharedPin: (String) -> Unit = {},
     val onSelectWorkspace: (Int) -> Unit = {},
@@ -656,6 +663,9 @@ fun ZenSidebar(
                             cornerRadius = (radii.card / 2f).coerceAtLeast(12.dp),
                             onSelect = { callbacks.onSelectTab(tab.fullIndex) },
                             onClose = { callbacks.onCloseTab(tab.fullIndex) },
+                            onContextMenu = { anchorX, anchorY ->
+                                callbacks.onTabContextMenu(tab, anchorX, anchorY)
+                            },
                         )
                     }
                     item(key = "zen-new-tab-footer") {
@@ -1054,6 +1064,7 @@ fun ZenGhostGuideOverlay(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ZenSidebarTabRow(
     tab: ZenSidebarTabItem,
@@ -1061,15 +1072,27 @@ private fun ZenSidebarTabRow(
     cornerRadius: androidx.compose.ui.unit.Dp,
     onSelect: () -> Unit,
     onClose: () -> Unit,
+    onContextMenu: (Float?, Float?) -> Unit,
 ) {
     val label = tab.title.ifBlank { tab.domain }.ifBlank { stringResource(R.string.side_rail_new_tab) }
     val showSubtitle = tab.domain.isNotBlank() && tab.domain != label
+    var rowWindowX by remember { mutableStateOf(0f) }
+    var rowWindowY by remember { mutableStateOf(0f) }
+    var rowWidthPx by remember { mutableStateOf(0) }
+    var rowHeightPx by remember { mutableStateOf(0) }
+    val liveOnContextMenu = rememberUpdatedState(onContextMenu)
+
     Surface(
-        onClick = onSelect,
-        enabled = enabled,
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 42.dp)
+            .onGloballyPositioned { coords ->
+                val pos = coords.positionInWindow()
+                rowWindowX = pos.x
+                rowWindowY = pos.y
+                rowWidthPx = coords.size.width
+                rowHeightPx = coords.size.height
+            }
             .testTag(ZenSidebarTestTags.tabRow(tab.id))
             .semantics { selected = tab.isSelected },
         shape = RoundedCornerShape(cornerRadius),
@@ -1092,6 +1115,29 @@ private fun ZenSidebarTabRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .pointerInput(enabled, tab.id) {
+                    if (!enabled) return@pointerInput
+                    awaitEachGesture {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                            val local = event.changes.firstOrNull()?.position
+                            event.changes.forEach { it.consume() }
+                            val anchorX = rowWindowX + (local?.x ?: (rowWidthPx * 0.5f))
+                            val anchorY = rowWindowY + (local?.y ?: (rowHeightPx * 0.5f))
+                            liveOnContextMenu.value(anchorX, anchorY)
+                        }
+                    }
+                }
+                .combinedClickable(
+                    enabled = enabled,
+                    role = Role.Tab,
+                    onClick = onSelect,
+                    onLongClick = {
+                        val anchorX = rowWindowX + rowWidthPx * 0.5f
+                        val anchorY = rowWindowY + rowHeightPx.toFloat()
+                        liveOnContextMenu.value(anchorX, anchorY)
+                    },
+                )
                 .padding(start = 8.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),

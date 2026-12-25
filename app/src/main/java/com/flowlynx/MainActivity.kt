@@ -114,6 +114,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         overviewPreviewRefresh?.cancel()
         overviewPreviewRefresh = null
         interruptSitePermission()
+        dismissContextMenu()
         removeTransientNavigation()
         dismissUndoSnackbar()
         refreshDrawerNavigation = null
@@ -175,6 +176,358 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     private var zenGhostDragPreview by mutableStateOf<com.flowlynx.browser.toolbar.ZenSidebarPolicy.GhostDragPreview?>(null)
     private var zenSidebarHost: ComposeView? = null
     private var zenGhostOverlay: ComposeView? = null
+    private var activeContextMenu by mutableStateOf<com.flowlynx.browser.menu.ActiveContextMenu?>(null)
+    private var contextMenuOverlayView: ComposeView? = null
+
+    private fun showContextMenu(menu: com.flowlynx.browser.menu.ActiveContextMenu) {
+        if (!browserActionsReady() || isFinishing || isDestroyed) return
+        activeContextMenu = menu
+        contextMenuOverlayView?.visibility = View.VISIBLE
+        contextMenuOverlayView?.bringToFront()
+    }
+
+    private fun dismissContextMenu() {
+        if (activeContextMenu == null && contextMenuOverlayView?.visibility != View.VISIBLE) return
+        activeContextMenu = null
+        contextMenuOverlayView?.visibility = View.GONE
+    }
+
+    private fun setupContextMenuOverlay() {
+        contextMenuOverlayView = findViewById<ComposeView>(R.id.context_menu_overlay)?.apply {
+            isSaveEnabled = false
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setBrowserContent {
+                com.flowlynx.browser.menu.ContextMenuOverlay(
+                    menu = activeContextMenu,
+                    isWide = isWideLayout(),
+                    onDismiss = ::dismissContextMenu,
+                    onWebAction = ::handleWebContextAction,
+                    onTabAction = ::handleTabContextAction,
+                )
+            }
+        }
+    }
+
+    private fun handleWebContextAction(
+        model: com.flowlynx.browser.menu.ContextMenuPolicy.WebContextMenuModel,
+        actionId: com.flowlynx.browser.menu.ContextMenuPolicy.WebContextActionId,
+    ) {
+        if (!browserActionsReady()) return
+        val isPrivate = coordinator.activeWorkspace().isPrivate
+        when (actionId) {
+            com.flowlynx.browser.menu.ContextMenuPolicy.WebContextActionId.OPEN_LINK_NEW_TAB -> {
+                model.validatedLinkUrl?.let { url ->
+                    if (coordinator.openUrlInNewTab(url, inBackground = false, openInPrivate = false) != null) {
+                        attachActiveSession()
+                        refreshToolbar()
+                    }
+                }
+            }
+            com.flowlynx.browser.menu.ContextMenuPolicy.WebContextActionId.OPEN_LINK_BACKGROUND_TAB -> {
+                model.validatedLinkUrl?.let { url ->
+                    if (coordinator.openUrlInNewTab(url, inBackground = true, openInPrivate = false) != null) {
+                        refreshToolbar()
+                        toastShort(getString(R.string.context_menu_opened_background))
+                    }
+                }
+            }
+            com.flowlynx.browser.menu.ContextMenuPolicy.WebContextActionId.OPEN_LINK_PRIVATE_TAB -> {
+                model.validatedLinkUrl?.let { url ->
+                    if (coordinator.openUrlInNewTab(url, inBackground = false, openInPrivate = true) != null) {
+                        attachActiveSession()
+                        refreshToolbar()
+                    }
+                }
+            }
+            com.flowlynx.browser.menu.ContextMenuPolicy.WebContextActionId.COPY_LINK -> {
+                model.validatedLinkUrl?.let { url ->
+                    copySafeUrlToClipboard(url, isPrivate)
+                    toastShort(getString(R.string.context_menu_copied))
+                }
+            }
+            com.flowlynx.browser.menu.ContextMenuPolicy.WebContextActionId.SHARE_LINK -> {
+                if (!isPrivate) {
+                    model.validatedLinkUrl?.let { url -> shareSafeUrl(url) }
+                }
+            }
+            com.flowlynx.browser.menu.ContextMenuPolicy.WebContextActionId.OPEN_MEDIA_NEW_TAB -> {
+                model.validatedMediaUrl?.let { url ->
+                    if (coordinator.openUrlInNewTab(url, inBackground = false, openInPrivate = false) != null) {
+                        attachActiveSession()
+                        refreshToolbar()
+                    }
+                }
+            }
+            com.flowlynx.browser.menu.ContextMenuPolicy.WebContextActionId.COPY_MEDIA_LINK -> {
+                model.validatedMediaUrl?.let { url ->
+                    copySafeUrlToClipboard(url, isPrivate)
+                    toastShort(getString(R.string.context_menu_copied))
+                }
+            }
+            com.flowlynx.browser.menu.ContextMenuPolicy.WebContextActionId.SAVE_MEDIA -> {
+                if (!isPrivate) {
+                    model.validatedMediaUrl?.let { url -> enqueueMediaDownload(url) }
+                }
+            }
+        }
+    }
+
+    private fun handleTabContextAction(
+        model: com.flowlynx.browser.menu.ContextMenuPolicy.TabContextMenuModel,
+        actionId: com.flowlynx.browser.menu.ContextMenuPolicy.TabContextActionId,
+    ) {
+        if (!browserActionsReady()) return
+        val workspace = coordinator.activeWorkspace()
+        val tabIndex = workspace.tabs.indexOfFirst { it.id.toString() == model.tabId }
+            .takeIf { it >= 0 } ?: model.fullIndex
+        val tab = workspace.tabs.getOrNull(tabIndex) ?: return
+        when (actionId) {
+            com.flowlynx.browser.menu.ContextMenuPolicy.TabContextActionId.SWITCH_TO_TAB -> {
+                zenSidebarUrlExpanded = false
+                coordinator.switchToTab(tabIndex)
+                attachActiveSession()
+                refreshToolbar()
+            }
+            com.flowlynx.browser.menu.ContextMenuPolicy.TabContextActionId.RELOAD_TAB -> {
+                if (coordinator.reloadTab(tabIndex)) {
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+            }
+            com.flowlynx.browser.menu.ContextMenuPolicy.TabContextActionId.TOGGLE_PIN -> {
+                if (!workspace.isPrivate) {
+                    val toggled = if (tab.isSharedPinned) {
+                        coordinator.unpinTab(tab.id)
+                    } else {
+                        coordinator.pinTab(tab.id)
+                    }
+                    if (toggled) refreshToolbar()
+                }
+            }
+            com.flowlynx.browser.menu.ContextMenuPolicy.TabContextActionId.DUPLICATE_TAB -> {
+                val visibleIdx = visibleFullIndices().indexOf(tabIndex)
+                if (visibleIdx >= 0 && coordinator.duplicateTab(visibleIdx) != null) {
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+            }
+            com.flowlynx.browser.menu.ContextMenuPolicy.TabContextActionId.COPY_TAB_URL -> {
+                val raw = tab.currentUrl
+                val safe = SafeNavigationUrl.produce(raw)
+                if (safe != null) {
+                    val toCopy = com.flowlynx.browser.storage.ExternalIntentRouting
+                        .validateExternalUrl(raw) ?: safe
+                    copySafeUrlToClipboard(toCopy, workspace.isPrivate)
+                    toastShort(getString(R.string.context_menu_copied))
+                }
+            }
+            com.flowlynx.browser.menu.ContextMenuPolicy.TabContextActionId.MOVE_TO_WORKSPACE -> {
+                if (!workspace.isPrivate) {
+                    showMovePicker(listOf(tab.id), model.headerTitle)
+                }
+            }
+            com.flowlynx.browser.menu.ContextMenuPolicy.TabContextActionId.CLOSE_TAB -> {
+                coordinator.closeTab(tabIndex)
+                attachActiveSession()
+                refreshToolbar()
+                showUndoSnackbar()
+            }
+        }
+    }
+
+    private fun shareSafeUrl(url: String) {
+        val validated = com.flowlynx.browser.storage.ExternalIntentRouting
+            .validateExternalUrl(url) ?: return
+        runCatching {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, validated)
+            }
+            startActivity(Intent.createChooser(intent, getString(R.string.context_menu_share_chooser)))
+        }
+    }
+
+    private fun enqueueMediaDownload(url: String) {
+        val validated = com.flowlynx.browser.storage.ExternalIntentRouting
+            .validateExternalUrl(url) ?: return
+        try {
+            val uri = Uri.parse(validated)
+            val rawName = uri.lastPathSegment?.substringBefore('?')?.trim().orEmpty()
+            val cleanName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .takeIf { it.isNotBlank() && it != "." && it != ".." }
+                ?: "flowlynx_media_${System.currentTimeMillis()}"
+            val dm = getSystemService(android.app.DownloadManager::class.java) ?: run {
+                toastShort(getString(R.string.context_menu_download_failed))
+                return
+            }
+            val request = android.app.DownloadManager.Request(uri)
+                .setTitle(cleanName)
+                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, cleanName)
+            dm.enqueue(request)
+            toastShort(getString(R.string.context_menu_download_started))
+        } catch (_: Exception) {
+            toastShort(getString(R.string.context_menu_download_failed))
+        }
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN &&
+            event.repeatCount == 0 &&
+            browserActionsReady()
+        ) {
+            val shortcut = com.flowlynx.browser.input.KeyboardShortcuts.resolve(
+                keyCode = event.keyCode,
+                ctrl = event.isCtrlPressed,
+                alt = event.isAltPressed,
+                shift = event.isShiftPressed,
+                meta = event.isMetaPressed,
+            )
+            if (shortcut != null && handleBrowserShortcut(shortcut)) {
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun handleBrowserShortcut(
+        shortcut: com.flowlynx.browser.input.KeyboardShortcuts.BrowserShortcut,
+    ): Boolean {
+        if (!browserActionsReady()) return false
+        return when (shortcut) {
+            com.flowlynx.browser.input.KeyboardShortcuts.BrowserShortcut.Escape -> {
+                when {
+                    activeContextMenu != null -> {
+                        dismissContextMenu()
+                        true
+                    }
+                    zenSidebarUrlExpanded -> {
+                        zenSidebarUrlExpanded = false
+                        true
+                    }
+                    ::toolbarFragment.isInitialized && toolbarFragment.isExpanded() -> {
+                        toolbarFragment.cancelExpandedInput()
+                        true
+                    }
+                    tabOverviewOverlay?.isVisible == true -> {
+                        if (!tabOverviewOverlay!!.collapseTransient()) {
+                            tabOverviewOverlay?.dismissAnimated()
+                        }
+                        true
+                    }
+                    visibleSheet() != null -> {
+                        dismissVisibleSheet()
+                        true
+                    }
+                    coordinator.isActiveTabFullscreen() -> {
+                        coordinator.exitActiveFullscreen()
+                        true
+                    }
+                    else -> false
+                }
+            }
+            com.flowlynx.browser.input.KeyboardShortcuts.BrowserShortcut.NewTab -> {
+                dismissContextMenu()
+                dismissVisibleSheet()
+                tabOverviewOverlay?.dismissImmediate()
+                coordinator.createTab()
+                attachActiveSession()
+                refreshToolbar()
+                true
+            }
+            com.flowlynx.browser.input.KeyboardShortcuts.BrowserShortcut.NewPrivateTab -> {
+                dismissContextMenu()
+                dismissVisibleSheet()
+                tabOverviewOverlay?.dismissImmediate()
+                openNewPrivateTabFromMenu()
+                true
+            }
+            com.flowlynx.browser.input.KeyboardShortcuts.BrowserShortcut.CloseTab -> {
+                dismissContextMenu()
+                val ws = coordinator.activeWorkspace()
+                if (ws.activeTabOrNull() != null) {
+                    coordinator.closeTab(ws.activeTabIndex)
+                    attachActiveSession()
+                    refreshToolbar()
+                    showUndoSnackbar()
+                }
+                true
+            }
+            com.flowlynx.browser.input.KeyboardShortcuts.BrowserShortcut.FocusUrlBar -> {
+                dismissContextMenu()
+                dismissVisibleSheet()
+                tabOverviewOverlay?.dismissImmediate()
+                onFocusUrlInput()
+                true
+            }
+            com.flowlynx.browser.input.KeyboardShortcuts.BrowserShortcut.Reload -> {
+                dismissContextMenu()
+                if (coordinator.reloadActiveTab()) {
+                    attachActiveSession()
+                    refreshToolbar()
+                }
+                true
+            }
+            com.flowlynx.browser.input.KeyboardShortcuts.BrowserShortcut.GoBack -> {
+                dismissContextMenu()
+                onBackClicked()
+                true
+            }
+            com.flowlynx.browser.input.KeyboardShortcuts.BrowserShortcut.GoForward -> {
+                dismissContextMenu()
+                onForwardClicked()
+                true
+            }
+            com.flowlynx.browser.input.KeyboardShortcuts.BrowserShortcut.NextTab -> {
+                dismissContextMenu()
+                onNextTab()
+                true
+            }
+            com.flowlynx.browser.input.KeyboardShortcuts.BrowserShortcut.PreviousTab -> {
+                dismissContextMenu()
+                onPreviousTab()
+                true
+            }
+            is com.flowlynx.browser.input.KeyboardShortcuts.BrowserShortcut.SelectTabByNumber -> {
+                dismissContextMenu()
+                val visibleFull = visibleFullIndices()
+                val pos = com.flowlynx.browser.input.KeyboardShortcuts.resolveTabIndexForNumber(
+                    shortcut.number,
+                    visibleFull.size,
+                )
+                if (pos != null) {
+                    val targetFull = visibleFull[pos]
+                    if (targetFull != coordinator.activeWorkspace().activeTabIndex) {
+                        coordinator.switchToTab(targetFull)
+                        attachActiveSession()
+                        refreshToolbar()
+                    }
+                }
+                true
+            }
+            com.flowlynx.browser.input.KeyboardShortcuts.BrowserShortcut.ToggleZenSidebar -> {
+                dismissContextMenu()
+                if (isWideLayout()) {
+                    if (wideTabLayoutMode == AppPreferences.WIDE_TAB_LAYOUT_ZEN_SIDEBAR) {
+                        zenSidebarOpen = !zenSidebarOpen
+                        if (!zenSidebarOpen) zenSidebarUrlExpanded = false
+                        applyAdaptiveLayout()
+                        if (!zenSidebarOpen) toolbarFragment.revealControls()
+                    } else {
+                        onTabsClick()
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            com.flowlynx.browser.input.KeyboardShortcuts.BrowserShortcut.OpenHistory -> {
+                dismissContextMenu()
+                showHistorySheet(com.flowlynx.browser.toolbar.ChromeFocusTarget.MENU)
+                true
+            }
+        }
+    }
 
     private fun isZenSidebarDocked(): Boolean =
         com.flowlynx.browser.toolbar.ZenSidebarPolicy.shouldShowDockedSidebar(
@@ -329,6 +682,33 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                                 attachActiveSession()
                                 refreshToolbar()
                                 showUndoSnackbar()
+                            }
+                        },
+                        onTabContextMenu = { tabItem, anchorX, anchorY ->
+                            if (browserActionsReady()) {
+                                val ws = coordinator.activeWorkspace()
+                                val liveTab = ws.tabs.getOrNull(tabItem.fullIndex)
+                                val hasSafeUrl = liveTab != null && SafeNavigationUrl.produce(liveTab.currentUrl) != null
+                                val model = com.flowlynx.browser.menu.ContextMenuPolicy.buildTabMenu(
+                                    com.flowlynx.browser.menu.ContextMenuPolicy.TabContextTarget(
+                                        tabId = tabItem.id,
+                                        fullIndex = tabItem.fullIndex,
+                                        title = tabItem.title,
+                                        domain = tabItem.domain,
+                                        isSelected = tabItem.isSelected,
+                                        isPinned = tabItem.isPinned,
+                                        isPrivateWorkspace = ws.isPrivate,
+                                        hasSafeUrl = hasSafeUrl,
+                                        canReload = canReloadTab(liveTab),
+                                    ),
+                                )
+                                showContextMenu(
+                                    com.flowlynx.browser.menu.ActiveContextMenu.Tab(
+                                        model = model,
+                                        anchorXPx = anchorX,
+                                        anchorYPx = anchorY,
+                                    ),
+                                )
                             }
                         },
                         onNewTab = {
@@ -1001,10 +1381,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         toolbarFragment.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
         emptyRecoveryCard?.let(toolbarFragment::hostRecoveryCard)
         toolbarFragment.modalActive = {
-            visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || !hasWindowFocus() || supportFragmentManager.isStateSaved
+            activeContextMenu != null || visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || !hasWindowFocus() || supportFragmentManager.isStateSaved
         }
         toolbarFragment.editorBlocked = {
-            visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || supportFragmentManager.isStateSaved
+            activeContextMenu != null || visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || supportFragmentManager.isStateSaved
         }
         toolbarFragment.onHandlePosition = { side, height ->
             lifecycleScope.launch {
@@ -1097,6 +1477,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             }
         }
         setupZenSidebarViews()
+        setupContextMenuOverlay()
         lifecycleScope.launch {
             try {
                 updateCachedExtensionCount(queryInstalledExtensions())
@@ -1750,6 +2131,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         zenSidebarHost = null
         zenGhostOverlay?.disposeComposition()
         zenGhostOverlay = null
+        contextMenuOverlayView?.disposeComposition()
+        contextMenuOverlayView = null
+        activeContextMenu = null
         tabOverviewOverlay?.dismissImmediate()
         tabOverviewOverlay?.view?.disposeComposition()
         tabOverviewOverlay = null
@@ -2039,6 +2423,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             }
             // Back also retires an overview request still waiting for its first snapshot.
             invalidatePendingSheetRequests()
+            if (activeContextMenu != null) {
+                dismissContextMenu()
+                return
+            }
             val editorExpanded = try {
                 toolbarFragment.isExpanded() || zenSidebarUrlExpanded
             } catch (_: Exception) {
@@ -2924,10 +3312,45 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         runOnUiThread {
             if (!coordinator.ownsUi(this) || isFinishing || isDestroyed) return@runOnUiThread
             if (fullScreen) {
+                dismissContextMenu()
                 dismissVisibleSheet()
                 tabOverviewOverlay?.dismissImmediate()
             }
             syncFullscreenPresentation(forceFullscreen = fullScreen)
+        }
+    }
+
+    override fun onContextMenuRequested(request: FlowlynxApp.WebContextMenuRequest) {
+        runOnUiThread {
+            if (!browserActionsReady() || isFinishing || isDestroyed || contentFullscreen) return@runOnUiThread
+            val workspace = coordinator.activeWorkspace()
+            val model = com.flowlynx.browser.menu.ContextMenuPolicy.buildWebMenu(
+                com.flowlynx.browser.menu.ContextMenuPolicy.WebContextTarget(
+                    linkUrl = request.linkUrl,
+                    mediaUrl = request.mediaUrl,
+                    mediaKind = request.mediaKind,
+                    title = request.title,
+                    isPrivateWorkspace = workspace.isPrivate,
+                ),
+            ) ?: return@runOnUiThread
+            val anchorX: Float?
+            val anchorY: Float?
+            if (request.screenX > 0 || request.screenY > 0) {
+                val loc = IntArray(2)
+                geckoView.getLocationInWindow(loc)
+                anchorX = (loc[0] + request.screenX).toFloat()
+                anchorY = (loc[1] + request.screenY).toFloat()
+            } else {
+                anchorX = null
+                anchorY = null
+            }
+            showContextMenu(
+                com.flowlynx.browser.menu.ActiveContextMenu.Web(
+                    model = model,
+                    anchorXPx = anchorX,
+                    anchorYPx = anchorY,
+                ),
+            )
         }
     }
 

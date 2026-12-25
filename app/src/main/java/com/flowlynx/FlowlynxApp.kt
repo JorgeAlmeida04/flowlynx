@@ -91,7 +91,18 @@ class FlowlynxApp : Application() {
         fun onSecurityStateChanged(isSecure: Boolean?) {}
         /** HTML5 fullscreen state for the currently active foreground tab. */
         fun onFullScreenChanged(fullScreen: Boolean) {}
+        /** PR 3: web-page context menu from mouse right-click or touch long-press. */
+        fun onContextMenuRequested(request: WebContextMenuRequest) {}
     }
+
+    data class WebContextMenuRequest(
+        val screenX: Int,
+        val screenY: Int,
+        val linkUrl: String?,
+        val mediaUrl: String?,
+        val mediaKind: com.flowlynx.browser.menu.ContextMenuPolicy.MediaKind,
+        val title: String?,
+    )
 
     var uiCallbacks: UiCallbacks? = null
         set(value) {
@@ -1823,6 +1834,43 @@ class FlowlynxApp : Application() {
                 }
             }
 
+            override fun onContextMenu(
+                sess: GeckoSession,
+                screenX: Int,
+                screenY: Int,
+                element: GeckoSession.ContentDelegate.ContextElement,
+            ) {
+                val (workspace, tabIndex) = findTab(sess)
+                if (workspace == null || tabIndex == -1) return
+                if (tabCoordinator.isWorkspaceFenced(workspace.id.toString()) || workspace.id in purgingWorkspaceIds) return
+                val tab = workspace.tabs[tabIndex]
+                if (tab.session !== sess || tab.pendingDelete || tab.pendingDismiss) return
+                if (ownerId != null && tab.id != ownerId) return
+                if (tab.generation != creationGeneration) return
+                if (activeWorkspace().id != workspace.id || activeTabOrNull() !== tab) return
+                val kind = when (element.type) {
+                    GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE ->
+                        com.flowlynx.browser.menu.ContextMenuPolicy.MediaKind.IMAGE
+                    GeckoSession.ContentDelegate.ContextElement.TYPE_VIDEO ->
+                        com.flowlynx.browser.menu.ContextMenuPolicy.MediaKind.VIDEO
+                    GeckoSession.ContentDelegate.ContextElement.TYPE_AUDIO ->
+                        com.flowlynx.browser.menu.ContextMenuPolicy.MediaKind.AUDIO
+                    else -> com.flowlynx.browser.menu.ContextMenuPolicy.MediaKind.NONE
+                }
+                val label = element.title?.takeIf { it.isNotBlank() }
+                    ?: element.altText?.takeIf { it.isNotBlank() }
+                uiCallbacks?.onContextMenuRequested(
+                    WebContextMenuRequest(
+                        screenX = screenX,
+                        screenY = screenY,
+                        linkUrl = element.linkUri,
+                        mediaUrl = element.srcUri,
+                        mediaKind = kind,
+                        title = label,
+                    ),
+                )
+            }
+
             override fun onCrash(sess: GeckoSession) {
                 try {
                     handleContentCrash(sess, ownerId, creationGeneration)
@@ -3517,6 +3565,97 @@ class FlowlynxApp : Application() {
         } catch (_: Exception) {
             0
         }
+    }
+
+    /**
+     * PR 3 context-menu navigation: open a validated HTTP(S) URL in a new tab
+     * inside the active workspace (foreground or background) or in a Private
+     * workspace. Rejects unsafe schemes; preserves private isolation.
+     */
+    fun openUrlInNewTab(
+        rawUrl: String,
+        inBackground: Boolean = false,
+        openInPrivate: Boolean = false,
+    ): Tab? {
+        requireMainThread()
+        val validated = com.flowlynx.browser.storage.ExternalIntentRouting
+            .validateExternalUrl(rawUrl) ?: return null
+        if (openInPrivate) {
+            val existingPrivate = workspaces.indexOfFirst { it.isPrivate }
+            if (existingPrivate >= 0) {
+                switchToWorkspace(existingPrivate)
+            } else {
+                createPrivateWorkspace()
+            }
+        }
+        val workspace = activeWorkspace()
+        if (workspace.id in movingWorkspaceIds || workspace.id in purgingWorkspaceIds ||
+            tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return null
+
+        val previous = workspace.activeTabOrNull()
+        if (!inBackground && previous != null) {
+            try {
+                requestCheckpoint(previous)
+            } catch (_: Exception) {
+            }
+            try {
+                previous.session?.setActive(false)
+            } catch (_: Exception) {
+            }
+        }
+
+        val newTab = Tab(
+            currentUrl = validated,
+            isPrivate = workspace.isPrivate,
+            desktopSite = desktopSiteDefault,
+        )
+        val insertPos = if (previous != null) {
+            val idx = workspace.tabs.indexOfFirst { it.id == previous.id }
+            if (idx >= 0) idx + 1 else workspace.tabs.size
+        } else {
+            workspace.tabs.size
+        }
+        workspace.tabs.add(insertPos, newTab)
+        if (!inBackground || workspace.activeTabIndex < 0) {
+            workspace.activeTabIndex = insertPos
+            pendingWorkspaceOrders[workspace.id]?.priorActiveId = newTab.id
+            newTab.lastActiveSeq = ++activeSeq
+        }
+
+        val session = ensureSessionForTab(workspace, newTab)
+        if (session != null) {
+            try {
+                permissionDocumentChanged(session)
+                session.loadUri(validated)
+                if (inBackground && workspace.activeTabIndex != insertPos) {
+                    session.setActive(false)
+                }
+            } catch (_: Exception) {
+            }
+            newTab.currentUrl = validated
+        }
+        notifyToolbarState()
+        persistMetadataSnapshot()
+        if (!inBackground) {
+            uiCallbacks?.onUrlChanged(newTab.currentUrl)
+        }
+        return newTab
+    }
+
+    /** Reload a specific visible tab in the active workspace by its full index. */
+    fun reloadTab(tabIndex: Int): Boolean {
+        requireMainThread()
+        val workspace = activeWorkspace()
+        if (tabIndex == workspace.activeTabIndex) return reloadActiveTab()
+        val tab = workspace.tabs.getOrNull(tabIndex) ?: return false
+        if (tab.pendingDelete || tab.pendingDismiss || tab.id in movingTabIds) return false
+        val session = tab.session ?: return false
+        val currentSafe = SafeNavigationUrl.produce(tab.currentUrl) ?: return false
+        permissionDocumentChanged(session)
+        return runCatching {
+            session.reload()
+            true
+        }.getOrDefault(false)
     }
 
     /** New tab: empty entry with focused URL input, no session until navigation. */

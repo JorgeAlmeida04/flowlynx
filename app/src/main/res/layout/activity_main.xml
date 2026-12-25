@@ -123,4 +123,11 @@
         android:layout_height="match_parent"
         android:saveEnabled="false" />
 
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/context_menu_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone"
+        android:saveEnabled="false" />
+
 </FrameLayout>

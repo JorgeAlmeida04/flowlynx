@@ -241,4 +241,10 @@
     <string name="zen_sidebar_private_tabs_label">Private Tabs</string>
     <string name="zen_sidebar_workspaces_button">Workspaces</string>
     <string name="zen_sidebar_release_to_collapse">Release to collapse</string>
+    <!-- PR 3: Context menus & desktop keyboard feedback -->
+    <string name="context_menu_copied">Link copied</string>
+    <string name="context_menu_opened_background">Opened in background tab</string>
+    <string name="context_menu_download_started">Download started</string>
+    <string name="context_menu_download_failed">Couldn’t start download</string>
+    <string name="context_menu_share_chooser">Share link</string>
 </resources>
