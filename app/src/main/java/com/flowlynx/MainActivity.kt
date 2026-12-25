@@ -1518,18 +1518,15 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             }
         }
         findViewById<View>(R.id.root_horizontal)?.setBackgroundColor(surfaceArgb)
+        // Update only the View background behind each GeckoView — NEVER call
+        // coverUntilFirstPaint() here because GeckoView re-applies an opaque foreground
+        // cover until the next onFirstComposite, blanking already-rendered split panes
+        // and live pages whenever focus/theme sync runs.
         if (::geckoView.isInitialized) {
-            geckoView.coverUntilFirstPaint(surfaceArgb)
             geckoView.setBackgroundColor(surfaceArgb)
         }
-        splitGeckoView1?.let {
-            it.coverUntilFirstPaint(surfaceArgb)
-            it.setBackgroundColor(surfaceArgb)
-        }
-        splitGeckoView2?.let {
-            it.coverUntilFirstPaint(surfaceArgb)
-            it.setBackgroundColor(surfaceArgb)
-        }
+        splitGeckoView1?.setBackgroundColor(surfaceArgb)
+        splitGeckoView2?.setBackgroundColor(surfaceArgb)
     }
 
     /**
@@ -2279,6 +2276,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                 viewportWidthDp = maxWidth.value,
                                 floatingRailSide = startPageFloatingRailSide,
                             )
+                            val floatingPopoutActive = urlEditorExpanded && startPageFloatingRailSide != null
                             val bottomPad = if (startPageFloatingRailSide != null || isWideLayout()) 48.dp else 112.dp
                             Column(
                                 modifier = Modifier
@@ -2288,10 +2286,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                     .padding(
                                         start = horizontalInsets.startDp.dp,
                                         end = horizontalInsets.endDp.dp,
-                                        top = 48.dp,
+                                        top = if (floatingPopoutActive) 20.dp else 48.dp,
                                         bottom = bottomPad,
                                     ),
-                                verticalArrangement = Arrangement.Center,
+                                verticalArrangement = if (floatingPopoutActive) Arrangement.Top else Arrangement.Center,
                                 horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
                             ) {
                                 if (wsPrivate) {
@@ -2410,10 +2408,6 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                             )
                                         }
                                     }
-                                } else if (urlEditorExpanded && startPageFloatingRailSide != null) {
-                                    // Keep the Start Page brand header cleanly above the floating rail's
-                                    // vertically centered URL popout so they never collide on portrait tablets.
-                                    Spacer(Modifier.height(160.dp))
                                 }
 
                                 if (pins.isNotEmpty()) {
