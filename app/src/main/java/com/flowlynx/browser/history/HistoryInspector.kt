@@ -39,8 +39,9 @@ object HistoryInspector {
         val isEmpty: Boolean get() = entries.isEmpty()
     }
 
-    /** Ordered Android Back resolution: editor -> sheet -> page -> system. */
+    /** Ordered Android Back resolution: editor -> sheet -> fullscreen -> page -> system. */
     enum class BackResolution {
+        EXIT_FULLSCREEN,
         CANCEL_EDITOR,
         DISMISS_SHEET,
         GO_BACK,
@@ -114,9 +115,11 @@ object HistoryInspector {
         editorExpanded: Boolean,
         sheetVisible: Boolean,
         canGoBack: Boolean,
+        isFullscreen: Boolean = false,
     ): BackResolution = when {
         editorExpanded -> BackResolution.CANCEL_EDITOR
         sheetVisible -> BackResolution.DISMISS_SHEET
+        isFullscreen -> BackResolution.EXIT_FULLSCREEN
         canGoBack -> BackResolution.GO_BACK
         else -> BackResolution.SYSTEM
     }

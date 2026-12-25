@@ -624,12 +624,14 @@ fun CompactChrome(
     onGestureActive: (Boolean) -> Unit,
     recoveryVisible: Boolean = false,
     emptyVisible: Boolean = false,
+    fullscreenSuppressed: Boolean = false,
     recoveryCard: (@Composable () -> Unit)? = null,
     barContent: @Composable BoxWithConstraintsScope.(
         barModifier: Modifier,
         interactive: Boolean,
     ) -> Unit,
 ) {
+    if (fullscreenSuppressed) return
     val density = LocalDensity.current
     val motionEnabled = rememberOverviewMotionEnabled()
     val hidden = state.hidden && !editing && !recoveryVisible && !emptyVisible

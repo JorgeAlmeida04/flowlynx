@@ -27,6 +27,7 @@
         android:theme="@style/Theme.Flowlynx">
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="true"
             android:label="flowlynx"
             android:launchMode="singleTask"

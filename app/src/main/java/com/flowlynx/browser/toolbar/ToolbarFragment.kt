@@ -58,6 +58,7 @@ class ToolbarFragment : Fragment() {
 
     private var startupReadyState by mutableStateOf(true)
     private var expanded by mutableStateOf(false)
+    private var fullscreenSuppressedState by mutableStateOf(false)
     private var recoveryVisible by mutableStateOf(false)
     private var emptySurfaceVisibleState by mutableStateOf(false)
     private var hostedRecoveryCard by mutableStateOf<View?>(null)
@@ -98,6 +99,13 @@ class ToolbarFragment : Fragment() {
     var modalActive: () -> Boolean = { false }
     var editorBlocked: () -> Boolean = { modalActive() }
     var onHandlePosition: (String, Float) -> Unit = { _, _ -> }
+    var onExpandedChanged: (Boolean) -> Unit = {}
+
+    private fun setExpandedState(value: Boolean) {
+        if (expanded == value) return
+        expanded = value
+        onExpandedChanged(value)
+    }
 
     private val actionListener: ToolbarListener?
         get() = listener.takeIf { startupReadyState }
@@ -148,6 +156,7 @@ class ToolbarFragment : Fragment() {
                         onGestureActive = { gestureActive = it },
                         recoveryVisible = recoveryVisible,
                         emptyVisible = emptySurfaceVisibleState,
+                        fullscreenSuppressed = fullscreenSuppressedState,
                         recoveryCard = if (card != null) {
                             {
                                 val radii = LocalFlowlynxRadii.current
@@ -292,7 +301,19 @@ class ToolbarFragment : Fragment() {
         if (visible) chrome.reveal()
     }
 
+    /** Suppress all floating chrome (pill, rail, bubble) during HTML5 fullscreen playback. */
+    fun setFullscreenSuppressed(suppressed: Boolean) {
+        fullscreenSuppressedState = suppressed
+        if (suppressed) {
+            if (expanded) cancelExpandedInput() else cancelPendingEditorFocus()
+            gestureActive = false
+        }
+    }
+
+    fun isFullscreenSuppressed(): Boolean = fullscreenSuppressedState
+
     fun onPageScroll(y: Int) {
+        if (fullscreenSuppressedState) return
         val density = context?.resources?.displayMetrics?.density ?: return
         chrome.scroll(
             y = y,
@@ -450,13 +471,13 @@ class ToolbarFragment : Fragment() {
     }
 
     private fun expand() {
-        if (!startupReadyState || !isAdded || view == null || editorBlocked()) return
+        if (fullscreenSuppressedState || !startupReadyState || !isAdded || view == null || editorBlocked()) return
         expandRequestUptime = SystemClock.uptimeMillis()
         cancelPendingEditorFocus()
         val version = editorFocusVersion
         chrome.reveal()
         draftUrl = lastUrl
-        expanded = true
+        setExpandedState(true)
         postEditorFocus(version, selectAll = true)
     }
 
@@ -485,7 +506,7 @@ class ToolbarFragment : Fragment() {
 
     private fun collapseAfterSubmit() {
         cancelPendingEditorFocus()
-        expanded = false
+        setExpandedState(false)
         editorFocused = false
         hideKeyboard()
     }
@@ -576,6 +597,7 @@ class ToolbarFragment : Fragment() {
 
     override fun onDestroyView() {
         cancelPendingEditorFocus()
+        setExpandedState(false)
         gestureActive = false
         listener = null
         super.onDestroyView()
