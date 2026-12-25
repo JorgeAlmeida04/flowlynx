@@ -228,4 +228,61 @@ class SplitScreenPolicyTest {
         assertEquals(bounds[1].first + bounds[1].second + 20, bounds[2].first)
         assertEquals(1220, bounds[2].first + bounds[2].second)
     }
+
+    @Test
+    fun `portrait tablets use horizontal top-bottom split capped at 2 panes and step down cleanly from 3`() {
+        // Portrait MatePad 11 (640 x 1024 dp): TOP_BOTTOM, max 2 panes
+        assertEquals(SplitScreenPolicy.SplitAxis.TOP_BOTTOM, SplitScreenPolicy.resolveSplitAxis(640f, 1024f))
+        assertEquals(2, SplitScreenPolicy.maxPanesForWindowDp(640f, 1024f))
+
+        // Even an extra-large portrait tablet (1000 x 1400 dp) stays TOP_BOTTOM & capped at 2 panes
+        assertEquals(SplitScreenPolicy.SplitAxis.TOP_BOTTOM, SplitScreenPolicy.resolveSplitAxis(1000f, 1400f))
+        assertEquals(2, SplitScreenPolicy.maxPanesForWindowDp(1000f, 1400f))
+
+        // Landscape MatePad 11 (1066 x 640 dp): SIDE_BY_SIDE, up to 3 panes
+        assertEquals(SplitScreenPolicy.SplitAxis.SIDE_BY_SIDE, SplitScreenPolicy.resolveSplitAxis(1066f, 640f))
+        assertEquals(3, SplitScreenPolicy.maxPanesForWindowDp(1066f, 640f))
+
+        // Phone portrait (412 x 915 dp): still 1 pane
+        assertEquals(1, SplitScreenPolicy.maxPanesForWindowDp(412f, 915f))
+
+        // Rotating 3-pane landscape split into portrait steps down to 2 TOP_BOTTOM panes preserving active tab
+        val ws = UUID.randomUUID()
+        val a = UUID.randomUUID()
+        val b = UUID.randomUUID()
+        val c = UUID.randomUUID()
+        val group = SplitScreenPolicy.SplitGroup(ws, listOf(a, b, c), SplitScreenPolicy.equalWeights(3))
+
+        val portraitLayout = SplitScreenPolicy.resolveVisibleLayout(
+            storedGroup = group,
+            workspaceId = ws,
+            validWorkspaceTabIds = setOf(a, b, c),
+            activeTabId = c,
+            windowWidthDp = 640f,
+            windowHeightDp = 1024f,
+            isFullscreen = false,
+        )!!
+        assertEquals(SplitScreenPolicy.SplitAxis.TOP_BOTTOM, portraitLayout.axis)
+        assertEquals(2, portraitLayout.visibleTabIds.size)
+        assertTrue(c in portraitLayout.visibleTabIds)
+
+        // Vertical ghost-guide drag in TOP_BOTTOM moves guideYPx and dismisses top pane past floor
+        val density = 2f
+        val ghost = SplitScreenPolicy.resolveDividerGhostDrag(
+            dividerIndex = 0,
+            startWeights = listOf(0.5f, 0.5f),
+            dragDeltaXPx = -360f * density,
+            contentLeftPx = 40f,
+            contentWidthPx = 1000f * density,
+            density = density,
+            axis = SplitScreenPolicy.SplitAxis.TOP_BOTTOM,
+        )
+        assertEquals(SplitScreenPolicy.SplitAxis.TOP_BOTTOM, ghost.axis)
+        assertTrue(ghost.guideYPx > 0f)
+        assertEquals(SplitScreenPolicy.CollapseSide.LEFT_PANE, ghost.collapseSide)
+        assertEquals(
+            SplitScreenPolicy.SplitDividerCommit.DismissPane(0),
+            SplitScreenPolicy.resolveDividerCommit(ghost, cancelled = false, startWeights = listOf(0.5f, 0.5f)),
+        )
+    }
 }

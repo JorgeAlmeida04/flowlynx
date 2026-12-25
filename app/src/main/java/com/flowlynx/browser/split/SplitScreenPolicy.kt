@@ -20,20 +20,33 @@ object SplitScreenPolicy {
     /** Minimum readable width guaranteed per visible split pane. */
     const val MIN_PANE_WIDTH_DP = 280f
 
+    /** Minimum readable height guaranteed per stacked pane in portrait top/bottom split. */
+    const val MIN_PANE_HEIGHT_DP = 220f
+
     /** Dragging a divider so an adjacent pane drops below this floor arms pane dismiss on release. */
     const val COLLAPSE_PANE_THRESHOLD_DP = 180f
 
-    /** Interactive divider width between adjacent split panes. */
+    /** Interactive divider thickness between adjacent split panes (width in side-by-side, height in top/bottom). */
     const val DIVIDER_WIDTH_DP = 10f
 
     /** Razor-thin focus header bar above each split pane (shown only in split mode). */
     const val PANE_HEADER_HEIGHT_DP = 30f
 
-    /** Ghost-guide vertical divider line thickness during drag. */
+    /** Ghost-guide divider line thickness during drag. */
     const val GHOST_LINE_WIDTH_DP = 3f
 
-    /** Hard upper cap for simultaneous live split panes. */
+    /** Hard upper cap for simultaneous live split panes (landscape). */
     const val MAX_SUPPORTED_PANES = 3
+
+    /** Hard upper cap for portrait top/bottom stacked split panes. */
+    const val MAX_PORTRAIT_PANES = 2
+
+    enum class SplitAxis {
+        /** Landscape / wide screens: panes sit side-by-side with vertical dividers (up to 3 panes). */
+        SIDE_BY_SIDE,
+        /** Portrait tablets: stacked top/bottom with a horizontal divider, limited to 2 panes max. */
+        TOP_BOTTOM,
+    }
 
     data class SplitGroup(
         val workspaceId: UUID,
@@ -46,6 +59,7 @@ object SplitScreenPolicy {
         val visibleTabIds: List<UUID>,
         val weights: List<Float>,
         val focusedPaneIndex: Int,
+        val axis: SplitAxis = SplitAxis.SIDE_BY_SIDE,
     )
 
     enum class CollapseSide {
@@ -61,6 +75,8 @@ object SplitScreenPolicy {
         val rightPaneWidthDp: Float,
         val collapseSide: CollapseSide,
         val candidateWeights: List<Float>,
+        val axis: SplitAxis = SplitAxis.SIDE_BY_SIDE,
+        val guideYPx: Float = 0f,
     )
 
     sealed class SplitDividerCommit {
@@ -69,7 +85,21 @@ object SplitScreenPolicy {
     }
 
     /**
-     * Width-driven maximum simultaneous panes:
+     * Orientation-aware split axis:
+     * - Portrait tablets (`windowHeightDp > windowWidthDp`): stacked top/bottom (`TOP_BOTTOM`)
+     *   so both webpages keep comfortable full-width readability.
+     * - Landscape tablets & square-wide foldables (`windowWidthDp >= windowHeightDp`):
+     *   side-by-side columns (`SIDE_BY_SIDE`).
+     */
+    fun resolveSplitAxis(windowWidthDp: Float, windowHeightDp: Float): SplitAxis {
+        if (!windowWidthDp.isFinite() || !windowHeightDp.isFinite() || windowHeightDp <= 0f) {
+            return SplitAxis.SIDE_BY_SIDE
+        }
+        return if (windowHeightDp > windowWidthDp) SplitAxis.TOP_BOTTOM else SplitAxis.SIDE_BY_SIDE
+    }
+
+    /**
+     * Width-driven maximum simultaneous panes (landscape / width-only helper):
      * - `< 600dp` (phones & closed foldables): 1
      * - `600..959dp` (unfolded foldables & portrait tablets): 2
      * - `>= 960dp` (11" landscape tablets, tri-folds, Android laptops): 3
@@ -80,20 +110,42 @@ object SplitScreenPolicy {
     }
 
     /**
+     * Orientation + width-driven maximum simultaneous panes:
+     * - `< 600dp`: 1 (phones & closed foldables)
+     * - Portrait tablets (`height > width`, `width >= 600dp`): capped at **2** (horizontal top/bottom split)
+     * - Landscape tablets/foldables (`width >= height`): 2 (`600..959dp`) or 3 (`>= 960dp`)
+     */
+    fun maxPanesForWindowDp(windowWidthDp: Float, windowHeightDp: Float): Int {
+        if (!windowWidthDp.isFinite() || windowWidthDp < TWO_PANE_MIN_WIDTH_DP) return 1
+        if (resolveSplitAxis(windowWidthDp, windowHeightDp) == SplitAxis.TOP_BOTTOM) {
+            return MAX_PORTRAIT_PANES
+        }
+        return maxPanesForWidthDp(windowWidthDp)
+    }
+
+    /**
      * Auto-tuck rule: if keeping the docked Zen Sidebar open would squeeze
      * the visible split panes below [MIN_PANE_WIDTH_DP] each, tuck the
      * sidebar cleanly back into the floating vertical pill.
+     *
+     * In [SplitAxis.TOP_BOTTOM] (portrait stacked split), each pane uses the full
+     * available width, so only 1x [MIN_PANE_WIDTH_DP] is required beside the sidebar.
      */
     fun shouldAutoTuckSidebar(
         visiblePaneCount: Int,
         windowWidthDp: Float,
         sidebarWidthDp: Float,
+        splitAxis: SplitAxis = SplitAxis.SIDE_BY_SIDE,
     ): Boolean {
         if (visiblePaneCount < 2) return false
         if (!windowWidthDp.isFinite() || !sidebarWidthDp.isFinite()) return false
         val remaining = windowWidthDp - sidebarWidthDp.coerceAtLeast(0f)
-        val required = visiblePaneCount * MIN_PANE_WIDTH_DP +
-            (visiblePaneCount - 1) * DIVIDER_WIDTH_DP
+        val required = if (splitAxis == SplitAxis.TOP_BOTTOM) {
+            MIN_PANE_WIDTH_DP
+        } else {
+            visiblePaneCount * MIN_PANE_WIDTH_DP +
+                (visiblePaneCount - 1) * DIVIDER_WIDTH_DP
+        }
         return remaining < required
     }
 
@@ -152,9 +204,15 @@ object SplitScreenPolicy {
         activeTabId: UUID?,
         windowWidthDp: Float,
         isFullscreen: Boolean,
+        windowHeightDp: Float = 0f,
     ): VisibleSplitLayout? {
         if (isFullscreen) return null
-        val maxPanes = maxPanesForWidthDp(windowWidthDp)
+        val axis = resolveSplitAxis(windowWidthDp, windowHeightDp)
+        val maxPanes = if (windowHeightDp > 0f) {
+            maxPanesForWindowDp(windowWidthDp, windowHeightDp)
+        } else {
+            maxPanesForWidthDp(windowWidthDp)
+        }
         if (maxPanes < 2) return null
         val reconciled = reconcileStoredGroup(storedGroup, workspaceId, validWorkspaceTabIds)
             ?: return null
@@ -186,6 +244,7 @@ object SplitScreenPolicy {
             visibleTabIds = visibleIds,
             weights = visibleWeights,
             focusedPaneIndex = focusedIndex,
+            axis = axis,
         )
     }
 
@@ -270,52 +329,56 @@ object SplitScreenPolicy {
         contentLeftPx: Float,
         contentWidthPx: Float,
         density: Float,
+        axis: SplitAxis = SplitAxis.SIDE_BY_SIDE,
     ): SplitDividerGhost {
         val count = startWeights.size.coerceAtLeast(2)
         val idx = dividerIndex.coerceIn(0, count - 2)
         val safeDensity = density.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val minPaneDp = if (axis == SplitAxis.TOP_BOTTOM) MIN_PANE_HEIGHT_DP else MIN_PANE_WIDTH_DP
         val safeContentPx = contentWidthPx.takeIf { it.isFinite() && it > 0f }
-            ?: (count * MIN_PANE_WIDTH_DP * safeDensity)
+            ?: (count * minPaneDp * safeDensity)
         val dividerPx = DIVIDER_WIDTH_DP * safeDensity
         val usablePx = (safeContentPx - (count - 1) * dividerPx).coerceAtLeast(1f)
         val norm = normalizeWeights(startWeights, count)
 
         val pairWeight = norm[idx] + norm[idx + 1]
-        val pairWidthPx = pairWeight * usablePx
+        val pairSpanPx = pairWeight * usablePx
         val deltaPx = if (dragDeltaXPx.isFinite()) dragDeltaXPx else 0f
 
-        val rawLeftPx = norm[idx] * usablePx + deltaPx
-        val rawRightPx = pairWidthPx - rawLeftPx
-        val rawLeftDp = rawLeftPx / safeDensity
-        val rawRightDp = rawRightPx / safeDensity
+        val rawFirstPx = norm[idx] * usablePx + deltaPx
+        val rawSecondPx = pairSpanPx - rawFirstPx
+        val rawFirstDp = rawFirstPx / safeDensity
+        val rawSecondDp = rawSecondPx / safeDensity
 
         val collapseSide = when {
-            rawLeftDp < COLLAPSE_PANE_THRESHOLD_DP -> CollapseSide.LEFT_PANE
-            rawRightDp < COLLAPSE_PANE_THRESHOLD_DP -> CollapseSide.RIGHT_PANE
+            rawFirstDp < COLLAPSE_PANE_THRESHOLD_DP -> CollapseSide.LEFT_PANE
+            rawSecondDp < COLLAPSE_PANE_THRESHOLD_DP -> CollapseSide.RIGHT_PANE
             else -> CollapseSide.NONE
         }
 
-        val minPanePx = (MIN_PANE_WIDTH_DP * safeDensity).coerceAtMost(pairWidthPx / 2f)
-        val clampedLeftPx = rawLeftPx.coerceIn(minPanePx, (pairWidthPx - minPanePx).coerceAtLeast(minPanePx))
-        val clampedRightPx = (pairWidthPx - clampedLeftPx).coerceAtLeast(1f)
+        val minPanePx = (minPaneDp * safeDensity).coerceAtMost(pairSpanPx / 2f)
+        val clampedFirstPx = rawFirstPx.coerceIn(minPanePx, (pairSpanPx - minPanePx).coerceAtLeast(minPanePx))
+        val clampedSecondPx = (pairSpanPx - clampedFirstPx).coerceAtLeast(1f)
 
         val candidateWeights = norm.toMutableList().apply {
-            this[idx] = clampedLeftPx / usablePx
-            this[idx + 1] = clampedRightPx / usablePx
+            this[idx] = clampedFirstPx / usablePx
+            this[idx + 1] = clampedSecondPx / usablePx
         }
 
         val prefixPx = (0 until idx).sumOf { (norm[it] * usablePx + dividerPx).toDouble() }.toFloat()
-        val visualLeftPx = rawLeftPx.coerceIn(16f * safeDensity, (pairWidthPx - 16f * safeDensity).coerceAtLeast(16f * safeDensity))
-        val guideXPx = (contentLeftPx + prefixPx + visualLeftPx + dividerPx / 2f)
+        val visualFirstPx = rawFirstPx.coerceIn(16f * safeDensity, (pairSpanPx - 16f * safeDensity).coerceAtLeast(16f * safeDensity))
+        val guideCoordPx = (contentLeftPx + prefixPx + visualFirstPx + dividerPx / 2f)
             .coerceIn(contentLeftPx, contentLeftPx + safeContentPx)
 
         return SplitDividerGhost(
             dividerIndex = idx,
-            guideXPx = guideXPx,
-            leftPaneWidthDp = (clampedLeftPx / safeDensity),
-            rightPaneWidthDp = (clampedRightPx / safeDensity),
+            guideXPx = if (axis == SplitAxis.SIDE_BY_SIDE) guideCoordPx else 0f,
+            leftPaneWidthDp = (clampedFirstPx / safeDensity),
+            rightPaneWidthDp = (clampedSecondPx / safeDensity),
             collapseSide = collapseSide,
             candidateWeights = normalizeWeights(candidateWeights, count),
+            axis = axis,
+            guideYPx = if (axis == SplitAxis.TOP_BOTTOM) guideCoordPx else 0f,
         )
     }
 

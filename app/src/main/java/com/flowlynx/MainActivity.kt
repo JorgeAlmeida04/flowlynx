@@ -350,7 +350,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     private var lastSafeInsets: androidx.core.graphics.Insets = androidx.core.graphics.Insets.NONE
 
     private fun currentMaxSplitPanes(): Int =
-        com.flowlynx.browser.split.SplitScreenPolicy.maxPanesForWidthDp(currentViewportWidthDp())
+        com.flowlynx.browser.split.SplitScreenPolicy.maxPanesForWindowDp(
+            windowWidthDp = currentViewportWidthDp(),
+            windowHeightDp = currentViewportHeightDp(),
+        )
 
     private fun resolveCurrentSplitLayout(): com.flowlynx.browser.split.SplitScreenPolicy.VisibleSplitLayout? {
         if (!::coordinator.isInitialized) return null
@@ -373,6 +376,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             activeTabId = ws.activeTabOrNull()?.id,
             windowWidthDp = currentViewportWidthDp(),
             isFullscreen = contentFullscreen,
+            windowHeightDp = currentViewportHeightDp(),
         )
     }
 
@@ -608,9 +612,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         if (visibleLayout == null || visibleLayout.visibleTabIds.size < 2 || !browserActionsReady()) {
             if (splitViewsInitialized) releaseSecondarySplitViews(deactivateSessions = true)
             if (mainLp.width != ViewGroup.LayoutParams.MATCH_PARENT ||
+                mainLp.height != ViewGroup.LayoutParams.MATCH_PARENT ||
                 mainLp.leftMargin != 0 || mainLp.topMargin != 0 || mainLp.bottomMargin != 0
             ) {
                 mainLp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                mainLp.height = ViewGroup.LayoutParams.MATCH_PARENT
                 mainLp.leftMargin = 0
                 mainLp.topMargin = 0
                 mainLp.bottomMargin = 0
@@ -628,17 +634,20 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
         val density = resources.displayMetrics.density.coerceAtLeast(0.1f)
         val windowWidthPx = currentViewportWidthPx().roundToInt().coerceAtLeast(1)
+        val windowHeightPx = currentViewportHeightPx().roundToInt().coerceAtLeast(1)
         val insetLeft = if (sidebarLeftMarginPx > 0) 0 else lastSafeInsets.left
         val insetRight = if (sidebarRightMarginPx > 0) 0 else lastSafeInsets.right
         val insetTop = lastSafeInsets.top
         val insetBottom = lastSafeInsets.bottom
         val contentWidthPx = (windowWidthPx - sidebarLeftMarginPx - sidebarRightMarginPx - insetLeft - insetRight)
             .coerceAtLeast(1)
+        val contentHeightPx = (windowHeightPx - insetTop - insetBottom).coerceAtLeast(1)
         val headerPx = (com.flowlynx.browser.split.SplitScreenPolicy.PANE_HEADER_HEIGHT_DP * density).roundToInt()
         val dividerPx = (com.flowlynx.browser.split.SplitScreenPolicy.DIVIDER_WIDTH_DP * density).roundToInt()
+        val isTopBottom = visibleLayout.axis == com.flowlynx.browser.split.SplitScreenPolicy.SplitAxis.TOP_BOTTOM
         val bounds = com.flowlynx.browser.split.SplitScreenPolicy.computePaneHorizontalBoundsPx(
             weights = visibleLayout.weights,
-            contentWidthPx = contentWidthPx,
+            contentWidthPx = if (isTopBottom) contentHeightPx else contentWidthPx,
             dividerWidthPx = dividerPx,
         )
 
@@ -676,18 +685,38 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
 
         // Position Pane 0 (main_column)
-        val (pane0Left, pane0Width) = bounds[0]
         mainCol.setPadding(0, 0, 0, 0)
-        if (mainLp.width != pane0Width ||
-            mainLp.leftMargin != insetLeft + pane0Left ||
-            mainLp.topMargin != insetTop + headerPx ||
-            mainLp.bottomMargin != insetBottom
-        ) {
-            mainLp.width = pane0Width
-            mainLp.leftMargin = insetLeft + pane0Left
-            mainLp.topMargin = insetTop + headerPx
-            mainLp.bottomMargin = insetBottom
-            mainCol.layoutParams = mainLp
+        if (isTopBottom) {
+            val (pane0Top, pane0TotalH) = bounds[0]
+            val pane0BodyH = (pane0TotalH - headerPx).coerceAtLeast(1)
+            if (mainLp.width != contentWidthPx ||
+                mainLp.height != pane0BodyH ||
+                mainLp.leftMargin != insetLeft ||
+                mainLp.topMargin != insetTop + pane0Top + headerPx ||
+                mainLp.bottomMargin != 0
+            ) {
+                mainLp.width = contentWidthPx
+                mainLp.height = pane0BodyH
+                mainLp.leftMargin = insetLeft
+                mainLp.topMargin = insetTop + pane0Top + headerPx
+                mainLp.bottomMargin = 0
+                mainCol.layoutParams = mainLp
+            }
+        } else {
+            val (pane0Left, pane0Width) = bounds[0]
+            if (mainLp.width != pane0Width ||
+                mainLp.height != ViewGroup.LayoutParams.MATCH_PARENT ||
+                mainLp.leftMargin != insetLeft + pane0Left ||
+                mainLp.topMargin != insetTop + headerPx ||
+                mainLp.bottomMargin != insetBottom
+            ) {
+                mainLp.width = pane0Width
+                mainLp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                mainLp.leftMargin = insetLeft + pane0Left
+                mainLp.topMargin = insetTop + headerPx
+                mainLp.bottomMargin = insetBottom
+                mainCol.layoutParams = mainLp
+            }
         }
 
         // Position secondary panes (split_geckoview_1, split_geckoview_2)
@@ -696,19 +725,39 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             val paneIdx = secIdx + 1
             val gv = secondaryViews[secIdx] ?: continue
             if (paneIdx < bounds.size) {
-                val (pLeft, pWidth) = bounds[paneIdx]
                 val lp = (gv.layoutParams as? android.widget.FrameLayout.LayoutParams)
-                    ?: android.widget.FrameLayout.LayoutParams(pWidth, ViewGroup.LayoutParams.MATCH_PARENT)
-                if (lp.width != pWidth ||
-                    lp.leftMargin != insetLeft + pLeft ||
-                    lp.topMargin != insetTop + headerPx ||
-                    lp.bottomMargin != insetBottom
-                ) {
-                    lp.width = pWidth
-                    lp.leftMargin = insetLeft + pLeft
-                    lp.topMargin = insetTop + headerPx
-                    lp.bottomMargin = insetBottom
-                    gv.layoutParams = lp
+                    ?: android.widget.FrameLayout.LayoutParams(contentWidthPx, ViewGroup.LayoutParams.MATCH_PARENT)
+                if (isTopBottom) {
+                    val (pTop, pTotalH) = bounds[paneIdx]
+                    val pBodyH = (pTotalH - headerPx).coerceAtLeast(1)
+                    if (lp.width != contentWidthPx ||
+                        lp.height != pBodyH ||
+                        lp.leftMargin != insetLeft ||
+                        lp.topMargin != insetTop + pTop + headerPx ||
+                        lp.bottomMargin != 0
+                    ) {
+                        lp.width = contentWidthPx
+                        lp.height = pBodyH
+                        lp.leftMargin = insetLeft
+                        lp.topMargin = insetTop + pTop + headerPx
+                        lp.bottomMargin = 0
+                        gv.layoutParams = lp
+                    }
+                } else {
+                    val (pLeft, pWidth) = bounds[paneIdx]
+                    if (lp.width != pWidth ||
+                        lp.height != ViewGroup.LayoutParams.MATCH_PARENT ||
+                        lp.leftMargin != insetLeft + pLeft ||
+                        lp.topMargin != insetTop + headerPx ||
+                        lp.bottomMargin != insetBottom
+                    ) {
+                        lp.width = pWidth
+                        lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                        lp.leftMargin = insetLeft + pLeft
+                        lp.topMargin = insetTop + headerPx
+                        lp.bottomMargin = insetBottom
+                        gv.layoutParams = lp
+                    }
                 }
                 if (gv.visibility != View.VISIBLE) gv.visibility = View.VISIBLE
             } else {
@@ -722,15 +771,17 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         // Update razor-thin focus bar + divider overlay state
         val headerItems = visibleLayout.visibleTabIds.mapIndexed { idx, tabId ->
             val tab = ws.tabs.firstOrNull { it.id == tabId }
-            val (pLeft, pWidth) = bounds[idx]
+            val (pStart, pSpan) = bounds[idx]
             com.flowlynx.browser.split.SplitPaneHeaderItem(
                 paneIndex = idx,
                 tabId = tabId.toString(),
                 title = tab?.title.orEmpty(),
                 domain = com.flowlynx.browser.toolbar.UrlPill.domainLabelFor(tab?.currentUrl.orEmpty()),
                 isFocused = idx == visibleLayout.focusedPaneIndex,
-                leftPx = insetLeft + pLeft,
-                widthPx = pWidth,
+                leftPx = if (isTopBottom) insetLeft else insetLeft + pStart,
+                widthPx = if (isTopBottom) contentWidthPx else pSpan,
+                topPx = if (isTopBottom) insetTop + pStart else insetTop,
+                paneHeightPx = if (isTopBottom) pSpan else contentHeightPx,
             )
         }
         splitChromeState = com.flowlynx.browser.split.SplitChromeUiState(
@@ -740,6 +791,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             bottomInsetPx = insetBottom,
             contentLeftInWindowPx = (sidebarLeftMarginPx + insetLeft).toFloat(),
             contentWidthPx = contentWidthPx,
+            axis = visibleLayout.axis,
+            contentTopInWindowPx = insetTop.toFloat(),
+            contentHeightPx = contentHeightPx,
         )
         splitChromeOverlayView?.visibility = View.VISIBLE
         splitChromeOverlayView?.bringToFront()
@@ -1220,6 +1274,20 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         if (rowWidth > 0) return rowWidth / density
         val cfgDp = runCatching { resources.configuration.screenWidthDp }.getOrDefault(0)
         return if (cfgDp > 0) cfgDp.toFloat() else (resources.displayMetrics.widthPixels / density)
+    }
+
+    private fun currentViewportHeightPx(): Float {
+        val rowHeight = findViewById<View>(R.id.browser_workspace_row)?.height ?: 0
+        if (rowHeight > 0) return rowHeight.toFloat()
+        return resources.displayMetrics.heightPixels.toFloat().coerceAtLeast(1f)
+    }
+
+    private fun currentViewportHeightDp(): Float {
+        val density = resources.displayMetrics.density.coerceAtLeast(0.1f)
+        val rowHeight = findViewById<View>(R.id.browser_workspace_row)?.height ?: 0
+        if (rowHeight > 0) return rowHeight / density
+        val cfgDp = runCatching { resources.configuration.screenHeightDp }.getOrDefault(0)
+        return if (cfgDp > 0) cfgDp.toFloat() else (resources.displayMetrics.heightPixels / density)
     }
 
     private fun buildZenSidebarUiState(): com.flowlynx.browser.toolbar.ZenSidebarUiState {
@@ -1993,6 +2061,13 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         val workspaceRow = android.widget.FrameLayout(this).apply {
             id = R.id.browser_workspace_row
+            addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                val widthChanged = (right - left) != (oldRight - oldLeft)
+                val heightChanged = (bottom - top) != (oldBottom - oldTop)
+                if ((widthChanged || heightChanged) && ::toolbarFragment.isInitialized) {
+                    post { if (!isFinishing && !isDestroyed) applyAdaptiveLayout() }
+                }
+            }
         }
         val contentViewport = android.widget.FrameLayout(this).apply {
             id = R.id.content_viewport
@@ -3507,6 +3582,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 visiblePaneCount = visibleSplit.visibleTabIds.size,
                 windowWidthDp = viewportWidthDp,
                 sidebarWidthDp = clampedSidebarDp,
+                splitAxis = visibleSplit.axis,
             )
         ) {
             zenSidebarOpen = false

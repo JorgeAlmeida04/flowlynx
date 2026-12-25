@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -30,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -67,6 +69,8 @@ data class SplitPaneHeaderItem(
     val isFocused: Boolean,
     val leftPx: Int,
     val widthPx: Int,
+    val topPx: Int = 0,
+    val paneHeightPx: Int = 0,
 )
 
 data class SplitChromeUiState(
@@ -76,6 +80,9 @@ data class SplitChromeUiState(
     val bottomInsetPx: Int = 0,
     val contentLeftInWindowPx: Float = 0f,
     val contentWidthPx: Int = 0,
+    val axis: SplitScreenPolicy.SplitAxis = SplitScreenPolicy.SplitAxis.SIDE_BY_SIDE,
+    val contentTopInWindowPx: Float = 0f,
+    val contentHeightPx: Int = 0,
 )
 
 data class SplitChromeCallbacks(
@@ -115,14 +122,16 @@ fun SplitScreenChromeOverlay(
             .testTag(SplitScreenTestTags.CHROME_OVERLAY),
     ) {
         // 1. Razor-thin 30dp focus bars aligned strictly above each GeckoView pane
+        val isTopBottom = state.axis == SplitScreenPolicy.SplitAxis.TOP_BOTTOM
         for (pane in state.panes) {
             val paneWidthDp = with(density) { pane.widthPx.toDp() }
+            val headerTopPx = if (isTopBottom) pane.topPx else state.topInsetPx
             val label = pane.title.ifBlank { pane.domain }.ifBlank { stringResource(R.string.side_rail_new_tab) }
             val nextSwapIndex = (pane.paneIndex + 1) % state.panes.size
 
             Box(
                 modifier = Modifier
-                    .offset { IntOffset(pane.leftPx, state.topInsetPx) }
+                    .offset { IntOffset(pane.leftPx, headerTopPx) }
                     .width(paneWidthDp)
                     .height(headerHeightDp)
                     .background(
@@ -141,28 +150,49 @@ fun SplitScreenChromeOverlay(
                             "Split pane ${pane.paneIndex + 1}: $label. Tap to focus."
                         }
                     }
-                    .pointerInput(pane.paneIndex, state.panes.size) {
-                        var accumDx = 0f
+                    .pointerInput(pane.paneIndex, state.panes.size, isTopBottom) {
+                        var accumDelta = 0f
                         var swapped = false
                         val swapThresholdPx = with(density) { 48.dp.toPx() }
-                        detectHorizontalDragGestures(
-                            onDragStart = {
-                                accumDx = 0f
-                                swapped = false
-                            },
-                            onHorizontalDrag = { change, dragAmount ->
-                                accumDx += dragAmount
-                                if (!swapped && kotlin.math.abs(accumDx) >= swapThresholdPx) {
-                                    val dir = if (accumDx > 0f) 1 else -1
-                                    val target = pane.paneIndex + dir
-                                    if (target in liveState.value.panes.indices) {
-                                        swapped = true
-                                        change.consume()
-                                        liveCallbacks.value.onSwapPanes(pane.paneIndex, target)
+                        if (isTopBottom) {
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    accumDelta = 0f
+                                    swapped = false
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    accumDelta += dragAmount
+                                    if (!swapped && kotlin.math.abs(accumDelta) >= swapThresholdPx) {
+                                        val dir = if (accumDelta > 0f) 1 else -1
+                                        val target = pane.paneIndex + dir
+                                        if (target in liveState.value.panes.indices) {
+                                            swapped = true
+                                            change.consume()
+                                            liveCallbacks.value.onSwapPanes(pane.paneIndex, target)
+                                        }
                                     }
-                                }
-                            },
-                        )
+                                },
+                            )
+                        } else {
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    accumDelta = 0f
+                                    swapped = false
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    accumDelta += dragAmount
+                                    if (!swapped && kotlin.math.abs(accumDelta) >= swapThresholdPx) {
+                                        val dir = if (accumDelta > 0f) 1 else -1
+                                        val target = pane.paneIndex + dir
+                                        if (target in liveState.value.panes.indices) {
+                                            swapped = true
+                                            change.consume()
+                                            liveCallbacks.value.onSwapPanes(pane.paneIndex, target)
+                                        }
+                                    }
+                                },
+                            )
+                        }
                     }
                     .clickable(role = Role.Tab) {
                         liveCallbacks.value.onFocusPane(pane.paneIndex)
@@ -239,7 +269,9 @@ fun SplitScreenChromeOverlay(
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                             },
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier
+                                .size(14.dp)
+                                .rotate(if (isTopBottom) 90f else 0f),
                         )
                     }
                     // Dismiss pane back to background tabs (without closing the tab)
@@ -274,116 +306,231 @@ fun SplitScreenChromeOverlay(
         // 2. Interactive ghost-guide dividers sitting cleanly in the 10dp gaps between panes
         val dividerCount = state.panes.size - 1
         for (divIdx in 0 until dividerCount) {
-            val leftPane = state.panes[divIdx]
-            val dividerLeftPx = leftPane.leftPx + leftPane.widthPx
-            var dragging by remember(divIdx) { mutableStateOf(false) }
+            val firstPane = state.panes[divIdx]
+            var dragging by remember(divIdx, isTopBottom) { mutableStateOf(false) }
 
-            Box(
-                modifier = Modifier
-                    .offset { IntOffset(dividerLeftPx, state.topInsetPx) }
-                    .width(dividerWidthDp)
-                    .fillMaxHeight()
-                    .padding(bottom = with(density) { (state.topInsetPx + state.bottomInsetPx).toDp() })
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                    .testTag(SplitScreenTestTags.divider(divIdx))
-                    .semantics {
-                        contentDescription = "Resize split panes. Drag to resize, double tap for equal widths."
-                    }
-                    .pointerInput(divIdx) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                liveCallbacks.value.onResetEqualWeights()
-                            },
-                        )
-                    }
-                    .pointerInput(divIdx, density.density) {
-                        var startWeights = liveState.value.weights
-                        var accumDxPx = 0f
-                        var lastGhost: SplitScreenPolicy.SplitDividerGhost? = null
-                        detectHorizontalDragGestures(
-                            onDragStart = {
-                                dragging = true
-                                startWeights = liveState.value.weights
-                                accumDxPx = 0f
-                                val ghost = SplitScreenPolicy.resolveDividerGhostDrag(
-                                    dividerIndex = divIdx,
-                                    startWeights = startWeights,
-                                    dragDeltaXPx = 0f,
-                                    contentLeftPx = liveState.value.contentLeftInWindowPx,
-                                    contentWidthPx = liveState.value.contentWidthPx.toFloat(),
-                                    density = density.density,
-                                )
-                                lastGhost = ghost
-                                liveCallbacks.value.onDividerGhostUpdate(ghost)
-                            },
-                            onHorizontalDrag = { change, dragAmount ->
-                                change.consume()
-                                accumDxPx += dragAmount
-                                val ghost = SplitScreenPolicy.resolveDividerGhostDrag(
-                                    dividerIndex = divIdx,
-                                    startWeights = startWeights,
-                                    dragDeltaXPx = accumDxPx,
-                                    contentLeftPx = liveState.value.contentLeftInWindowPx,
-                                    contentWidthPx = liveState.value.contentWidthPx.toFloat(),
-                                    density = density.density,
-                                )
-                                lastGhost = ghost
-                                liveCallbacks.value.onDividerGhostUpdate(ghost)
-                            },
-                            onDragEnd = {
-                                dragging = false
-                                val ghost = lastGhost
-                                lastGhost = null
-                                liveCallbacks.value.onDividerGhostUpdate(null)
-                                if (ghost != null) {
-                                    liveCallbacks.value.onDividerGhostCommit(
-                                        SplitScreenPolicy.resolveDividerCommit(
-                                            ghost = ghost,
-                                            cancelled = false,
-                                            startWeights = startWeights,
-                                        ),
-                                    )
-                                }
-                            },
-                            onDragCancel = {
-                                dragging = false
-                                val ghost = lastGhost
-                                lastGhost = null
-                                liveCallbacks.value.onDividerGhostUpdate(null)
-                                if (ghost != null) {
-                                    liveCallbacks.value.onDividerGhostCommit(
-                                        SplitScreenPolicy.resolveDividerCommit(
-                                            ghost = ghost,
-                                            cancelled = true,
-                                            startWeights = startWeights,
-                                        ),
-                                    )
-                                }
-                            },
-                        )
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                // Hairline center rule + sleek grabber pill
+            if (isTopBottom) {
+                val dividerTopPx = firstPane.topPx + firstPane.paneHeightPx
+                val dividerSpanWidthDp = with(density) { state.contentWidthPx.toDp() }
                 Box(
                     modifier = Modifier
-                        .width(1.dp)
+                        .offset { IntOffset(firstPane.leftPx, dividerTopPx) }
+                        .width(dividerSpanWidthDp)
+                        .height(dividerWidthDp)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                        .testTag(SplitScreenTestTags.divider(divIdx))
+                        .semantics {
+                            contentDescription = "Resize split panes. Drag vertically to resize, double tap for equal heights."
+                        }
+                        .pointerInput(divIdx, true) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    liveCallbacks.value.onResetEqualWeights()
+                                },
+                            )
+                        }
+                        .pointerInput(divIdx, density.density, true) {
+                            var startWeights = liveState.value.weights
+                            var accumDyPx = 0f
+                            var lastGhost: SplitScreenPolicy.SplitDividerGhost? = null
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    dragging = true
+                                    startWeights = liveState.value.weights
+                                    accumDyPx = 0f
+                                    val ghost = SplitScreenPolicy.resolveDividerGhostDrag(
+                                        dividerIndex = divIdx,
+                                        startWeights = startWeights,
+                                        dragDeltaXPx = 0f,
+                                        contentLeftPx = liveState.value.contentTopInWindowPx,
+                                        contentWidthPx = liveState.value.contentHeightPx.toFloat(),
+                                        density = density.density,
+                                        axis = SplitScreenPolicy.SplitAxis.TOP_BOTTOM,
+                                    )
+                                    lastGhost = ghost
+                                    liveCallbacks.value.onDividerGhostUpdate(ghost)
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    accumDyPx += dragAmount
+                                    val ghost = SplitScreenPolicy.resolveDividerGhostDrag(
+                                        dividerIndex = divIdx,
+                                        startWeights = startWeights,
+                                        dragDeltaXPx = accumDyPx,
+                                        contentLeftPx = liveState.value.contentTopInWindowPx,
+                                        contentWidthPx = liveState.value.contentHeightPx.toFloat(),
+                                        density = density.density,
+                                        axis = SplitScreenPolicy.SplitAxis.TOP_BOTTOM,
+                                    )
+                                    lastGhost = ghost
+                                    liveCallbacks.value.onDividerGhostUpdate(ghost)
+                                },
+                                onDragEnd = {
+                                    dragging = false
+                                    val ghost = lastGhost
+                                    lastGhost = null
+                                    liveCallbacks.value.onDividerGhostUpdate(null)
+                                    if (ghost != null) {
+                                        liveCallbacks.value.onDividerGhostCommit(
+                                            SplitScreenPolicy.resolveDividerCommit(
+                                                ghost = ghost,
+                                                cancelled = false,
+                                                startWeights = startWeights,
+                                            ),
+                                        )
+                                    }
+                                },
+                                onDragCancel = {
+                                    dragging = false
+                                    val ghost = lastGhost
+                                    lastGhost = null
+                                    liveCallbacks.value.onDividerGhostUpdate(null)
+                                    if (ghost != null) {
+                                        liveCallbacks.value.onDividerGhostCommit(
+                                            SplitScreenPolicy.resolveDividerCommit(
+                                                ghost = ghost,
+                                                cancelled = true,
+                                                startWeights = startWeights,
+                                            ),
+                                        )
+                                    }
+                                },
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    // Horizontal hairline rule + horizontal grabber pill
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(if (dragging) 48.dp else 34.dp)
+                            .height(if (dragging) 4.dp else 3.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (dragging) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
+                                },
+                            ),
+                    )
+                }
+            } else {
+                val dividerLeftPx = firstPane.leftPx + firstPane.widthPx
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(dividerLeftPx, state.topInsetPx) }
+                        .width(dividerWidthDp)
                         .fillMaxHeight()
-                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                )
-                Box(
-                    modifier = Modifier
-                        .width(if (dragging) 4.dp else 3.dp)
-                        .height(if (dragging) 44.dp else 30.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (dragging) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
-                            },
-                        ),
-                )
+                        .padding(bottom = with(density) { (state.topInsetPx + state.bottomInsetPx).toDp() })
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                        .testTag(SplitScreenTestTags.divider(divIdx))
+                        .semantics {
+                            contentDescription = "Resize split panes. Drag to resize, double tap for equal widths."
+                        }
+                        .pointerInput(divIdx, false) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    liveCallbacks.value.onResetEqualWeights()
+                                },
+                            )
+                        }
+                        .pointerInput(divIdx, density.density, false) {
+                            var startWeights = liveState.value.weights
+                            var accumDxPx = 0f
+                            var lastGhost: SplitScreenPolicy.SplitDividerGhost? = null
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    dragging = true
+                                    startWeights = liveState.value.weights
+                                    accumDxPx = 0f
+                                    val ghost = SplitScreenPolicy.resolveDividerGhostDrag(
+                                        dividerIndex = divIdx,
+                                        startWeights = startWeights,
+                                        dragDeltaXPx = 0f,
+                                        contentLeftPx = liveState.value.contentLeftInWindowPx,
+                                        contentWidthPx = liveState.value.contentWidthPx.toFloat(),
+                                        density = density.density,
+                                        axis = SplitScreenPolicy.SplitAxis.SIDE_BY_SIDE,
+                                    )
+                                    lastGhost = ghost
+                                    liveCallbacks.value.onDividerGhostUpdate(ghost)
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    accumDxPx += dragAmount
+                                    val ghost = SplitScreenPolicy.resolveDividerGhostDrag(
+                                        dividerIndex = divIdx,
+                                        startWeights = startWeights,
+                                        dragDeltaXPx = accumDxPx,
+                                        contentLeftPx = liveState.value.contentLeftInWindowPx,
+                                        contentWidthPx = liveState.value.contentWidthPx.toFloat(),
+                                        density = density.density,
+                                        axis = SplitScreenPolicy.SplitAxis.SIDE_BY_SIDE,
+                                    )
+                                    lastGhost = ghost
+                                    liveCallbacks.value.onDividerGhostUpdate(ghost)
+                                },
+                                onDragEnd = {
+                                    dragging = false
+                                    val ghost = lastGhost
+                                    lastGhost = null
+                                    liveCallbacks.value.onDividerGhostUpdate(null)
+                                    if (ghost != null) {
+                                        liveCallbacks.value.onDividerGhostCommit(
+                                            SplitScreenPolicy.resolveDividerCommit(
+                                                ghost = ghost,
+                                                cancelled = false,
+                                                startWeights = startWeights,
+                                            ),
+                                        )
+                                    }
+                                },
+                                onDragCancel = {
+                                    dragging = false
+                                    val ghost = lastGhost
+                                    lastGhost = null
+                                    liveCallbacks.value.onDividerGhostUpdate(null)
+                                    if (ghost != null) {
+                                        liveCallbacks.value.onDividerGhostCommit(
+                                            SplitScreenPolicy.resolveDividerCommit(
+                                                ghost = ghost,
+                                                cancelled = true,
+                                                startWeights = startWeights,
+                                            ),
+                                        )
+                                    }
+                                },
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    // Hairline center rule + sleek grabber pill
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(if (dragging) 4.dp else 3.dp)
+                            .height(if (dragging) 44.dp else 30.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (dragging) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
+                                },
+                            ),
+                    )
+                }
             }
         }
     }
@@ -407,54 +554,92 @@ fun SplitDividerGhostOverlay(
     } else {
         MaterialTheme.colorScheme.primary
     }
-    val lineWidthPx = with(density) { SplitScreenPolicy.GHOST_LINE_WIDTH_DP.dp.toPx() }
-    val guideLeftPx = (ghost.guideXPx - lineWidthPx / 2f).roundToInt()
+    val lineThicknessPx = with(density) { SplitScreenPolicy.GHOST_LINE_WIDTH_DP.dp.toPx() }
+    val badgeText = if (willDismiss) {
+        stringResource(R.string.split_release_to_dismiss)
+    } else {
+        "${ghost.leftPaneWidthDp.roundToInt()} dp | ${ghost.rightPaneWidthDp.roundToInt()} dp"
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .testTag(SplitScreenTestTags.GHOST_GUIDE),
     ) {
-        Box(
-            modifier = Modifier
-                .offset { IntOffset(guideLeftPx, 0) }
-                .width(SplitScreenPolicy.GHOST_LINE_WIDTH_DP.dp)
-                .fillMaxHeight()
-                .background(lineColor.copy(alpha = 0.9f)),
-        )
-
-        val badgeText = if (willDismiss) {
-            stringResource(R.string.split_release_to_dismiss)
-        } else {
-            "${ghost.leftPaneWidthDp.roundToInt()} dp | ${ghost.rightPaneWidthDp.roundToInt()} dp"
-        }
-        val badgeOffsetPx = with(density) {
-            (ghost.guideXPx - 76.dp.toPx()).coerceAtLeast(12.dp.toPx()).roundToInt()
-        }
-        Surface(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .offset { IntOffset(badgeOffsetPx, 0) }
-                .testTag(SplitScreenTestTags.GHOST_BADGE),
-            shape = CircleShape,
-            color = if (willDismiss) {
-                MaterialTheme.colorScheme.errorContainer
-            } else {
-                MaterialTheme.colorScheme.primaryContainer
-            },
-            contentColor = if (willDismiss) {
-                MaterialTheme.colorScheme.onErrorContainer
-            } else {
-                MaterialTheme.colorScheme.onPrimaryContainer
-            },
-            shadowElevation = 6.dp,
-            border = BorderStroke(1.dp, lineColor.copy(alpha = 0.6f)),
-        ) {
-            Text(
-                text = badgeText,
-                style = FlowlynxMonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        if (ghost.axis == SplitScreenPolicy.SplitAxis.TOP_BOTTOM) {
+            val guideTopPx = (ghost.guideYPx - lineThicknessPx / 2f).roundToInt()
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(0, guideTopPx) }
+                    .fillMaxWidth()
+                    .height(SplitScreenPolicy.GHOST_LINE_WIDTH_DP.dp)
+                    .background(lineColor.copy(alpha = 0.9f)),
             )
+            val badgeTopPx = with(density) {
+                (ghost.guideYPx - 20.dp.toPx()).coerceAtLeast(12.dp.toPx()).roundToInt()
+            }
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset { IntOffset(0, badgeTopPx) }
+                    .testTag(SplitScreenTestTags.GHOST_BADGE),
+                shape = CircleShape,
+                color = if (willDismiss) {
+                    MaterialTheme.colorScheme.errorContainer
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer
+                },
+                contentColor = if (willDismiss) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                },
+                shadowElevation = 6.dp,
+                border = BorderStroke(1.dp, lineColor.copy(alpha = 0.6f)),
+            ) {
+                Text(
+                    text = badgeText,
+                    style = FlowlynxMonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        } else {
+            val guideLeftPx = (ghost.guideXPx - lineThicknessPx / 2f).roundToInt()
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(guideLeftPx, 0) }
+                    .width(SplitScreenPolicy.GHOST_LINE_WIDTH_DP.dp)
+                    .fillMaxHeight()
+                    .background(lineColor.copy(alpha = 0.9f)),
+            )
+            val badgeOffsetPx = with(density) {
+                (ghost.guideXPx - 76.dp.toPx()).coerceAtLeast(12.dp.toPx()).roundToInt()
+            }
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .offset { IntOffset(badgeOffsetPx, 0) }
+                    .testTag(SplitScreenTestTags.GHOST_BADGE),
+                shape = CircleShape,
+                color = if (willDismiss) {
+                    MaterialTheme.colorScheme.errorContainer
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer
+                },
+                contentColor = if (willDismiss) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                },
+                shadowElevation = 6.dp,
+                border = BorderStroke(1.dp, lineColor.copy(alpha = 0.6f)),
+            ) {
+                Text(
+                    text = badgeText,
+                    style = FlowlynxMonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
         }
     }
 }
