@@ -44,9 +44,13 @@ import androidx.compose.runtime.collectAsState
 import com.flowlynx.browser.recovery.ProcessStartup
 import com.flowlynx.browser.recovery.StartupStatus
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.lifecycleScope
 import com.flowlynx.browser.extensions.ExtensionConsent
@@ -162,6 +166,263 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
     private var contentFullscreen: Boolean = false
     private var urlEditorExpanded by mutableStateOf(false)
+    private var wideTabLayoutMode by mutableStateOf(AppPreferences.DEFAULT_WIDE_TAB_LAYOUT_MODE)
+    private var zenSidebarWidthDp by mutableFloatStateOf(AppPreferences.DEFAULT_ZEN_SIDEBAR_WIDTH_DP)
+    private var zenSidebarOpen by mutableStateOf(false)
+    private var zenSidebarUrlExpanded by mutableStateOf(false)
+    private var zenSidebarUrlFocusNonce by mutableLongStateOf(0L)
+    private var zenSidebarRevision by mutableIntStateOf(0)
+    private var zenGhostDragPreview by mutableStateOf<com.flowlynx.browser.toolbar.ZenSidebarPolicy.GhostDragPreview?>(null)
+    private var zenSidebarHost: ComposeView? = null
+    private var zenGhostOverlay: ComposeView? = null
+
+    private fun isZenSidebarDocked(): Boolean =
+        com.flowlynx.browser.toolbar.ZenSidebarPolicy.shouldShowDockedSidebar(
+            isWide = isWideLayout(),
+            wideTabLayoutMode = wideTabLayoutMode,
+            sidebarOpen = zenSidebarOpen,
+            isFullscreen = contentFullscreen,
+        )
+
+    private fun isZenSidebarDockedRight(): Boolean =
+        com.flowlynx.browser.toolbar.ZenSidebarPolicy.isDockedRight(storedSideRail, isRtlLayout())
+
+    private fun currentViewportWidthPx(): Float {
+        val rowWidth = findViewById<View>(R.id.browser_workspace_row)?.width ?: 0
+        if (rowWidth > 0) return rowWidth.toFloat()
+        return resources.displayMetrics.widthPixels.toFloat().coerceAtLeast(1f)
+    }
+
+    private fun currentViewportWidthDp(): Float {
+        val density = resources.displayMetrics.density.coerceAtLeast(0.1f)
+        val rowWidth = findViewById<View>(R.id.browser_workspace_row)?.width ?: 0
+        if (rowWidth > 0) return rowWidth / density
+        val cfgDp = runCatching { resources.configuration.screenWidthDp }.getOrDefault(0)
+        return if (cfgDp > 0) cfgDp.toFloat() else (resources.displayMetrics.widthPixels / density)
+    }
+
+    private fun buildZenSidebarUiState(): com.flowlynx.browser.toolbar.ZenSidebarUiState {
+        val ws = runCatching { coordinator.activeWorkspace() }.getOrNull()
+        val activeTab = runCatching { coordinator.activeTabOrNull() }.getOrNull()
+        val visibleTabs = ws?.tabs?.mapIndexedNotNull { fullIdx, tab ->
+            if (tab.pendingDelete || tab.pendingDismiss) return@mapIndexedNotNull null
+            com.flowlynx.browser.toolbar.ZenSidebarTabItem(
+                id = tab.id.toString(),
+                fullIndex = fullIdx,
+                title = tab.title,
+                domain = com.flowlynx.browser.toolbar.UrlPill.domainLabelFor(tab.currentUrl),
+                isSelected = fullIdx == ws.activeTabIndex,
+                isPinned = tab.isSharedPinned,
+                isCrashed = tab.isCrashed,
+                isOffline = tab.isOffline,
+            )
+        } ?: emptyList()
+        val pins = if (ws?.isPrivate == true) {
+            emptyList()
+        } else {
+            runCatching { coordinator.sharedPinEntries() }.getOrElse { emptyList() }.map { pin ->
+                com.flowlynx.browser.toolbar.ZenSidebarPinItem(
+                    tabId = pin.tabId,
+                    label = com.flowlynx.browser.workspaces.WorkspaceManager.sharedPinLabel(pin),
+                )
+            }
+        }
+        val workspaceItems = runCatching {
+            coordinator.workspaces.mapIndexed { idx, w ->
+                com.flowlynx.browser.toolbar.ZenSidebarWorkspaceItem(
+                    id = w.id.toString(),
+                    index = idx,
+                    name = w.name,
+                    emoji = w.emoji,
+                    isPrivate = w.isPrivate,
+                    isSelected = idx == coordinator.workspaceIndex,
+                    tabCount = w.tabs.count { !it.pendingDelete && !it.pendingDismiss },
+                )
+            }
+        }.getOrElse { emptyList() }
+        val effectiveWidthDp = com.flowlynx.browser.toolbar.ZenSidebarPolicy.clampSidebarWidthDp(
+            requestedDp = zenSidebarWidthDp,
+            viewportWidthDp = currentViewportWidthDp(),
+        )
+        return com.flowlynx.browser.toolbar.ZenSidebarUiState(
+            dockRight = isZenSidebarDockedRight(),
+            widthDp = effectiveWidthDp,
+            viewportWidthPx = currentViewportWidthPx(),
+            url = activeTab?.currentUrl.orEmpty(),
+            engineSecure = activeTab?.isSecure,
+            canGoBack = runCatching { coordinator.canGoBack }.getOrDefault(false),
+            canGoForward = runCatching { coordinator.canGoForward }.getOrDefault(false),
+            canReload = canReloadTab(activeTab),
+            isPrivate = ws?.isPrivate == true,
+            activeWorkspaceName = ws?.name.orEmpty(),
+            activeWorkspaceEmoji = ws?.emoji.orEmpty(),
+            tabs = visibleTabs,
+            sharedPins = pins,
+            workspaces = workspaceItems,
+            extensionCount = cachedExtensionCount,
+            startupReady = runCatching { coordinator.isStartupReady }.getOrDefault(false),
+            urlEditorExpanded = zenSidebarUrlExpanded,
+            urlFocusNonce = zenSidebarUrlFocusNonce,
+        )
+    }
+
+    private fun setupZenSidebarViews() {
+        zenSidebarHost = findViewById<ComposeView>(R.id.zen_sidebar_host)?.apply {
+            isSaveEnabled = false
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setBrowserContent {
+                @Suppress("UNUSED_EXPRESSION")
+                zenSidebarRevision
+                val uiState = buildZenSidebarUiState()
+                com.flowlynx.browser.toolbar.ZenSidebar(
+                    state = uiState,
+                    callbacks = com.flowlynx.browser.toolbar.ZenSidebarCallbacks(
+                        onCollapseToPill = {
+                            if (browserActionsReady()) {
+                                zenSidebarUrlExpanded = false
+                                zenSidebarOpen = false
+                                zenGhostDragPreview = null
+                                zenGhostOverlay?.visibility = View.GONE
+                                applyAdaptiveLayout()
+                                toolbarFragment.revealControls()
+                            }
+                        },
+                        onBackClick = { onBackClicked() },
+                        onBackLongPress = { onBackLongPress() },
+                        onForwardClick = { onForwardClicked() },
+                        onForwardLongPress = { onForwardLongPress() },
+                        onReloadClick = {
+                            if (browserActionsReady() && coordinator.reloadActiveTab()) {
+                                attachActiveSession()
+                                refreshToolbar()
+                            }
+                        },
+                        onMenuClick = { onMenuClick() },
+                        onSecurityClick = { onSecurityInfoClicked() },
+                        onUrlEditorExpandedChanged = { expanded ->
+                            zenSidebarUrlExpanded = expanded
+                            if (expanded) zenSidebarUrlFocusNonce++
+                        },
+                        onUrlSubmit = { raw -> onGoCLicked(raw) },
+                        onCopyUrlClick = {
+                            if (browserActionsReady()) {
+                                val raw = coordinator.activeTabOrNull()?.currentUrl.orEmpty()
+                                val safe = SafeNavigationUrl.produce(raw)
+                                if (safe != null) {
+                                    val toCopy = com.flowlynx.browser.storage.ExternalIntentRouting
+                                        .validateExternalUrl(raw) ?: safe
+                                    copySafeUrlToClipboard(toCopy, coordinator.activeWorkspace().isPrivate)
+                                }
+                            }
+                        },
+                        onSelectTab = { fullIndex ->
+                            if (browserActionsReady()) {
+                                zenSidebarUrlExpanded = false
+                                coordinator.switchToTab(fullIndex)
+                                attachActiveSession()
+                                refreshToolbar()
+                            }
+                        },
+                        onCloseTab = { fullIndex ->
+                            if (browserActionsReady()) {
+                                coordinator.closeTab(fullIndex)
+                                attachActiveSession()
+                                refreshToolbar()
+                                showUndoSnackbar()
+                            }
+                        },
+                        onNewTab = {
+                            if (browserActionsReady()) {
+                                zenSidebarUrlExpanded = false
+                                coordinator.createTab()
+                                attachActiveSession()
+                                refreshToolbar()
+                            }
+                        },
+                        onOpenSharedPin = { tabIdStr ->
+                            if (browserActionsReady()) {
+                                zenSidebarUrlExpanded = false
+                                runCatching { java.util.UUID.fromString(tabIdStr) }.getOrNull()?.let { uuid ->
+                                    coordinator.openSharedPin(uuid)
+                                    attachActiveSession()
+                                    refreshToolbar()
+                                }
+                            }
+                        },
+                        onSelectWorkspace = { index ->
+                            if (browserActionsReady() && index != coordinator.workspaceIndex) {
+                                zenSidebarUrlExpanded = false
+                                coordinator.switchToWorkspace(index)
+                                attachActiveSession()
+                                refreshToolbar()
+                            }
+                        },
+                        onOpenWorkspaceManager = {
+                            if (browserActionsReady()) {
+                                openWorkspaceManager(create = false, returnToOverview = false, returnToSettings = false)
+                            }
+                        },
+                        onOpenExtensions = { onExtensionsClick() },
+                        onSwapSide = {
+                            val nextSide = if (isZenSidebarDockedRight()) {
+                                AppPreferences.SIDE_RAIL_LEFT
+                            } else {
+                                AppPreferences.SIDE_RAIL_RIGHT
+                            }
+                            onRailSideChanged(nextSide)
+                        },
+                        onGhostDragUpdate = { preview ->
+                            zenGhostDragPreview = preview
+                            zenGhostOverlay?.visibility = if (preview != null) View.VISIBLE else View.GONE
+                        },
+                        onGhostDragCommit = { result ->
+                            zenGhostDragPreview = null
+                            zenGhostOverlay?.visibility = View.GONE
+                            when (result) {
+                                is com.flowlynx.browser.toolbar.ZenSidebarPolicy.GhostCommitResult.CollapseToPill -> {
+                                    zenSidebarUrlExpanded = false
+                                    zenSidebarOpen = false
+                                    applyAdaptiveLayout()
+                                    toolbarFragment.revealControls()
+                                }
+                                is com.flowlynx.browser.toolbar.ZenSidebarPolicy.GhostCommitResult.CommitWidth -> {
+                                    zenSidebarWidthDp = result.widthDp
+                                    applyAdaptiveLayout()
+                                    lifecycleScope.launch {
+                                        try {
+                                            coordinator.appPreferences?.setZenSidebarWidthDp(result.widthDp)
+                                        } catch (e: kotlinx.coroutines.CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        onResetWidth = {
+                            zenSidebarWidthDp = com.flowlynx.browser.toolbar.ZenSidebarPolicy.DEFAULT_SIDEBAR_WIDTH_DP
+                            applyAdaptiveLayout()
+                            lifecycleScope.launch {
+                                try {
+                                    coordinator.appPreferences?.setZenSidebarWidthDp(zenSidebarWidthDp)
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                }
+                            }
+                        },
+                    ),
+                )
+            }
+        }
+        zenGhostOverlay = findViewById<ComposeView>(R.id.zen_ghost_overlay)?.apply {
+            isSaveEnabled = false
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setBrowserContent {
+                com.flowlynx.browser.toolbar.ZenGhostGuideOverlay(preview = zenGhostDragPreview)
+            }
+        }
+    }
 
     private fun syncSystemBarAppearance(
         theme: String = composeWorkspaceTheme,
@@ -229,8 +490,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         if (::toolbarFragment.isInitialized) {
             toolbarFragment.setFullscreenSuppressed(presentation.hideBrowserChrome)
         }
-        findViewById<View>(R.id.toolbar_fragment)?.visibility =
-            if (presentation.hideBrowserChrome) View.GONE else View.VISIBLE
+        applyAdaptiveLayout()
     }
 
     private fun updateWorkspaceChromeTheme(theme: String, isPrivate: Boolean) {
@@ -645,7 +905,17 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 page.setPadding(0, 0, 0, 0)
             } else {
                 val safe = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or androidx.core.view.WindowInsetsCompat.Type.displayCutout())
-                page.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                if (isZenSidebarDocked()) {
+                    val dockRight = isZenSidebarDockedRight()
+                    page.setPadding(
+                        if (dockRight) safe.left else 0,
+                        safe.top,
+                        if (dockRight) 0 else safe.right,
+                        safe.bottom,
+                    )
+                } else {
+                    page.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                }
             }
             insets
         }
@@ -801,12 +1071,40 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         }
         lifecycleScope.launch {
             try {
+                coordinator.appPreferences?.wideTabLayoutMode?.collect { mode ->
+                    val sanitized = AppPreferences.resolveWideTabLayoutMode(mode)
+                    wideTabLayoutMode = sanitized
+                    if (sanitized != AppPreferences.WIDE_TAB_LAYOUT_ZEN_SIDEBAR && zenSidebarOpen) {
+                        zenSidebarOpen = false
+                        zenSidebarUrlExpanded = false
+                    }
+                    if (!isFinishing && !isDestroyed) applyAdaptiveLayout()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+        lifecycleScope.launch {
+            try {
+                coordinator.appPreferences?.zenSidebarWidthDp?.collect { widthDp ->
+                    zenSidebarWidthDp = AppPreferences.sanitizeZenSidebarWidthDp(widthDp)
+                    if (!isFinishing && !isDestroyed) applyAdaptiveLayout()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+        setupZenSidebarViews()
+        lifecycleScope.launch {
+            try {
                 updateCachedExtensionCount(queryInstalledExtensions())
             } catch (_: Exception) {
             }
         }
-        val root = findViewById<android.widget.FrameLayout>(R.id.root_horizontal)
-        root.addView(ComposeView(this).apply {
+        val contentViewport = findViewById<android.widget.FrameLayout>(R.id.content_viewport)
+        contentViewport.addView(ComposeView(this).apply {
             emptyCanvasView = this
             visibility = View.GONE
             isSaveEnabled = false
@@ -907,11 +1205,18 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
                                 if (com.flowlynx.browser.toolbar.FullscreenPolicy.shouldShowStartPageSearchBar(
                                         emptyCanvasVisible = true,
-                                        urlEditorExpanded = urlEditorExpanded,
+                                        urlEditorExpanded = urlEditorExpanded || zenSidebarUrlExpanded,
                                     )
                                 ) {
                                     Surface(
-                                        onClick = { toolbarFragment.focusUrlInput() },
+                                        onClick = {
+                                            if (isZenSidebarDocked()) {
+                                                zenSidebarUrlExpanded = true
+                                                zenSidebarUrlFocusNonce++
+                                            } else {
+                                                toolbarFragment.focusUrlInput()
+                                            }
+                                        },
                                         modifier = Modifier
                                             .widthIn(max = 520.dp)
                                             .fillMaxWidth()
@@ -962,6 +1267,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                                             Surface(
                                                 onClick = {
                                                     if (toolbarFragment.isUrlExpanded()) toolbarFragment.cancelExpandedInput()
+                                                    zenSidebarUrlExpanded = false
                                                     runCatching { java.util.UUID.fromString(pin.tabId) }.getOrNull()?.let { uuid ->
                                                         coordinator.openSharedPin(uuid)
                                                         attachActiveSession()
@@ -1000,7 +1306,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                     }
                 }
             }
-        }, root.indexOfChild(findViewById(R.id.toolbar_fragment)), android.widget.FrameLayout.LayoutParams(-1, -1))
+        }, android.widget.FrameLayout.LayoutParams(-1, -1))
         toolbarFragment.setStartupReady(coordinator.isStartupReady)
         installStartupStatus()
         try {
@@ -1440,6 +1746,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         overviewWarmRefreshJob = null
         startupCompose?.disposeComposition()
         overviewBackdrop?.disposeComposition()
+        zenSidebarHost?.disposeComposition()
+        zenSidebarHost = null
+        zenGhostOverlay?.disposeComposition()
+        zenGhostOverlay = null
         tabOverviewOverlay?.dismissImmediate()
         tabOverviewOverlay?.view?.disposeComposition()
         tabOverviewOverlay = null
@@ -1730,9 +2040,9 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             // Back also retires an overview request still waiting for its first snapshot.
             invalidatePendingSheetRequests()
             val editorExpanded = try {
-                toolbarFragment.isExpanded()
+                toolbarFragment.isExpanded() || zenSidebarUrlExpanded
             } catch (_: Exception) {
-                false
+                zenSidebarUrlExpanded
             }
             val overlay = tabOverviewOverlay
             if (overlay != null && overlay.isVisible) {
@@ -1763,6 +2073,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                 }
                 HistoryInspector.BackResolution.CANCEL_EDITOR -> {
                     try {
+                        if (zenSidebarUrlExpanded) zenSidebarUrlExpanded = false
                         if (toolbarFragment.isExpanded()) toolbarFragment.cancelExpandedInput()
                     } catch (_: Exception) {
                     }
@@ -2054,8 +2365,69 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      */
     private fun applyAdaptiveLayout() {
         if (!::toolbarFragment.isInitialized) return
-        toolbarFragment.configureLayout(isWideLayout(),
-            NavigationDockConfig.resolveSideRailPosition(storedSideRail, isRtlLayout()) == AppPreferences.SIDE_RAIL_RIGHT)
+        val wide = isWideLayout()
+        val dockRight = isZenSidebarDockedRight()
+        toolbarFragment.configureLayout(wide, dockRight)
+
+        val sidebarDocked = isZenSidebarDocked()
+        val showFloating = com.flowlynx.browser.toolbar.ZenSidebarPolicy.shouldShowFloatingChrome(
+            isWide = wide,
+            wideTabLayoutMode = wideTabLayoutMode,
+            sidebarOpen = zenSidebarOpen,
+            isFullscreen = contentFullscreen,
+        )
+
+        val contentViewport = findViewById<android.widget.FrameLayout>(R.id.content_viewport)
+        val sidebarView = zenSidebarHost
+        if (contentViewport != null && sidebarView != null) {
+            val contentLp = contentViewport.layoutParams as? android.widget.FrameLayout.LayoutParams
+            val sidebarLp = sidebarView.layoutParams as? android.widget.FrameLayout.LayoutParams
+            if (sidebarDocked) {
+                val clampedDp = com.flowlynx.browser.toolbar.ZenSidebarPolicy.clampSidebarWidthDp(
+                    requestedDp = zenSidebarWidthDp,
+                    viewportWidthDp = currentViewportWidthDp(),
+                )
+                val targetWidthPx = (clampedDp * resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
+                val targetGravity = if (dockRight) android.view.Gravity.RIGHT else android.view.Gravity.LEFT
+                if (sidebarLp != null && (sidebarLp.width != targetWidthPx || sidebarLp.gravity != targetGravity)) {
+                    sidebarLp.width = targetWidthPx
+                    sidebarLp.gravity = targetGravity
+                    sidebarView.layoutParams = sidebarLp
+                }
+                val targetLeftMargin = if (dockRight) 0 else targetWidthPx
+                val targetRightMargin = if (dockRight) targetWidthPx else 0
+                if (contentLp != null && (contentLp.leftMargin != targetLeftMargin || contentLp.rightMargin != targetRightMargin)) {
+                    contentLp.leftMargin = targetLeftMargin
+                    contentLp.rightMargin = targetRightMargin
+                    contentViewport.layoutParams = contentLp
+                }
+                if (sidebarView.visibility != View.VISIBLE) {
+                    sidebarView.visibility = View.VISIBLE
+                }
+            } else {
+                if (sidebarView.visibility != View.GONE) {
+                    sidebarView.visibility = View.GONE
+                }
+                if (contentLp != null && (contentLp.leftMargin != 0 || contentLp.rightMargin != 0)) {
+                    contentLp.leftMargin = 0
+                    contentLp.rightMargin = 0
+                    contentViewport.layoutParams = contentLp
+                }
+                if (zenGhostDragPreview != null) {
+                    zenGhostDragPreview = null
+                    zenGhostOverlay?.visibility = View.GONE
+                }
+                if (zenSidebarUrlExpanded) {
+                    zenSidebarUrlExpanded = false
+                }
+            }
+        }
+
+        toolbarFragment.setSidebarDockedSuppressed(sidebarDocked)
+        findViewById<View>(R.id.toolbar_fragment)?.visibility =
+            if (showFloating) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.main_column)?.let { androidx.core.view.ViewCompat.requestApplyInsets(it) }
+        zenSidebarRevision++
     }
 
     private fun renderSideRail() = applyAdaptiveLayout()
@@ -2493,6 +2865,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
     override fun onTabMetadataChanged(workspaceId: java.util.UUID, tabId: java.util.UUID) {
         runOnUiThread {
             if (!coordinator.ownsUi(this) || coordinator.activeWorkspace().id != workspaceId) return@runOnUiThread
+            zenSidebarRevision++
             tabOverviewOverlay?.takeIf { it.isVisible && !it.isClosing }?.refreshOwnedState()
             val overview = supportFragmentManager.findFragmentByTag("TabsSheet") as? TabsSheet
             overview?.refreshOwnedState()
@@ -2535,6 +2908,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         runOnUiThread {
             try {
                 toolbarFragment.updateSecurityState(isSecure)
+                zenSidebarRevision++
             } catch (_: Exception) {
             }
         }
@@ -3220,6 +3594,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
 
     private fun updateCachedExtensionCount(count: Int) {
         cachedExtensionCount = count.coerceAtLeast(0)
+        zenSidebarRevision++
         try {
             toolbarFragment.updateExtensionCount(cachedExtensionCount)
         } catch (_: Exception) {
@@ -3560,6 +3935,7 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                             extraExpressiveRadii = composeExtraExpressiveRadii,
                             autoMorphBubble = autoMorph,
                             bubbleMagneticSnap = magneticSnap,
+                            wideTabLayoutMode = wideTabLayoutMode,
                             sideRailSummary = sideRailSummary,
                             handleSummary = handleSummary,
                             searchProviderSummary = providerSummary,
@@ -3625,6 +4001,23 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                                 lifecycleScope.launch {
                                     try {
                                         prefs?.setBubbleMagneticSnap(checked)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                            onWideTabLayoutModeChange = { nextMode ->
+                                val sanitized = AppPreferences.sanitizeWideTabLayoutMode(nextMode)
+                                wideTabLayoutMode = sanitized
+                                if (sanitized != AppPreferences.WIDE_TAB_LAYOUT_ZEN_SIDEBAR) {
+                                    zenSidebarOpen = false
+                                    zenSidebarUrlExpanded = false
+                                }
+                                applyAdaptiveLayout()
+                                lifecycleScope.launch {
+                                    try {
+                                        prefs?.setWideTabLayoutMode(sanitized)
                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                         throw e
                                     } catch (_: Exception) {
@@ -6070,7 +6463,31 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
      * Replaces any open overlay via [showSingleSheet]; dismiss
      * restores focus without changing selection or spawning sessions.
      */
-    override fun onTabsClick() = openTabsOverview(openSearch = false)
+    override fun onTabsClick() {
+        if (!browserActionsReady()) return
+        when (com.flowlynx.browser.toolbar.ZenSidebarPolicy.onTabsButtonAction(
+            isWide = isWideLayout(),
+            wideTabLayoutMode = wideTabLayoutMode,
+            sidebarOpen = zenSidebarOpen,
+        )) {
+            com.flowlynx.browser.toolbar.ZenSidebarPolicy.TabsAction.OPEN_ZEN_SIDEBAR -> {
+                dismissVisibleSheet()
+                tabOverviewOverlay?.dismissImmediate()
+                if (toolbarFragment.isExpanded()) toolbarFragment.cancelExpandedInput()
+                zenSidebarOpen = true
+                applyAdaptiveLayout()
+            }
+            com.flowlynx.browser.toolbar.ZenSidebarPolicy.TabsAction.COLLAPSE_ZEN_SIDEBAR -> {
+                zenSidebarUrlExpanded = false
+                zenSidebarOpen = false
+                applyAdaptiveLayout()
+                toolbarFragment.revealControls()
+            }
+            com.flowlynx.browser.toolbar.ZenSidebarPolicy.TabsAction.OPEN_CARD_VIEW -> {
+                openTabsOverview(openSearch = false)
+            }
+        }
+    }
 
     private fun ensureTabOverviewOverlay(): com.flowlynx.browser.tabs.TabOverviewOverlay {
         tabOverviewOverlay?.let { return it }
@@ -6095,10 +6512,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
             },
             onHidden = {
                 val toolbarView = findViewById<View>(R.id.toolbar_fragment)
-                toolbarView?.visibility = View.VISIBLE
                 toolbarView?.alpha = 1f
                 toolbarView?.translationX = 0f
                 toolbarView?.translationY = 0f
+                applyAdaptiveLayout()
                 setTabOverviewAccessibilityModal(false)
                 updateSecureFlag()
             },
@@ -7089,7 +7506,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         if (!browserActionsReady()) return
         runOnUiThread {
             try {
-                toolbarFragment.focusUrlInput()
+                if (isZenSidebarDocked()) {
+                    zenSidebarUrlExpanded = true
+                    zenSidebarUrlFocusNonce++
+                } else {
+                    toolbarFragment.focusUrlInput()
+                }
             } catch (_: Exception) {
             }
         }

@@ -49,6 +49,16 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         val BUBBLE_MAGNETIC_SNAP = booleanPreferencesKey("bubble_magnetic_snap")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val EXTRA_EXPRESSIVE_RADII = booleanPreferencesKey("extra_expressive_radii")
+        val WIDE_TAB_LAYOUT_MODE = stringPreferencesKey("wide_tab_layout_mode")
+        val ZEN_SIDEBAR_WIDTH_DP = floatPreferencesKey("zen_sidebar_width_dp")
+
+        const val WIDE_TAB_LAYOUT_CARD_VIEW = "CARD_VIEW"
+        const val WIDE_TAB_LAYOUT_ZEN_SIDEBAR = "ZEN_SIDEBAR"
+        const val DEFAULT_WIDE_TAB_LAYOUT_MODE = WIDE_TAB_LAYOUT_CARD_VIEW
+
+        const val DEFAULT_ZEN_SIDEBAR_WIDTH_DP = 280f
+        const val MIN_ZEN_SIDEBAR_WIDTH_DP = 220f
+        const val MAX_ZEN_SIDEBAR_WIDTH_DP = 440f
 
         const val DEFAULT_AUTO_MORPH_BUBBLE = true
         const val DEFAULT_BUBBLE_MAGNETIC_SNAP = true
@@ -75,6 +85,23 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         /** Resolved Extra-Expressive Radii read; absent -> `false`. */
         fun resolveExtraExpressiveRadii(stored: Boolean?): Boolean =
             stored ?: DEFAULT_EXTRA_EXPRESSIVE_RADII
+
+        /** Sanitize big-screen tab layout token (`CARD_VIEW`, `ZEN_SIDEBAR`); unknown/blank -> `CARD_VIEW`. */
+        fun sanitizeWideTabLayoutMode(raw: String?): String = when (raw?.trim()?.uppercase()) {
+            WIDE_TAB_LAYOUT_ZEN_SIDEBAR -> WIDE_TAB_LAYOUT_ZEN_SIDEBAR
+            else -> WIDE_TAB_LAYOUT_CARD_VIEW
+        }
+
+        /** Resolved big-screen tab layout mode; absent/invalid -> `CARD_VIEW`. */
+        fun resolveWideTabLayoutMode(stored: String?): String = sanitizeWideTabLayoutMode(stored)
+
+        /** Clamp Zen sidebar width preference in dp; non-finite/absent -> default 280dp. */
+        fun sanitizeZenSidebarWidthDp(value: Float?): Float =
+            if (value != null && value.isFinite()) {
+                value.coerceIn(MIN_ZEN_SIDEBAR_WIDTH_DP, MAX_ZEN_SIDEBAR_WIDTH_DP)
+            } else {
+                DEFAULT_ZEN_SIDEBAR_WIDTH_DP
+            }
 
         val SIDE_RAIL_POSITION = stringPreferencesKey("side_rail_position")
 
@@ -359,6 +386,12 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
     val extraExpressiveRadii: Flow<Boolean> =
         dataStore.data.map { resolveExtraExpressiveRadii(it[EXTRA_EXPRESSIVE_RADII]) }
 
+    val wideTabLayoutMode: Flow<String> =
+        dataStore.data.map { resolveWideTabLayoutMode(it[WIDE_TAB_LAYOUT_MODE]) }
+
+    val zenSidebarWidthDp: Flow<Float> =
+        dataStore.data.map { sanitizeZenSidebarWidthDp(it[ZEN_SIDEBAR_WIDTH_DP]) }
+
     /** One-shot initial appearance read for pre-composition hydration. */
     suspend fun readAppearanceSnapshot(): Pair<String, Boolean> {
         val stored = dataStore.data.first()
@@ -388,6 +421,14 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setExtraExpressiveRadii(enabled: Boolean) = editPreferences {
         it[EXTRA_EXPRESSIVE_RADII] = enabled
+    }
+
+    suspend fun setWideTabLayoutMode(mode: String) = editPreferences {
+        it[WIDE_TAB_LAYOUT_MODE] = sanitizeWideTabLayoutMode(mode)
+    }
+
+    suspend fun setZenSidebarWidthDp(widthDp: Float) = editPreferences {
+        it[ZEN_SIDEBAR_WIDTH_DP] = sanitizeZenSidebarWidthDp(widthDp)
     }
 
     val sideRailPosition: Flow<String?> =

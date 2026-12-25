@@ -59,6 +59,7 @@ class ToolbarFragment : Fragment() {
     private var startupReadyState by mutableStateOf(true)
     private var expanded by mutableStateOf(false)
     private var fullscreenSuppressedState by mutableStateOf(false)
+    private var sidebarDockedSuppressedState by mutableStateOf(false)
     private var recoveryVisible by mutableStateOf(false)
     private var emptySurfaceVisibleState by mutableStateOf(false)
     private var hostedRecoveryCard by mutableStateOf<View?>(null)
@@ -156,7 +157,7 @@ class ToolbarFragment : Fragment() {
                         onGestureActive = { gestureActive = it },
                         recoveryVisible = recoveryVisible,
                         emptyVisible = emptySurfaceVisibleState,
-                        fullscreenSuppressed = fullscreenSuppressedState,
+                        fullscreenSuppressed = fullscreenSuppressedState || sidebarDockedSuppressedState,
                         recoveryCard = if (card != null) {
                             {
                                 val radii = LocalFlowlynxRadii.current
@@ -310,10 +311,19 @@ class ToolbarFragment : Fragment() {
         }
     }
 
+    /** Suppress floating wide rail/bubble while the docked Zen Sidebar is unfolded. */
+    fun setSidebarDockedSuppressed(suppressed: Boolean) {
+        sidebarDockedSuppressedState = suppressed
+        if (suppressed) {
+            if (expanded) cancelExpandedInput() else cancelPendingEditorFocus()
+            gestureActive = false
+        }
+    }
+
     fun isFullscreenSuppressed(): Boolean = fullscreenSuppressedState
 
     fun onPageScroll(y: Int) {
-        if (fullscreenSuppressedState) return
+        if (fullscreenSuppressedState || sidebarDockedSuppressedState) return
         val density = context?.resources?.displayMetrics?.density ?: return
         chrome.scroll(
             y = y,
@@ -471,7 +481,7 @@ class ToolbarFragment : Fragment() {
     }
 
     private fun expand() {
-        if (fullscreenSuppressedState || !startupReadyState || !isAdded || view == null || editorBlocked()) return
+        if (fullscreenSuppressedState || sidebarDockedSuppressedState || !startupReadyState || !isAdded || view == null || editorBlocked()) return
         expandRequestUptime = SystemClock.uptimeMillis()
         cancelPendingEditorFocus()
         val version = editorFocusVersion

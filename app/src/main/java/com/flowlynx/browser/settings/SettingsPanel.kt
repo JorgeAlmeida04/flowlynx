@@ -49,6 +49,7 @@ fun SettingsPanel(
     extraExpressiveRadii: Boolean,
     autoMorphBubble: Boolean,
     bubbleMagneticSnap: Boolean,
+    wideTabLayoutMode: String = AppPreferences.DEFAULT_WIDE_TAB_LAYOUT_MODE,
     sideRailSummary: String,
     handleSummary: String,
     searchProviderSummary: String,
@@ -63,6 +64,7 @@ fun SettingsPanel(
     onOpenWorkspaces: () -> Unit,
     onAutoMorphBubbleChange: (Boolean) -> Unit,
     onBubbleMagneticSnapChange: (Boolean) -> Unit,
+    onWideTabLayoutModeChange: (String) -> Unit = {},
     onOpenSideRailPosition: () -> Unit,
     onOpenHandlePosition: () -> Unit,
     onOpenSearchSettings: () -> Unit,
@@ -77,6 +79,10 @@ fun SettingsPanel(
         AppPreferences.THEME_MODE_SYSTEM to stringResource(R.string.setting_theme_system),
         AppPreferences.THEME_MODE_LIGHT to stringResource(R.string.setting_theme_light),
         AppPreferences.THEME_MODE_DARK to stringResource(R.string.setting_theme_dark),
+    )
+    val wideTabLayoutOptions = listOf(
+        AppPreferences.WIDE_TAB_LAYOUT_CARD_VIEW to stringResource(R.string.setting_wide_tab_layout_card_view),
+        AppPreferences.WIDE_TAB_LAYOUT_ZEN_SIDEBAR to stringResource(R.string.setting_wide_tab_layout_zen_sidebar),
     )
 
     ExpressivePanelEntry(modifier = modifier.fillMaxWidth()) {
@@ -163,6 +169,29 @@ fun SettingsPanel(
                     onCheckedChange = onBubbleMagneticSnapChange,
                     modifier = Modifier.testTag("settings-magnetic-snap-row"),
                 )
+                ExpressiveCardDivider()
+                Column(
+                    modifier = Modifier.testTag("settings-wide-tab-layout-row"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.setting_wide_tab_layout_title),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = stringResource(R.string.setting_wide_tab_layout_summary),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ExpressiveSegmentedPills(
+                        options = wideTabLayoutOptions,
+                        selected = AppPreferences.resolveWideTabLayoutMode(wideTabLayoutMode),
+                        onSelect = onWideTabLayoutModeChange,
+                        enabled = prefsAvailable,
+                        testTagPrefix = "settings-wide-tab-layout",
+                    )
+                }
                 ExpressiveCardDivider()
                 ExpressiveActionRow(
                     title = stringResource(R.string.overflow_sidebar_position),

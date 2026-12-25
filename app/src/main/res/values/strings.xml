@@ -227,4 +227,16 @@
     <string name="extensions_uninstall_failed">Couldn’t uninstall extension.</string>
     <string name="extensions_private_notice">Extensions stay off in private browsing.</string>
     <string name="extensions_ublock_installed">Installed</string>
+    <!-- PR 2: Big-screen Zen Sidebar mode & command deck -->
+    <string name="setting_wide_tab_layout_title">Large-screen tab layout</string>
+    <string name="setting_wide_tab_layout_summary">Choose Card View or a docked Zen sidebar on tablets &amp; foldables</string>
+    <string name="setting_wide_tab_layout_card_view">Card View</string>
+    <string name="setting_wide_tab_layout_zen_sidebar">Zen Sidebar</string>
+    <string name="zen_sidebar_collapse_desc">Collapse sidebar to floating pill</string>
+    <string name="zen_sidebar_reload_desc">Reload page</string>
+    <string name="zen_sidebar_pins_label">SHARED PINS</string>
+    <string name="zen_sidebar_tabs_label">Tabs</string>
+    <string name="zen_sidebar_private_tabs_label">Private Tabs</string>
+    <string name="zen_sidebar_workspaces_button">Workspaces</string>
+    <string name="zen_sidebar_release_to_collapse">Release to collapse</string>
 </resources>
