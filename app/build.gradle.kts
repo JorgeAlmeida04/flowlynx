@@ -51,7 +51,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.example.flowlynx"
+        applicationId = "com.flowlynx.browser"
         minSdk = 30
         targetSdk = 36
         versionCode = 1
