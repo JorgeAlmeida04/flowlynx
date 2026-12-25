@@ -59,6 +59,56 @@ object FullscreenPolicy {
     ): Boolean = emptyCanvasVisible && !urlEditorExpanded
 
     /**
+     * Horizontal safe insets (in dp) for Start Page content so the centered search
+     * capsule, header, and Shared Pins never clip behind or collide with the
+     * floating wide-screen vertical side rail.
+     */
+    data class StartPageHorizontalInsets(
+        val startDp: Float,
+        val endDp: Float,
+    )
+
+    /**
+     * Whether the Start Page canvas should be visible.
+     *
+     * Intentionally independent of Activity window focus: losing focus to Android
+     * Recents / App Overview, notification shade, or multi-window must keep the
+     * Start Page visible instead of exposing GeckoView's blank white cover.
+     */
+    fun shouldShowStartPageCanvas(
+        emptyCanvasTitle: String?,
+        splitModeActive: Boolean,
+    ): Boolean = emptyCanvasTitle != null && !splitModeActive
+
+    /**
+     * Computes Start Page horizontal padding (in dp) given the viewport width and
+     * optional floating vertical side rail edge (`"LEFT"` / `"RIGHT"`, or `null` on
+     * phones and when the Zen Sidebar is already docked with a viewport margin).
+     */
+    fun resolveStartPageHorizontalInsets(
+        viewportWidthDp: Float,
+        floatingRailSide: String?,
+        railWidthDp: Float = BubbleGeometry.WIDE_RAIL_WIDTH_DP,
+        railInsetDp: Float = BubbleGeometry.WIDE_RAIL_INSET_DP,
+        railGapDp: Float = 16f,
+        maxContentWidthDp: Float = 520f,
+    ): StartPageHorizontalInsets {
+        if (floatingRailSide == null) {
+            return StartPageHorizontalInsets(startDp = 20f, endDp = 20f)
+        }
+        val railReserve = railWidthDp + railInsetDp + railGapDp
+        if (viewportWidthDp - 2f * railReserve >= maxContentWidthDp) {
+            return StartPageHorizontalInsets(startDp = railReserve, endDp = railReserve)
+        }
+        val openEdge = 24f
+        return if (floatingRailSide.equals("LEFT", ignoreCase = true)) {
+            StartPageHorizontalInsets(startDp = railReserve, endDp = openEdge)
+        } else {
+            StartPageHorizontalInsets(startDp = openEdge, endDp = railReserve)
+        }
+    }
+
+    /**
      * Whether switching away from an outgoing tab should proactively exit its
      * fullscreen session so background tabs never retain stale fullscreen state.
      */

@@ -1,6 +1,7 @@
 package com.flowlynx.browser.toolbar
 
 import com.flowlynx.browser.tabs.Tab
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -81,5 +82,61 @@ class FullscreenPolicyTest {
         assertFalse(tab.isFullscreen)
         tab.isFullscreen = true
         assertTrue(tab.isFullscreen)
+    }
+
+    @Test
+    fun startPageCanvas_staysVisibleWithoutWindowFocusUnlessSplitModeActive() {
+        assertTrue(
+            FullscreenPolicy.shouldShowStartPageCanvas(
+                emptyCanvasTitle = "No tabs in this workspace",
+                splitModeActive = false,
+            ),
+        )
+        assertFalse(
+            FullscreenPolicy.shouldShowStartPageCanvas(
+                emptyCanvasTitle = "No tabs in this workspace",
+                splitModeActive = true,
+            ),
+        )
+        assertFalse(
+            FullscreenPolicy.shouldShowStartPageCanvas(
+                emptyCanvasTitle = null,
+                splitModeActive = false,
+            ),
+        )
+    }
+
+    @Test
+    fun startPageHorizontalInsets_reservesFloatingRailClearanceOnPortraitTablets() {
+        val rightDocked = FullscreenPolicy.resolveStartPageHorizontalInsets(
+            viewportWidthDp = 640f,
+            floatingRailSide = "RIGHT",
+        )
+        assertEquals(24f, rightDocked.startDp, 0.01f)
+        assertEquals(102f, rightDocked.endDp, 0.01f)
+
+        val leftDocked = FullscreenPolicy.resolveStartPageHorizontalInsets(
+            viewportWidthDp = 640f,
+            floatingRailSide = "LEFT",
+        )
+        assertEquals(102f, leftDocked.startDp, 0.01f)
+        assertEquals(24f, leftDocked.endDp, 0.01f)
+    }
+
+    @Test
+    fun startPageHorizontalInsets_centersSymmetricallyOnLandscapeTabletsAndLeavesPhonesUnchanged() {
+        val landscape = FullscreenPolicy.resolveStartPageHorizontalInsets(
+            viewportWidthDp = 1024f,
+            floatingRailSide = "RIGHT",
+        )
+        assertEquals(102f, landscape.startDp, 0.01f)
+        assertEquals(102f, landscape.endDp, 0.01f)
+
+        val phoneOrDockedSidebar = FullscreenPolicy.resolveStartPageHorizontalInsets(
+            viewportWidthDp = 412f,
+            floatingRailSide = null,
+        )
+        assertEquals(20f, phoneOrDockedSidebar.startDp, 0.01f)
+        assertEquals(20f, phoneOrDockedSidebar.endDp, 0.01f)
     }
 }

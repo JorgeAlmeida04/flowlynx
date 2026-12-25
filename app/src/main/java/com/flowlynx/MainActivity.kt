@@ -109,6 +109,14 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         val mainCol = findViewById<android.widget.LinearLayout>(R.id.main_column)
         val view = GeckoView(this).apply {
             id = R.id.my_geckoview
+            val darkUi = isResolvedDarkUi(composeThemeMode)
+            val surfaceArgb = com.flowlynx.ui.theme.surfaceColorForTheme(
+                composeWorkspaceTheme,
+                composeWorkspacePrivate,
+                darkUi,
+            )
+            coverUntilFirstPaint(surfaceArgb)
+            setBackgroundColor(surfaceArgb)
         }
         val lp = android.widget.LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -469,8 +477,15 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         if (splitViewsInitialized) return
         val contentViewport = findViewById<android.widget.FrameLayout>(R.id.content_viewport) ?: return
         splitViewsInitialized = true
+        val surfaceArgb = com.flowlynx.ui.theme.surfaceColorForTheme(
+            composeWorkspaceTheme,
+            composeWorkspacePrivate,
+            isResolvedDarkUi(composeThemeMode),
+        )
         splitGeckoView1 = GeckoView(this).apply {
             visibility = View.GONE
+            coverUntilFirstPaint(surfaceArgb)
+            setBackgroundColor(surfaceArgb)
             setOnTouchListener { _, event ->
                 if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
                     focusSplitPaneByIndex(1)
@@ -482,6 +497,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         splitGeckoView2 = GeckoView(this).apply {
             visibility = View.GONE
+            coverUntilFirstPaint(surfaceArgb)
+            setBackgroundColor(surfaceArgb)
             setOnTouchListener { _, event ->
                 if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
                     focusSplitPaneByIndex(2)
@@ -1481,6 +1498,15 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         val lightBars = !isPrivate && !darkUi
         val surfaceArgb = com.flowlynx.ui.theme.surfaceColorForTheme(theme, isPrivate, darkUi)
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        if (android.os.Build.VERSION.SDK_INT < 35) {
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
         window.decorView.setBackgroundColor(surfaceArgb)
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = lightBars
@@ -1492,6 +1518,18 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             }
         }
         findViewById<View>(R.id.root_horizontal)?.setBackgroundColor(surfaceArgb)
+        if (::geckoView.isInitialized) {
+            geckoView.coverUntilFirstPaint(surfaceArgb)
+            geckoView.setBackgroundColor(surfaceArgb)
+        }
+        splitGeckoView1?.let {
+            it.coverUntilFirstPaint(surfaceArgb)
+            it.setBackgroundColor(surfaceArgb)
+        }
+        splitGeckoView2?.let {
+            it.coverUntilFirstPaint(surfaceArgb)
+            it.setBackgroundColor(surfaceArgb)
+        }
     }
 
     /**
@@ -1686,11 +1724,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         next(0)
     }
 
-    private var browserWindowFocused by mutableStateOf(true)
+    private var startPageFloatingRailSide by mutableStateOf<String?>(null)
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        browserWindowFocused = hasFocus || visibleSheet() != null
-        emptyCanvasView?.visibility = if (browserWindowFocused && emptyCanvasTitle != null) View.VISIBLE else View.GONE
         if (hasFocus && contentFullscreen) syncFullscreenPresentation()
         if (hasFocus && ::toolbarFragment.isInitialized) toolbarFragment.resumeEditorFocus()
         if (hasFocus) {
@@ -2225,7 +2261,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             isSaveEnabled = false
             setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setBrowserContent {
-                emptyCanvasTitle?.takeIf { browserWindowFocused }?.let { title ->
+                emptyCanvasTitle?.let { title ->
                     val activeWs = runCatching { coordinator.activeWorkspace() }.getOrNull()
                     val wsPrivate = activeWs?.isPrivate == true
                     val wsName = activeWs?.name ?: "Personal"
@@ -2234,15 +2270,27 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                         remember(wsPrivate, activeWs?.id, emptyCanvasTitle) {
                             if (wsPrivate) emptyList() else runCatching { coordinator.sharedPinEntries() }.getOrElse { emptyList() }
                         }
-                    com.flowlynx.browser.toolbar.SafeChromeOverlay(preferRight = false, avoidIme = false) {
-                        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+                    // Paint surface edge-to-edge behind transparent status/nav bars so Android 12
+                    // never shows an unpainted strip above the Start Page, while SafeChromeOverlay
+                    // keeps interactive content clear of system bars, cutouts, and folds.
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+                        com.flowlynx.browser.toolbar.SafeChromeOverlay(preferRight = false, avoidIme = false) {
+                            val horizontalInsets = com.flowlynx.browser.toolbar.FullscreenPolicy.resolveStartPageHorizontalInsets(
+                                viewportWidthDp = maxWidth.value,
+                                floatingRailSide = startPageFloatingRailSide,
+                            )
+                            val bottomPad = if (startPageFloatingRailSide != null || isWideLayout()) 48.dp else 112.dp
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .imePadding()
                                     .verticalScroll(androidx.compose.foundation.rememberScrollState())
-                                    .padding(horizontal = 20.dp)
-                                    .padding(top = 48.dp, bottom = 112.dp),
+                                    .padding(
+                                        start = horizontalInsets.startDp.dp,
+                                        end = horizontalInsets.endDp.dp,
+                                        top = 48.dp,
+                                        bottom = bottomPad,
+                                    ),
                                 verticalArrangement = Arrangement.Center,
                                 horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
                             ) {
@@ -2362,6 +2410,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                             )
                                         }
                                     }
+                                } else if (urlEditorExpanded && startPageFloatingRailSide != null) {
+                                    // Keep the Start Page brand header cleanly above the floating rail's
+                                    // vertically centered URL popout so they never collide on portrait tablets.
+                                    Spacer(Modifier.height(160.dp))
                                 }
 
                                 if (pins.isNotEmpty()) {
@@ -3526,6 +3578,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         )
 
         toolbarFragment.setSidebarDockedSuppressed(sidebarDocked)
+        startPageFloatingRailSide = if (showFloating && wide) {
+            if (dockRight) AppPreferences.SIDE_RAIL_RIGHT else AppPreferences.SIDE_RAIL_LEFT
+        } else {
+            null
+        }
         findViewById<View>(R.id.toolbar_fragment)?.visibility =
             if (showFloating) View.VISIBLE else View.GONE
         findViewById<View>(R.id.main_column)?.let { androidx.core.view.ViewCompat.requestApplyInsets(it) }
@@ -3570,7 +3627,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         } else null
         // Remove the inactive canvas View too: a transparent Compose host can occlude
         // Gecko's SurfaceView on device compositors even after its content is removed.
-        val showEmptyCanvas = emptyCanvasTitle != null && browserWindowFocused && !isSplitModeActive()
+        val showEmptyCanvas = com.flowlynx.browser.toolbar.FullscreenPolicy.shouldShowStartPageCanvas(
+            emptyCanvasTitle = emptyCanvasTitle,
+            splitModeActive = isSplitModeActive(),
+        )
         if (showEmptyCanvas) {
             ensureEmptyCanvasView()?.visibility = View.VISIBLE
         } else {
