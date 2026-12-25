@@ -36,6 +36,22 @@ object ZenSidebarPolicy {
         COLLAPSE_ZEN_SIDEBAR,
     }
 
+    /** Availability presentation for the Large-screen tab layout setting row. */
+    enum class WideTabSettingState {
+        /** Tablet or unfolded large screen (>= 600dp): active and immediately applicable. */
+        ACTIVE_LARGE_SCREEN,
+        /** Closed foldable (< 600dp with hinge sensor): configurable, takes effect when unfolded. */
+        CLOSED_FOLDABLE_HINT,
+        /** Standard slab phone (< 600dp without hinge sensor): grayed out / disabled. */
+        DISABLED_SLAB_PHONE,
+    }
+
+    fun resolveSettingState(isWide: Boolean, hasHingeSensor: Boolean): WideTabSettingState = when {
+        isWide -> WideTabSettingState.ACTIVE_LARGE_SCREEN
+        hasHingeSensor -> WideTabSettingState.CLOSED_FOLDABLE_HINT
+        else -> WideTabSettingState.DISABLED_SLAB_PHONE
+    }
+
     data class GhostDragPreview(
         val rawCandidateWidthDp: Float,
         val guideXPx: Float,

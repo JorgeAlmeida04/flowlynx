@@ -12,6 +12,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -29,6 +30,7 @@ import com.flowlynx.browser.panels.ExpressiveSwitchRow
 import com.flowlynx.browser.panels.ExpressiveTonalCard
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.toolbar.CompactHandle
+import com.flowlynx.browser.toolbar.ZenSidebarPolicy
 import kotlin.math.roundToInt
 
 /**
@@ -50,6 +52,7 @@ fun SettingsPanel(
     autoMorphBubble: Boolean,
     bubbleMagneticSnap: Boolean,
     wideTabLayoutMode: String = AppPreferences.DEFAULT_WIDE_TAB_LAYOUT_MODE,
+    wideTabSettingState: ZenSidebarPolicy.WideTabSettingState = ZenSidebarPolicy.WideTabSettingState.ACTIVE_LARGE_SCREEN,
     sideRailSummary: String,
     handleSummary: String,
     searchProviderSummary: String,
@@ -170,8 +173,20 @@ fun SettingsPanel(
                     modifier = Modifier.testTag("settings-magnetic-snap-row"),
                 )
                 ExpressiveCardDivider()
+                val wideTabRowEnabled = prefsAvailable &&
+                    wideTabSettingState != ZenSidebarPolicy.WideTabSettingState.DISABLED_SLAB_PHONE
+                val wideTabSummary = when (wideTabSettingState) {
+                    ZenSidebarPolicy.WideTabSettingState.ACTIVE_LARGE_SCREEN ->
+                        stringResource(R.string.setting_wide_tab_layout_summary)
+                    ZenSidebarPolicy.WideTabSettingState.CLOSED_FOLDABLE_HINT ->
+                        stringResource(R.string.setting_wide_tab_layout_summary_foldable_closed)
+                    ZenSidebarPolicy.WideTabSettingState.DISABLED_SLAB_PHONE ->
+                        stringResource(R.string.setting_wide_tab_layout_summary_phone_disabled)
+                }
                 Column(
-                    modifier = Modifier.testTag("settings-wide-tab-layout-row"),
+                    modifier = Modifier
+                        .alpha(if (wideTabSettingState == ZenSidebarPolicy.WideTabSettingState.DISABLED_SLAB_PHONE) 0.5f else 1f)
+                        .testTag("settings-wide-tab-layout-row"),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
@@ -180,7 +195,7 @@ fun SettingsPanel(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = stringResource(R.string.setting_wide_tab_layout_summary),
+                        text = wideTabSummary,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -188,7 +203,7 @@ fun SettingsPanel(
                         options = wideTabLayoutOptions,
                         selected = AppPreferences.resolveWideTabLayoutMode(wideTabLayoutMode),
                         onSelect = onWideTabLayoutModeChange,
-                        enabled = prefsAvailable,
+                        enabled = wideTabRowEnabled,
                         testTagPrefix = "settings-wide-tab-layout",
                     )
                 }

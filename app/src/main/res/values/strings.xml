@@ -230,6 +230,8 @@
     <!-- PR 2: Big-screen Zen Sidebar mode & command deck -->
     <string name="setting_wide_tab_layout_title">Large-screen tab layout</string>
     <string name="setting_wide_tab_layout_summary">Choose Card View or a docked Zen sidebar on tablets &amp; foldables</string>
+    <string name="setting_wide_tab_layout_summary_foldable_closed">Only triggers when the large inner screen opens</string>
+    <string name="setting_wide_tab_layout_summary_phone_disabled">Only available on tablets and foldable large screens</string>
     <string name="setting_wide_tab_layout_card_view">Card View</string>
     <string name="setting_wide_tab_layout_zen_sidebar">Zen Sidebar</string>
     <string name="zen_sidebar_collapse_desc">Collapse sidebar to floating pill</string>

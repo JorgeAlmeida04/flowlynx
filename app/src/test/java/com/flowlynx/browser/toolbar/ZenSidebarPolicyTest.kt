@@ -251,6 +251,26 @@ class ZenSidebarPolicyTest {
     }
 
     @Test
+    fun `setting state disables option on slab phones and hints on closed foldables`() {
+        assertEquals(
+            ZenSidebarPolicy.WideTabSettingState.ACTIVE_LARGE_SCREEN,
+            ZenSidebarPolicy.resolveSettingState(isWide = true, hasHingeSensor = false),
+        )
+        assertEquals(
+            ZenSidebarPolicy.WideTabSettingState.ACTIVE_LARGE_SCREEN,
+            ZenSidebarPolicy.resolveSettingState(isWide = true, hasHingeSensor = true),
+        )
+        assertEquals(
+            ZenSidebarPolicy.WideTabSettingState.CLOSED_FOLDABLE_HINT,
+            ZenSidebarPolicy.resolveSettingState(isWide = false, hasHingeSensor = true),
+        )
+        assertEquals(
+            ZenSidebarPolicy.WideTabSettingState.DISABLED_SLAB_PHONE,
+            ZenSidebarPolicy.resolveSettingState(isWide = false, hasHingeSensor = false),
+        )
+    }
+
+    @Test
     fun `AppPreferences persists and sanitizes wideTabLayoutMode and zenSidebarWidthDp`() = runBlocking {
         val dsFile = File(tempFolder.root, "zen_prefs.preferences_pb")
         val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())

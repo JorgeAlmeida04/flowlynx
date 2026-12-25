@@ -2336,6 +2336,12 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
         return NavigationDockConfig.isWide(widthDp)
     }
 
+    private fun hasHingeSensor(): Boolean =
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
+            runCatching {
+                packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_SENSOR_HINGE_ANGLE)
+            }.getOrDefault(false)
+
     private fun isRtlLayout(): Boolean {
         return try {
             resources.configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL
@@ -3936,6 +3942,10 @@ class MainActivity : AppCompatActivity(), ToolbarListener, FlowlynxApp.UiCallbac
                             autoMorphBubble = autoMorph,
                             bubbleMagneticSnap = magneticSnap,
                             wideTabLayoutMode = wideTabLayoutMode,
+                            wideTabSettingState = com.flowlynx.browser.toolbar.ZenSidebarPolicy.resolveSettingState(
+                                isWide = isWideLayout(),
+                                hasHingeSensor = hasHingeSensor(),
+                            ),
                             sideRailSummary = sideRailSummary,
                             handleSummary = handleSummary,
                             searchProviderSummary = providerSummary,
