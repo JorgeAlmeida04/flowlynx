@@ -29,7 +29,7 @@ keytool -genkeypair -v \
 
 ## 2. Extract your public SHA-256 fingerprint (for README & AppVerifier)
 
-This fingerprint is **public**—users use it in [AppVerifier](https://github.com/soupslurpr/AppVerifier) to verify that an APK was genuinely signed by you:
+This fingerprint is **public**. Users can verify with [AppVerifier](https://github.com/soupslurpr/AppVerifier) that an APK was genuinely signed by you:
 
 ```bash
 keytool -list -v \
@@ -43,7 +43,7 @@ Copy the `AA:BB:CC:...` value into `README.md` under the Download section.
 
 ## 3. Build a signed release APK locally (for hardware smoke-testing)
 
-Add these four lines to your local `local.properties` (which is gitignored) — **or** pass them as environment variables:
+Add these four lines to your local `local.properties` (which is gitignored), or pass them as environment variables:
 
 ```properties
 flowlynx.keystore.path=/home/YOUR_USER/flowlynx-keys/flowlynx-release.jks

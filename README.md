@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>One browser that adapts from a one-handed phone to a multi-pane Android workstation.</strong><br>
-  Workspaces, Firefox extensions, a docked Zen Sidebar, and orientation-aware split view—powered by Mozilla GeckoView and Jetpack Compose (Material 3).
+  Workspaces, Firefox extensions, a docked Zen Sidebar, and orientation-aware split view, powered by Mozilla GeckoView and Jetpack Compose (Material 3).
 </p>
 
 <p align="center">
@@ -37,10 +37,7 @@
   <a href="https://github.com/JorgeAlmeida04/flowlynx/issues">Report a Bug</a>
 </p>
 
-> [!NOTE]
-> **Preparing v1.0.0:** Flowlynx is in final pre-release polish. Signed APKs will be published on GitHub Releases and tracked automatically via Obtainium.
-
-Flowlynx keeps your tabs organized without getting in your way—no matter what screen you're holding. On a phone, the floating bottom address bar stays within thumb reach and tucks itself into a movable, magnetically snapped bubble while you read. Open Flowlynx on a tablet, foldable, or Android laptop and it transforms into a desktop-class workstation with a docked resizable Zen Sidebar, 2-pane top-and-bottom split view in portrait, 2-pane and 3-pane side-by-side split view in landscape, right-click menus, and hardware keyboard shortcuts.
+Flowlynx keeps your tabs organized without getting in your way, no matter what screen you're holding. On a phone, the floating bottom address bar stays within thumb reach and tucks itself into a movable, magnetically snapped bubble while you read. Open Flowlynx on a tablet, foldable, or Android laptop and it transforms into a desktop-class workstation with a docked resizable Zen Sidebar, 2-pane top-and-bottom split view in portrait, 2-pane and 3-pane side-by-side split view in landscape, right-click menus, and hardware keyboard shortcuts.
 
 Everything runs locally on **Mozilla GeckoView** with Mozilla-signed Firefox extensions (`.xpi`), named workspaces with Shared Pins, RAM-only private workspaces, and zero telemetry.
 
@@ -95,7 +92,7 @@ A9:15:93:E0:54:84:5C:D5:8D:FC:C6:7C:59:5D:47:49:8C:B2:B9:BB:5F:83:95:CC:F8:0E:54
 ## Highlights
 
 ### Firefox extensions on Android
-Flowlynx runs on **GeckoView 162** and supports Mozilla-signed Firefox extensions (`.xpi`) directly inside the browser. Browse and install add-ons from the built-in Mozilla Add-ons (AMO) catalog, paste a direct HTTPS `.xpi` link, or pick a local `.xpi` file—with explicit permission consent prompts, toolbar badges, and in-chrome extension popups.
+Flowlynx runs on **GeckoView 162** and supports Mozilla-signed Firefox extensions (`.xpi`) directly inside the browser. Browse and install add-ons from the built-in Mozilla Add-ons (AMO) catalog, paste a direct HTTPS `.xpi` link, or pick a local `.xpi` file, with explicit permission consent prompts, toolbar badges, and in-chrome extension popups.
 
 ### Adapts to every screen you hold
 - **Phones (`< 600dp`):** A floating bottom address pill that auto-morphs into a draggable bubble with magnetic edge snapping as you scroll, paired with a full-screen Card View tab switcher with swipe gestures and undo.
@@ -110,7 +107,7 @@ Flowlynx runs on **GeckoView 162** and supports Mozilla-signed Firefox extension
 - **Named Workspaces & Shared Pins:** Keep work, study, and personal tabs apart with custom palettes, icons, workspace ordering, and cross-workspace Shared Pins.
 - **Search your way:** Defaults to **DuckDuckGo**, with built-in presets for **Startpage**, **Google**, a self-hosted **SearXNG** endpoint, or any custom `%s` search template.
 - **Thoughtful navigation & media:** Long-press Back or Forward to jump through a tab's history, swipe to scrub between tabs and workspaces, and watch fullscreen HTML5 video edge-to-edge without browser chrome creeping back in on rotation.
-- **6 adaptive app icons & Material 3 Expressive:** Pick `Default`, `Crimson`, `Emerald`, `Violet`, `Amber`, or `Classic` in **Settings -> Appearance -> App icon** with `Auto`, explicit `Dark` OLED glass, and Material You monochrome theming—plus dynamic workspace palettes and an Extra-Expressive corner radii toggle.
+- **6 adaptive app icons & Material 3 Expressive:** Pick `Default`, `Crimson`, `Emerald`, `Violet`, `Amber`, or `Classic` in **Settings -> Appearance -> App icon** with `Auto`, explicit `Dark` OLED glass, and Material You monochrome theming, plus dynamic workspace palettes and an Extra-Expressive corner radii toggle.
 
 ## Explore the details
 
@@ -218,7 +215,7 @@ A few honest boundaries worth knowing upfront:
 
 - **Firefox extension compatibility:** Add-ons run against GeckoView's public Android embedder surface. Desktop Firefox support does not guarantee that every extension works identically on Android.
 - **WebAuthn / Passkeys (`play-services-fido`):** Mozilla GeckoView transitively includes Google's `play-services-fido` library to support Android FIDO2 passkeys when a site requests them. Flowlynx ships zero analytics, Firebase, Crashlytics, or ad SDKs; a dedicated GMS-free flavor is planned for main F-Droid distribution.
-- **Local-only today:** Cross-device sync is not included in v1.0—everything stays on your device.
+- **Local-only today:** Cross-device sync is not included in v1.0. Everything stays on your device.
 
 ## Report a bug or request a feature
 
@@ -250,4 +247,4 @@ For release keystore setup, signing verification, and cutting a GitHub Release t
 
 Flowlynx is licensed under the [MIT License](LICENSE). Copyright (c) 2026 Jorge Almeida.
 
-Third-party components—including Mozilla GeckoView (MPL-2.0) and vendored Material Symbols Rounded icons (Apache-2.0)—retain their respective licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Firefox and Mozilla are trademarks of the Mozilla Foundation, and this repository grants no rights to Mozilla's trademarks.
+Third-party components, including Mozilla GeckoView (MPL-2.0) and vendored Material Symbols Rounded icons (Apache-2.0), retain their respective licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Firefox and Mozilla are trademarks of the Mozilla Foundation, and this repository grants no rights to Mozilla's trademarks.
