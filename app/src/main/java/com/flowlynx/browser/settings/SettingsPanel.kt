@@ -103,6 +103,7 @@ fun SettingsPanel(
     onOpenInboxPicker: () -> Unit,
     onOpenPoolSettings: () -> Unit,
     onOpenClearBrowsingData: () -> Unit,
+    onOpenUrl: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val themeModeOptions = listOf(
@@ -367,9 +368,53 @@ fun SettingsPanel(
                 ) {
                     ExpressiveMonoBadge(text = "GeckoView", highlighted = false)
                     ExpressiveMonoBadge(text = "M3 Expressive", highlighted = false)
+                    ExpressiveMonoBadge(text = "MIT License", highlighted = false)
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AboutLinkPill(
+                        label = stringResource(R.string.setting_about_privacy),
+                        onClick = { onOpenUrl(ABOUT_PRIVACY_URL) },
+                    )
+                    AboutLinkPill(
+                        label = stringResource(R.string.setting_about_notices),
+                        onClick = { onOpenUrl(ABOUT_NOTICES_URL) },
+                    )
+                    AboutLinkPill(
+                        label = stringResource(R.string.setting_about_issues),
+                        onClick = { onOpenUrl(ABOUT_ISSUES_URL) },
+                    )
                 }
             }
         }
+    }
+}
+
+private const val ABOUT_PRIVACY_URL = "https://github.com/JorgeAlmeida04/flowlynx/blob/main/PRIVACY.md"
+private const val ABOUT_NOTICES_URL = "https://github.com/JorgeAlmeida04/flowlynx/blob/main/THIRD_PARTY_NOTICES.md"
+private const val ABOUT_ISSUES_URL = "https://github.com/JorgeAlmeida04/flowlynx/issues"
+
+@Composable
+private fun AboutLinkPill(
+    label: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            maxLines = 1,
+        )
     }
 }
 

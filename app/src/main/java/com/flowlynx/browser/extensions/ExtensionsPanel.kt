@@ -941,35 +941,40 @@ private fun StoreExtensionCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
+                    itemVerticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (ratingLabel.isNotEmpty()) {
-                        Icon(
-                            imageVector = FlowlynxIcons.Star,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = ratingLabel,
-                            style = FlowlynxMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = FlowlynxIcons.Star,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = ratingLabel,
+                                style = FlowlynxMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
                     }
                     if (usersLabel.isNotEmpty()) {
                         Text(
-                            text = if (item.isBundledUblock && !installed) "• $usersLabel" else "• $usersLabel users",
+                            text = "• $usersLabel users",
                             style = FlowlynxMonoStyle.copy(fontSize = 11.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
                         )
                     }
                     if (item.isBundledUblock && !installed) {
-                        ExpressiveMonoBadge(text = "OFFLINE", highlighted = true)
+                        ExpressiveMonoBadge(text = "BUNDLED", highlighted = true)
                     }
                 }
             }

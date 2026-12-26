@@ -1,0 +1,75 @@
+name: Bug report
+description: Report a crash, layout issue, or broken feature in Flowlynx
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for helping improve Flowlynx! Please fill out the details below so we can reproduce the issue quickly.
+
+  - type: input
+    id: version
+    attributes:
+      label: Flowlynx version
+      description: Found in Settings -> About (e.g., v1.0.0)
+      placeholder: v1.0.0
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Device model & Android version
+      description: e.g., Pixel 9 (Android 16), Galaxy Tab S9 (Android 15), vivo V2454A (Android 17)
+      placeholder: Device model, Android version
+    validations:
+      required: true
+
+  - type: dropdown
+    id: form_factor
+    attributes:
+      label: Screen type
+      options:
+        - Phone
+        - Tablet (Portrait)
+        - Tablet (Landscape)
+        - Foldable
+        - Android Laptop / Chromebook
+    validations:
+      required: true
+
+  - type: dropdown
+    id: abi
+    attributes:
+      label: APK variant
+      options:
+        - arm64-v8a
+        - armeabi-v7a
+        - x86_64
+        - Built from source
+        - Not sure
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Flowlynx and navigate to ...
+        2. Tap ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs. actual behavior
+      placeholder: What you expected to happen, and what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context or screenshots
+      description: Mention any installed Firefox extensions, active layout mode (Card View / Zen Sidebar / Split View), or attach screenshots.

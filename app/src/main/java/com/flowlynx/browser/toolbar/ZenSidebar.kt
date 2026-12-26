@@ -49,6 +49,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -1118,10 +1120,10 @@ private fun ZenSidebarTabRow(
 ) {
     val label = tab.title.ifBlank { tab.domain }.ifBlank { stringResource(R.string.side_rail_new_tab) }
     val showSubtitle = tab.domain.isNotBlank() && tab.domain != label
-    var rowWindowX by remember { mutableStateOf(0f) }
-    var rowWindowY by remember { mutableStateOf(0f) }
-    var rowWidthPx by remember { mutableStateOf(0) }
-    var rowHeightPx by remember { mutableStateOf(0) }
+    var rowWindowX by remember { mutableFloatStateOf(0f) }
+    var rowWindowY by remember { mutableFloatStateOf(0f) }
+    var rowWidthPx by remember { mutableIntStateOf(0) }
+    var rowHeightPx by remember { mutableIntStateOf(0) }
     val liveOnContextMenu = rememberUpdatedState(onContextMenu)
 
     Surface(

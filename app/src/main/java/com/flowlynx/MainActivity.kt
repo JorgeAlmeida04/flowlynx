@@ -1576,10 +1576,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             window.statusBarColor = android.graphics.Color.TRANSPARENT
             window.navigationBarColor = android.graphics.Color.TRANSPARENT
         }
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            window.isStatusBarContrastEnforced = false
-            window.isNavigationBarContrastEnforced = false
-        }
+        @Suppress("DEPRECATION")
+        window.isStatusBarContrastEnforced = false
+        window.isNavigationBarContrastEnforced = false
         window.decorView.setBackgroundColor(surfaceArgb)
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = lightBars
@@ -1622,21 +1621,15 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         } else {
             controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         }
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-            val targetCutoutMode = if (presentation.hideSystemBars) {
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                } else {
-                    android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-            } else {
-                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
-            }
-            val attrs = window.attributes
-            if (attrs.layoutInDisplayCutoutMode != targetCutoutMode) {
-                attrs.layoutInDisplayCutoutMode = targetCutoutMode
-                window.attributes = attrs
-            }
+        val targetCutoutMode = if (presentation.hideSystemBars) {
+            android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else {
+            android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+        }
+        val attrs = window.attributes
+        if (attrs.layoutInDisplayCutoutMode != targetCutoutMode) {
+            attrs.layoutInDisplayCutoutMode = targetCutoutMode
+            window.attributes = attrs
         }
         findViewById<View>(R.id.main_column)?.let { mainColumn ->
             if (!presentation.applySystemInsetsToContent) {
@@ -1827,7 +1820,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     private var sheetRequestEpoch = 0L
     private var replacingNavigationSurface = false
     internal var beforeSheetCommit: (() -> Unit)? = null
-    internal var sheetRetryPoster: (Runnable) -> Unit = { window.decorView.post(it); Unit }
+    internal var sheetRetryPoster: (Runnable) -> Unit = {
+        window.decorView.post(it)
+    }
 
     private fun invalidatePendingSheetRequests(preserveScrub: Boolean = false): Long {
         if (!preserveScrub) abandonActiveOverviewScrub()
@@ -3549,10 +3544,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     }
 
     private fun hasHingeSensor(): Boolean =
-        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
-            runCatching {
-                packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_SENSOR_HINGE_ANGLE)
-            }.getOrDefault(false)
+        runCatching {
+            packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_SENSOR_HINGE_ANGLE)
+        }.getOrDefault(false)
 
     private fun isRtlLayout(): Boolean {
         return try {
@@ -4995,8 +4989,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         )
         var isPinned by mutableStateOf(coordinator.activeTabOrNull()?.isSharedPinned == true)
         var isDesktopSite by mutableStateOf(coordinator.activeTabOrNull()?.desktopSite == true)
-        var historyCount by mutableStateOf(activeTabHistoryCount())
-        var extensionCount by mutableStateOf(cachedExtensionCount)
+        var historyCount by mutableIntStateOf(activeTabHistoryCount())
+        var extensionCount by mutableIntStateOf(cachedExtensionCount)
         var suppressRevealOnDismiss = false
         lateinit var sheet: BrowserSurfaceSheet
         fun current() = browserActionsReady() && !isFinishing && !isDestroyed && !savingTransientState &&
@@ -5353,6 +5347,14 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                 coordinator.notifyToolbarState()
                                 route = SettingsRoute.ClearBrowsingData
                             },
+                            onOpenUrl = { url ->
+                                command {
+                                    if (coordinator.openUrlInNewTab(url, inBackground = false, openInPrivate = false) != null) {
+                                        attachActiveSession()
+                                        refreshToolbar()
+                                    }
+                                }
+                            },
                         )
                     }
 
@@ -5394,7 +5396,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
                     SettingsRoute.HandlePosition -> {
                         var draftSide by remember(storedHandle) { mutableStateOf(storedHandle.first) }
-                        var draftHeight by remember(storedHandle) { mutableStateOf(storedHandle.second) }
+                        var draftHeight by remember(storedHandle) { mutableFloatStateOf(storedHandle.second) }
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -5633,7 +5635,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     }
 
                     SettingsRoute.ResidentPool -> {
-                        var current by remember(storedPool) { mutableStateOf(storedPool) }
+                        var current by remember(storedPool) { mutableIntStateOf(storedPool) }
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -6149,7 +6151,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 },
                 fullHeight = false,
             ) {
-                var current by remember(stored) { mutableStateOf(stored) }
+                var current by remember(stored) { mutableIntStateOf(stored) }
                 ExpressivePanelEntry(Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -6877,7 +6879,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         val liveIds = HashSet<String>(extensions.size)
         for (ext in extensions) {
             try {
-                val id = ext.id ?: continue
+                val id = ext.id
                 liveIds.add(id)
                 extensionById[id] = ext
             } catch (_: Exception) {
@@ -6980,7 +6982,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     private fun refreshExtensionActionDelegates(extensions: List<WebExtension>) {
         for (ext in extensions) {
             try {
-                val id = ext.id ?: continue
+                val id = ext.id
                 extensionById[id] = ext
                 ext.setActionDelegate(extensionPopupActionDelegate)
             } catch (_: Exception) {
@@ -6991,7 +6993,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     /** Track the latest engine-owned default action per extension id. */
     private fun onExtensionAction(extension: WebExtension, action: WebExtension.Action) {
         try {
-            val id = extension.id ?: return
+            val id = extension.id
             extensionById[id] = extension
             extensionActions[id] = action
             refreshExtensionPanel?.invoke()

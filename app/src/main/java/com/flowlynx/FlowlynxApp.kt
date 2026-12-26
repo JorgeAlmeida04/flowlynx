@@ -705,9 +705,9 @@ class FlowlynxApp : Application() {
             val manager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
             val lock = manager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Flowlynx:audio")
             lock.setReferenceCounted(false)
-            // Held for the pin lifetime: every exit path (pause/end/stop/
-            // deactivate/close/evict) releases it, so no timeout is used.
-            lock.acquire()
+            // Released immediately on pause/end/stop/deactivate/close/evict; a 4-hour
+            // safety ceiling prevents stuck wake locks if an engine teardown is missed.
+            lock.acquire(4L * 60L * 60L * 1000L)
             audioWakeLock = lock
         } catch (_: Exception) {
         }

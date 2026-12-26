@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Privacy Policy
+    url: https://github.com/JorgeAlmeida04/flowlynx/blob/main/PRIVACY.md
+    about: Read what stays on your device and how Flowlynx handles data
+  - name: Releases & Downloads
+    url: https://github.com/JorgeAlmeida04/flowlynx/releases
+    about: Check if your issue is already fixed in the latest release

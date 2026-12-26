@@ -19,13 +19,14 @@
     <string name="recovery_cached">View cached version</string>
     <string name="recovery_crash_title">Tab crashed unexpectedly</string>
     <string name="recovery_crash_body">Tab crashed unexpectedly. Reload to continue in the same tab.</string>
-    <string name="recovery_reload_tab">RELOAD TAB</string>
+    <string name="recovery_reload_tab">Reload Tab</string>
     <string name="recovery_cert_title">This connection is not trusted</string>
     <string name="recovery_cert_body">The site’s certificate could not be verified. Go back to stay safe.</string>
     <string name="recovery_cert_go_back">Go Back (Recommended)</string>
     <string name="recovery_cert_proceed">Proceed (Unsafe)</string>
     <string name="recovery_cert_unsupported">Bypass is not supported on this device. Staying blocked for your safety.</string>
     <string name="recovery_close">Close recovery message</string>
+    <string name="recovery_close_symbol">×</string>
     <string name="side_rail_position_left">Sidebar on left</string>
     <string name="side_rail_position_right">Sidebar on right</string>
     <string name="desc_url_pill">Address bar</string>
@@ -212,6 +213,9 @@
     <string name="setting_tabs_memory_section">Tabs &amp; Memory</string>
     <string name="setting_privacy_section">Privacy</string>
     <string name="setting_about_section">About</string>
+    <string name="setting_about_privacy">Privacy Policy</string>
+    <string name="setting_about_notices">Notices</string>
+    <string name="setting_about_issues">Report a Bug</string>
     <plurals name="history_sheet_entry_count">
         <item quantity="one">%1$d entry</item>
         <item quantity="other">%1$d entries</item>
