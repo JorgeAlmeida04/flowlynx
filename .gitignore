@@ -18,5 +18,13 @@
 AGENTS.md
 local.properties
 .idea
-_bamd
+_bmad
 _bmad-output
+.vibe/
+skills-lock.json
+
+# Android release signing keys (never commit)
+*.jks
+*.keystore
+*.p12
+*.pk8

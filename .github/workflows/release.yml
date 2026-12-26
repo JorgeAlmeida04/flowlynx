@@ -1,0 +1,163 @@
+name: Android Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-draft-release:
+    name: Build, Verify & Sign Release APKs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Validate signing secrets are configured
+        env:
+          KEYSTORE_B64: ${{ secrets.FLOWLYNX_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.FLOWLYNX_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.FLOWLYNX_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.FLOWLYNX_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing one or more required release signing secrets (FLOWLYNX_KEYSTORE_BASE64, FLOWLYNX_KEYSTORE_PASSWORD, FLOWLYNX_KEY_ALIAS, FLOWLYNX_KEY_PASSWORD). See docs/RELEASE.md."
+            exit 1
+          fi
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install required Android SDK platform & build-tools
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "${SDK_ROOT}/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          COMPILE_MAJOR=$(grep -oE 'version\s*=\s*release\([0-9]+\)' app/build.gradle.kts | grep -oE '[0-9]+' | head -n 1)
+          COMPILE_MINOR=$(grep -oE 'minorApiLevel\s*=\s*[0-9]+' app/build.gradle.kts | grep -oE '[0-9]+' | head -n 1 || true)
+          if [ -n "$COMPILE_MINOR" ]; then
+            PLATFORM="platforms;android-${COMPILE_MAJOR}.${COMPILE_MINOR}"
+          else
+            PLATFORM="platforms;android-${COMPILE_MAJOR}"
+          fi
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "$PLATFORM" "build-tools;${COMPILE_MAJOR}.0.0"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode temporary signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.FLOWLYNX_KEYSTORE_BASE64 }}
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/flowlynx-release.jks"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          echo "FLOWLYNX_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+
+      - name: Run verification suite and build signed release APKs
+        env:
+          FLOWLYNX_KEYSTORE_PASSWORD: ${{ secrets.FLOWLYNX_KEYSTORE_PASSWORD }}
+          FLOWLYNX_KEY_ALIAS: ${{ secrets.FLOWLYNX_KEY_ALIAS }}
+          FLOWLYNX_KEY_PASSWORD: ${{ secrets.FLOWLYNX_KEY_PASSWORD }}
+        run: |
+          ./gradlew :app:testDebugUnitTest :app:lintDebug :app:verifyPackagedGeckoLogs :app:assembleRelease --console=plain
+
+      - name: Verify APK signatures and stage release assets
+        id: stage
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          OUT_DIR="${RUNNER_TEMP}/release-assets"
+          mkdir -p "$OUT_DIR"
+
+          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under ${ANDROID_HOME}/build-tools"
+            exit 1
+          fi
+
+          CERT_SHA256=""
+          for ABI in arm64-v8a armeabi-v7a x86_64; do
+            SRC="app/build/outputs/apk/release/app-${ABI}-release.apk"
+            if [ ! -f "$SRC" ]; then
+              echo "::error::Expected signed APK not found: $SRC"
+              exit 1
+            fi
+            DST="${OUT_DIR}/flowlynx-${TAG}-${ABI}.apk"
+            cp "$SRC" "$DST"
+            echo "Verifying ${DST}..."
+            VERIFY_OUT=$("$APKSIGNER" verify --print-certs "$DST")
+            echo "$VERIFY_OUT"
+            if [ -z "$CERT_SHA256" ]; then
+              RAW_HEX=$(printf '%s\n' "$VERIFY_OUT" | grep -i 'certificate SHA-256 digest:' | head -n 1 | awk '{print $NF}' | tr '[:lower:]' '[:upper:]')
+              CERT_SHA256=$(printf '%s' "$RAW_HEX" | sed 's/../&:/g; s/:$//')
+            fi
+          done
+
+          (cd "$OUT_DIR" && sha256sum flowlynx-*.apk > SHA256SUMS.txt)
+          cat "${OUT_DIR}/SHA256SUMS.txt"
+          echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "out_dir=${OUT_DIR}" >> "$GITHUB_OUTPUT"
+
+      - name: Remove temporary signing keystore
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/flowlynx-release.jks"
+
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          OUT_DIR="${{ steps.stage.outputs.out_dir }}"
+          CERT_SHA256="${{ steps.stage.outputs.cert_sha256 }}"
+
+          cat > "${RUNNER_TEMP}/release-notes.md" <<EOF
+          ## Flowlynx ${TAG}
+
+          ### Downloads
+          - **\`flowlynx-${TAG}-arm64-v8a.apk\`** — Recommended for almost all modern Android phones, foldables, and tablets.
+          - **\`flowlynx-${TAG}-armeabi-v7a.apk\`** — Older 32-bit ARM Android devices.
+          - **\`flowlynx-${TAG}-x86_64.apk\`** — Android emulators and x86_64 tablets/laptops.
+
+          ### Signing Certificate Fingerprint (SHA-256)
+          Verify with [AppVerifier](https://github.com/soupslurpr/AppVerifier):
+          \`\`\`
+          ${CERT_SHA256}
+          \`\`\`
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${OUT_DIR}"/* --clobber
+          else
+            gh release create "$TAG" "${OUT_DIR}"/* \
+              --draft \
+              --title "Flowlynx ${TAG}" \
+              --notes-file "${RUNNER_TEMP}/release-notes.md"
+          fi
