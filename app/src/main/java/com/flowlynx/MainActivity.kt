@@ -1065,26 +1065,51 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     }
 
     private fun enqueueMediaDownload(url: String) {
-        val validated = com.flowlynx.browser.storage.ExternalIntentRouting
-            .validateExternalUrl(url) ?: return
+        val request = com.flowlynx.browser.downloads.DownloadPolicy.resolve(
+            url = url,
+            contentDisposition = null,
+            contentType = null,
+            isPrivate = coordinator.activeWorkspace().isPrivate,
+        ) ?: return
+        enqueueDownloadRequest(request)
+    }
+
+    private fun enqueueDownloadRequest(request: com.flowlynx.browser.downloads.WebDownloadRequest) {
         try {
-            val uri = Uri.parse(validated)
-            val rawName = uri.lastPathSegment?.substringBefore('?')?.trim().orEmpty()
-            val cleanName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                .takeIf { it.isNotBlank() && it != "." && it != ".." }
-                ?: "flowlynx_media_${System.currentTimeMillis()}"
+            val uri = Uri.parse(request.url)
             val dm = getSystemService(android.app.DownloadManager::class.java) ?: run {
                 toastShort(getString(R.string.context_menu_download_failed))
                 return
             }
-            val request = android.app.DownloadManager.Request(uri)
-                .setTitle(cleanName)
+            val dmRequest = android.app.DownloadManager.Request(uri)
+                .setTitle(request.fileName)
                 .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, cleanName)
-            dm.enqueue(request)
+                .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, request.fileName)
+            request.mimeType?.let { dmRequest.setMimeType(it) }
+            dm.enqueue(dmRequest)
             toastShort(getString(R.string.context_menu_download_started))
         } catch (_: Exception) {
             toastShort(getString(R.string.context_menu_download_failed))
+        }
+    }
+
+    override fun onDownloadRequested(request: com.flowlynx.browser.downloads.WebDownloadRequest) {
+        runOnUiThread {
+            if (!browserActionsReady() || isFinishing || isDestroyed) return@runOnUiThread
+            if (!request.isPrivate) {
+                enqueueDownloadRequest(request)
+                return@runOnUiThread
+            }
+            // Private workspaces warn before handing a download to Android DownloadManager,
+            // since OS downloads save files and download history outside private RAM state.
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.download_private_confirm_title)
+                .setMessage(getString(R.string.download_private_confirm_body, request.fileName))
+                .setPositiveButton(R.string.download_private_confirm_action) { _, _ ->
+                    enqueueDownloadRequest(request)
+                }
+                .setNegativeButton(R.string.download_private_cancel_action, null)
+                .show()
         }
     }
 

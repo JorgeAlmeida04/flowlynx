@@ -93,6 +93,8 @@ class FlowlynxApp : Application() {
         fun onFullScreenChanged(fullScreen: Boolean) {}
         /** PR 3: web-page context menu from mouse right-click or touch long-press. */
         fun onContextMenuRequested(request: WebContextMenuRequest) {}
+        /** Web file download triggered by GeckoView's external response delegate. */
+        fun onDownloadRequested(request: com.flowlynx.browser.downloads.WebDownloadRequest) {}
     }
 
     data class WebContextMenuRequest(
@@ -1982,6 +1984,33 @@ class FlowlynxApp : Application() {
                         title = label,
                     ),
                 )
+            }
+
+            override fun onExternalResponse(
+                sess: GeckoSession,
+                response: org.mozilla.geckoview.WebResponse,
+            ) {
+                val (workspace, tabIndex) = findTab(sess)
+                if (workspace == null || tabIndex == -1) return
+                if (tabCoordinator.isWorkspaceFenced(workspace.id.toString()) || workspace.id in purgingWorkspaceIds) return
+                val tab = workspace.tabs[tabIndex]
+                if (tab.session !== sess || tab.pendingDelete || tab.pendingDismiss) return
+                if (ownerId != null && tab.id != ownerId) return
+                if (tab.generation != creationGeneration) return
+                val headers = response.headers
+                val disposition = headers.entries.firstOrNull {
+                    it.key.equals("content-disposition", ignoreCase = true)
+                }?.value
+                val contentType = headers.entries.firstOrNull {
+                    it.key.equals("content-type", ignoreCase = true)
+                }?.value
+                val request = com.flowlynx.browser.downloads.DownloadPolicy.resolve(
+                    url = response.uri,
+                    contentDisposition = disposition,
+                    contentType = contentType,
+                    isPrivate = workspace.isPrivate,
+                ) ?: return
+                uiCallbacks?.onDownloadRequested(request)
             }
 
             override fun onCrash(sess: GeckoSession) {

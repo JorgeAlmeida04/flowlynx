@@ -385,11 +385,11 @@ class ExtensionInstallerTest {
 
     @Test
     fun bundledAsset_isVendoredPerSpec() {
-        // Pinned binary from the spec Implementation Notes (uBO 1.75.0):
+        // Pinned Mozilla-signed uBlock Origin binary (uBO 1.78.2):
         // present in the APK source tree and within the staging cap.
         val asset = File("src/main/assets/extensions/ublock.xpi")
         assertTrue(asset.isFile)
-        assertEquals(4_650_100L, asset.length())
+        assertEquals(4_650_809L, asset.length())
         assertTrue(asset.length() <= ExtensionInstaller.MAX_STAGING_BYTES)
     }
 }

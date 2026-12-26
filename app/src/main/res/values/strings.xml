@@ -250,6 +250,10 @@
     <string name="context_menu_opened_background">Opened in background tab</string>
     <string name="context_menu_download_started">Download started</string>
     <string name="context_menu_download_failed">Couldn’t start download</string>
+    <string name="download_private_confirm_title">Download in Private Mode?</string>
+    <string name="download_private_confirm_body">“%1$s” will be saved to Android Downloads and recorded outside private browsing.</string>
+    <string name="download_private_confirm_action">Download anyway</string>
+    <string name="download_private_cancel_action">Cancel</string>
     <string name="context_menu_share_chooser">Share link</string>
     <!-- PR 4: Draggable 2- and 3-pane split screen -->
     <string name="split_release_to_dismiss">Release to close pane</string>
