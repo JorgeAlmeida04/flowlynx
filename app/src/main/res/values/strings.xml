@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">flowlynx</string>
+    <string name="app_name">Flowlynx</string>
     <string name="desc_back">Back</string>
     <string name="desc_forward">Forward</string>
     <string name="desc_workspace">Workspace</string>
