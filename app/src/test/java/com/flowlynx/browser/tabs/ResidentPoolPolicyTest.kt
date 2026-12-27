@@ -148,4 +148,43 @@ class ResidentPoolPolicyTest {
         assertTrue(ResidentPoolPolicy.isEpochStale(2L, 1L))
         assertFalse(ResidentPoolPolicy.isEpochStale(2L, 2L))
     }
+
+    @Test
+    fun trimMemory_ignoresNormalAppSwitchAndMildLevels() {
+        // Normal app switch (UI_HIDDEN = 20) and mild/background trim must NOT nuke tabs.
+        assertFalse(ResidentPoolPolicy.shouldTriggerMemoryPressure(20))
+        assertFalse(ResidentPoolPolicy.shouldTriggerMemoryPressure(5))
+        assertFalse(ResidentPoolPolicy.shouldTriggerMemoryPressure(10))
+        assertFalse(ResidentPoolPolicy.shouldTriggerMemoryPressure(40))
+        // Only genuine critical/complete memory pressure triggers latch.
+        assertTrue(ResidentPoolPolicy.shouldTriggerMemoryPressure(15))
+        assertTrue(ResidentPoolPolicy.shouldTriggerMemoryPressure(60))
+        assertTrue(ResidentPoolPolicy.shouldTriggerMemoryPressure(80))
+    }
+
+    @Test
+    fun mediaAwareSelection_evictsNonMediaBeforePausedMediaTabs() {
+        val active = UUID.randomUUID()
+        val pausedYoutube = ResidentPoolPolicy.PoolEntry(UUID.randomUUID(), 5L, true, false)
+        val regularTab = ResidentPoolPolicy.PoolEntry(UUID.randomUUID(), 20L, true, false)
+        val live = ResidentPoolPolicy.PoolEntry(active, 30L, true, false)
+
+        // Even though pausedYoutube is older, regularTab is suspended first.
+        val firstPick = ResidentPoolPolicy.selectVictimWithMediaPreference(
+            tabs = listOf(pausedYoutube, regularTab, live),
+            activeId = active,
+            hardProtectedIds = emptySet(),
+            softMediaIds = setOf(pausedYoutube.id),
+        )
+        assertEquals(regularTab.id, firstPick?.id)
+
+        // When only paused media remains, it can still be evicted to prevent OOM.
+        val fallbackPick = ResidentPoolPolicy.selectVictimWithMediaPreference(
+            tabs = listOf(pausedYoutube, live),
+            activeId = active,
+            hardProtectedIds = emptySet(),
+            softMediaIds = setOf(pausedYoutube.id),
+        )
+        assertEquals(pausedYoutube.id, fallbackPick?.id)
+    }
 }

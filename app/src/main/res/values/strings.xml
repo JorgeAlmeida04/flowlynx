@@ -214,8 +214,13 @@
     <string name="setting_hub_subtitle">Choose a category to customize Flowlynx</string>
     <string name="setting_hub_appearance_summary">Theme mode, rounded corners, and app icon</string>
     <string name="setting_hub_controls_summary">Floating bubble, magnetic snap, and edge positions</string>
-    <string name="setting_hub_search_summary">Search engine, desktop site, and external links</string>
-    <string name="setting_hub_tabs_summary">Workspaces, large-screen tab layout, and session memory</string>
+    <string name="setting_hub_search_summary">Default browser, search engine, desktop site, and links</string>
+    <string name="setting_hub_tabs_summary">Workspaces, large-screen layout, and active tabs in memory</string>
+    <string name="setting_default_browser_title">Default browser</string>
+    <string name="setting_default_browser_summary_off">Open links from other apps directly in Flowlynx</string>
+    <string name="setting_default_browser_summary_on">Flowlynx is already your default browser</string>
+    <string name="setting_default_browser_badge_on">Default</string>
+    <string name="setting_default_browser_badge_off">Set</string>
     <string name="setting_hub_clear_data_summary">Remove history, cookies, site data, or cached previews</string>
     <string name="setting_privacy_section">Privacy</string>
     <string name="setting_about_section">About</string>

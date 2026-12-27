@@ -417,7 +417,7 @@ fun NavigationControlsSettingsPage(
     }
 }
 
-/** Category sub-page: Search & Links (search engine, desktop site, external routing, inbox). */
+/** Category sub-page: Search & Links (default browser, search engine, desktop site, external routing, inbox). */
 @Composable
 fun SearchLinksSettingsPage(
     isPrivate: Boolean,
@@ -432,6 +432,8 @@ fun SearchLinksSettingsPage(
     onOpenRoutingMode: () -> Unit,
     onOpenInboxPicker: () -> Unit,
     modifier: Modifier = Modifier,
+    isDefaultBrowser: Boolean = false,
+    onSetDefaultBrowser: () -> Unit = {},
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -449,6 +451,20 @@ fun SearchLinksSettingsPage(
             modifier = Modifier.testTag("settings-card-search"),
             cornerRadius = 26.dp,
         ) {
+            ExpressiveActionRow(
+                title = stringResource(R.string.setting_default_browser_title),
+                summary = stringResource(
+                    if (isDefaultBrowser) R.string.setting_default_browser_summary_on
+                    else R.string.setting_default_browser_summary_off,
+                ),
+                valueBadge = stringResource(
+                    if (isDefaultBrowser) R.string.setting_default_browser_badge_on
+                    else R.string.setting_default_browser_badge_off,
+                ),
+                onClick = onSetDefaultBrowser,
+                modifier = Modifier.testTag("settings-default-browser-row"),
+            )
+            ExpressiveCardDivider()
             ExpressiveActionRow(
                 title = "Search provider",
                 valueBadge = searchProviderSummary,
@@ -564,8 +580,8 @@ fun TabsWorkspacesSettingsPage(
             }
             ExpressiveCardDivider()
             ExpressiveActionRow(
-                title = "Resident sessions",
-                summary = "Active GeckoView session pool ceiling",
+                title = "Active tabs in memory",
+                summary = "How many open tabs stay awake before older ones sleep to save RAM",
                 valueBadge = residentPoolSummary,
                 enabled = prefsAvailable,
                 onClick = onOpenPoolSettings,

@@ -77,18 +77,23 @@ fun PoolSettingsRow(
             ) {
                 Text(
                     text = if (pressureLatched) {
-                        "Memory pressure latched: limit 3 for this session."
+                        "Low memory mode: keeping 3 active tabs awake until memory recovers."
                     } else {
-                        "Effective limit: $effective session(s)."
+                        "Up to $effective active tab(s) stay awake in memory at once. Older tabs sleep automatically and reload when tapped."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.weight(1f),
                 )
                 ExpressiveMonoBadge(
-                    text = "$effective MAX",
+                    text = "$effective AWAKE",
                     highlighted = !pressureLatched,
                 )
             }
+            Text(
+                text = "You can open unlimited tabs. Tabs playing media stay protected from sleeping.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         Column(
@@ -99,7 +104,7 @@ fun PoolSettingsRow(
         ) {
             for (option in options) {
                 val isSelected = displayed == option
-                val label = if (option == 0) "Automatic ($tier)" else "$option sessions"
+                val label = if (option == 0) "Automatic ($tier active tabs)" else "$option active tabs"
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
