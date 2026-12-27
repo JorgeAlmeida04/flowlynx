@@ -39,17 +39,17 @@
 
 Flowlynx keeps your tabs organized without getting in your way, no matter what screen you're holding. On a phone, the floating bottom address bar stays within thumb reach and tucks itself into a movable, magnetically snapped bubble while you read. Open Flowlynx on a tablet, foldable, or Android laptop and it transforms into a desktop-class workstation with a docked resizable Zen Sidebar, 2-pane top-and-bottom split view in portrait, 2-pane and 3-pane side-by-side split view in landscape, right-click menus, and hardware keyboard shortcuts.
 
-Everything runs locally on **Mozilla GeckoView** with Mozilla-signed Firefox extensions (`.xpi`), named workspaces with Shared Pins, RAM-only private workspaces, and zero telemetry.
+Everything runs locally on **Mozilla GeckoView** with a 10-second Fast Setup, pre-installed auto-updating **uBlock Origin** (with per-extension Private Tabs control), Mozilla-signed Firefox extensions (`.xpi`), named workspaces with Shared Pins, RAM-only private workspaces, and zero telemetry.
 
 <p align="center">
   <img src="docs/screenshots/flowlynx-phone-pill.png" alt="Flowlynx on phone with floating bottom address pill" height="340" />
   &nbsp;
   <img src="docs/screenshots/flowlynx-phone-tabs.png" alt="Flowlynx phone Card View tab switcher with workspaces and swipe gestures" height="340" />
   &nbsp;
-  <img src="docs/screenshots/flowlynx-phone-extensions.png" alt="Flowlynx built-in Mozilla Add-ons (AMO) Firefox extensions store on Android" height="340" />
+  <img src="docs/screenshots/flowlynx-extensions-installed.png" alt="Flowlynx Extensions menu with pre-installed uBlock Origin and Allow in Private Tabs toggle" height="340" />
 </p>
 <p align="center">
-  <em>On phones: floating bottom address bar, Card View tab switcher with workspaces, and built-in Mozilla Add-ons store.</em>
+  <em>On phones: floating bottom address bar, Card View tab switcher with workspaces, and pre-installed uBlock Origin with per-extension Private Tabs control.</em>
 </p>
 
 <p align="center">
@@ -57,10 +57,10 @@ Everything runs locally on **Mozilla GeckoView** with Mozilla-signed Firefox ext
   &nbsp;
   <img src="docs/screenshots/flowlynx-split-portrait.png" alt="Flowlynx 2-pane horizontal top and bottom split view on portrait tablet" height="320" />
   &nbsp;
-  <img src="docs/screenshots/flowlynx-app-icons.png" alt="Flowlynx Settings with 6 selectable adaptive dark app icons" height="320" />
+  <img src="docs/screenshots/flowlynx-settings-hub.png" alt="Flowlynx clean 4-category Settings hub" height="320" />
 </p>
 <p align="center">
-  <em>Start Page with floating vertical rail, 2-pane portrait top/bottom split view, and 6 selectable adaptive app icons.</em>
+  <em>Start Page with floating vertical rail, 2-pane portrait top/bottom split view, and the streamlined 4-category Settings hub.</em>
 </p>
 
 <p align="center">
@@ -87,12 +87,18 @@ Verify the SHA-256 signing certificate fingerprint of GitHub Release APKs with [
 A9:15:93:E0:54:84:5C:D5:8D:FC:C6:7C:59:5D:47:49:8C:B2:B9:BB:5F:83:95:CC:F8:0E:54:EF:15:5E:AB:A9
 ```
 
-*Planned distribution:* Google Play, IzzyOnDroid, and F-Droid (with a dedicated GMS-free build flavor) are planned after v1.0 stabilizes.
+*Planned distribution:* Orion Store (pending approval), Google Play, IzzyOnDroid, and F-Droid (with a dedicated GMS-free build flavor) are in progress.
 
 ## Highlights
 
-### Firefox extensions on Android
-Flowlynx runs on **GeckoView 162** and supports Mozilla-signed Firefox extensions (`.xpi`) directly inside the browser. Browse and install add-ons from the built-in Mozilla Add-ons (AMO) catalog, paste a direct HTTPS `.xpi` link, or pick a local `.xpi` file, with explicit permission consent prompts, toolbar badges, and in-chrome extension popups.
+### 10-second Fast Setup on first launch
+Open Flowlynx for the first time and tailor the essentials right away with a persistent **Skip** button that applies sensible defaults:
+- **Live Workspace Color picker:** Tap any curated dual-ring palette swatch to watch the browser re-tint immediately, paired with brief visual cues for the Floating Bubble and Workspaces.
+- **Search & ad blocker ready in one tap:** Choose your default search engine and toggle **uBlock Origin** on or off directly during setup.
+- **Adaptive Tab Manager choice:** Tablets and foldables choose between **Card View** and **Zen Sidebar** upfront; slab phones automatically skip straight into browsing.
+
+### Pre-installed uBlock Origin & Firefox extensions on Android
+Flowlynx runs on **GeckoView 162** and supports Mozilla-signed Firefox extensions (`.xpi`) directly inside the browser. **uBlock Origin** comes ready out of the box as a normal Mozilla-signed add-on (preserving automatic Mozilla updates and normal uninstall) with Private Tabs protection enabled by default. Every installed extension includes a native **Allow in Private Tabs** toggle inside the Extensions menu, alongside the built-in Mozilla Add-ons (AMO) catalog, direct HTTPS `.xpi` links, local `.xpi` file installs, toolbar badges, and in-chrome popups.
 
 ### Adapts to every screen you hold
 - **Phones (`< 600dp`):** A floating bottom address pill that auto-morphs into a draggable bubble with magnetic edge snapping as you scroll, paired with a full-screen Card View tab switcher with swipe gestures and undo.
@@ -107,6 +113,7 @@ Flowlynx runs on **GeckoView 162** and supports Mozilla-signed Firefox extension
 - **Named Workspaces & Shared Pins:** Keep work, study, and personal tabs apart with custom palettes, icons, workspace ordering, and cross-workspace Shared Pins.
 - **Search your way:** Defaults to **DuckDuckGo**, with built-in presets for **Startpage**, **Google**, a self-hosted **SearXNG** endpoint, or any custom `%s` search template.
 - **Thoughtful navigation & media:** Long-press Back or Forward to jump through a tab's history, swipe to scrub between tabs and workspaces, and watch fullscreen HTML5 video edge-to-edge without browser chrome creeping back in on rotation.
+- **Cleaner category-hub Settings:** Organized into four scannable hubs (**Appearance**, **Navigation & Controls**, **Search & Links**, and **Tabs & Workspaces**) plus a direct **Clear browsing data** row and smooth Material 3 Shared Axis transitions.
 - **6 adaptive app icons & Material 3 Expressive:** Pick `Default`, `Crimson`, `Emerald`, `Violet`, `Amber`, or `Classic` in **Settings -> Appearance -> App icon** with `Auto`, explicit `Dark` OLED glass, and Material You monochrome theming, plus dynamic workspace palettes and an Extra-Expressive corner radii toggle.
 
 ## Explore the details
@@ -215,7 +222,7 @@ A few honest boundaries worth knowing upfront:
 
 - **Firefox extension compatibility:** Add-ons run against GeckoView's public Android embedder surface. Desktop Firefox support does not guarantee that every extension works identically on Android.
 - **WebAuthn / Passkeys (`play-services-fido`):** Mozilla GeckoView transitively includes Google's `play-services-fido` library to support Android FIDO2 passkeys when a site requests them. Flowlynx ships zero analytics, Firebase, Crashlytics, or ad SDKs; a dedicated GMS-free flavor is planned for main F-Droid distribution.
-- **Local-only today:** Cross-device sync is not included in v1.0. Everything stays on your device.
+- **Local-only today:** Cross-device sync is not included yet. Everything stays on your device.
 
 ## Report a bug or request a feature
 

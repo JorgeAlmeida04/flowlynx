@@ -53,6 +53,7 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         val ZEN_SIDEBAR_WIDTH_DP = floatPreferencesKey("zen_sidebar_width_dp")
         val APP_ICON_VARIANT = stringPreferencesKey("app_icon_variant")
         val APP_ICON_DARK = booleanPreferencesKey("app_icon_dark")
+        val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
 
         const val WIDE_TAB_LAYOUT_CARD_VIEW = "CARD_VIEW"
         const val WIDE_TAB_LAYOUT_ZEN_SIDEBAR = "ZEN_SIDEBAR"
@@ -471,6 +472,16 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
     val appIconDark: Flow<Boolean> =
         dataStore.data.map { resolveAppIconDark(it[APP_ICON_DARK]) }
+
+    val onboardingCompleted: Flow<Boolean?> =
+        dataStore.data.map { it[ONBOARDING_COMPLETED] }
+
+    suspend fun setOnboardingCompleted(completed: Boolean) = editPreferences {
+        it[ONBOARDING_COMPLETED] = completed
+    }
+
+    fun onboardingCompletedFrom(prefs: Preferences): Boolean? =
+        prefs[ONBOARDING_COMPLETED]
 
     suspend fun setAppIcon(variant: String, dark: Boolean) = editPreferences {
         it[APP_ICON_VARIANT] = sanitizeAppIconVariant(variant)

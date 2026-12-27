@@ -48,7 +48,6 @@ import com.flowlynx.R
 import com.flowlynx.browser.panels.ExpressiveActionRow
 import com.flowlynx.browser.panels.ExpressiveCardDivider
 import com.flowlynx.browser.panels.ExpressiveMonoBadge
-import com.flowlynx.browser.panels.ExpressivePanelEntry
 import com.flowlynx.browser.panels.ExpressivePanelHeader
 import com.flowlynx.browser.panels.ExpressiveSectionLabel
 import com.flowlynx.browser.panels.ExpressiveSegmentedPills
@@ -82,13 +81,12 @@ fun SettingsPanel(
     onOpenUrl: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    ExpressivePanelEntry(modifier = modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("settings-panel"),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("settings-panel"),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
             ExpressivePanelHeader(
                 title = "Settings",
                 subtitle = stringResource(R.string.setting_hub_subtitle),
@@ -210,7 +208,6 @@ fun SettingsPanel(
                 }
             }
         }
-    }
 }
 
 @Composable
