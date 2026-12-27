@@ -53,7 +53,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.dp
 import com.flowlynx.browser.toolbar.SafeChromeOverlay
-import com.flowlynx.browser.toolbar.SafeUndoHost
+import com.flowlynx.browser.toolbar.SwipeDismissUndoHostLayout
 import com.flowlynx.browser.workspaces.WorkspaceTheme
 import com.flowlynx.ui.theme.Flowlynx_Theme
 import kotlinx.coroutines.coroutineScope
@@ -108,8 +108,34 @@ internal class TabOverviewOverlay(
     private var hostOriginInRoot by mutableStateOf(Offset.Zero)
     private var hostSizePx by mutableStateOf(androidx.compose.ui.unit.IntSize.Zero)
 
-    internal var undoHost: FrameLayout? = null
-        private set
+    private val composeView: ComposeView = ComposeView(context).apply {
+        isSaveEnabled = false
+        isSaveFromParentEnabled = false
+        isClickable = true
+        isFocusable = true
+        setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        setContent { OverlayContent() }
+    }
+
+    private val nativeUndoHost: SwipeDismissUndoHostLayout = SwipeDismissUndoHostLayout(context).apply {
+        id = android.R.id.content
+        isSaveEnabled = false
+        val actionBarClearancePx = (68f * context.resources.displayMetrics.density).toInt()
+        setPadding(0, 0, 0, actionBarClearancePx)
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(this) { hostView, insets ->
+            val safe = insets.getInsets(
+                androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                    androidx.core.view.WindowInsetsCompat.Type.displayCutout(),
+            )
+            // Float the Undo banner cleanly above the New Workspace / + New Tab
+            // action row so + New Tab is always unobstructed and immediately tappable.
+            hostView.setPadding(safe.left, safe.top, safe.right, safe.bottom + actionBarClearancePx)
+            insets
+        }
+    }
+
+    internal val undoHost: FrameLayout
+        get() = nativeUndoHost
 
     val isVisible: Boolean get() = open && presentation != null
     val isClosing: Boolean get() = closing
@@ -138,14 +164,28 @@ internal class TabOverviewOverlay(
     val workspaceId: UUID? get() = presentation?.workspaceId
     val isScrubControlled: Boolean get() = scrubControlled
 
-    val view: ComposeView = ComposeView(context).apply {
+    fun disposeComposition() {
+        composeView.disposeComposition()
+    }
+
+    val view: FrameLayout = FrameLayout(context).apply {
         visibility = View.GONE
         isSaveEnabled = false
         isSaveFromParentEnabled = false
-        isClickable = true
-        isFocusable = true
-        setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-        setContent { OverlayContent() }
+        addView(
+            composeView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        addView(
+            nativeUndoHost,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
     }
 
     /** Show (or smoothly rebind) the in-window Tab Manager with zero window creation delay. */
@@ -570,7 +610,6 @@ internal class TabOverviewOverlay(
                                     )
                                 }
                             }
-                            SafeUndoHost { undoHost = it }
                         }
                     }
 

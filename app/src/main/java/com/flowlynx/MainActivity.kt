@@ -279,6 +279,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         ::coordinator.isInitialized && coordinator.isStartupReady && coordinator.ownsUi(this)
 
     override fun onUiReplaced() {
+        detachRuntimeOrientationDelegate()
         overviewPreviewRefresh?.cancel()
         overviewPreviewRefresh = null
         interruptSitePermission()
@@ -331,6 +332,13 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     )
 
     private var contentFullscreen: Boolean = false
+    private var lastAppliedOrientation: Int = android.content.res.Configuration.ORIENTATION_UNDEFINED
+    private var lastDisplayRotation: Int = -1
+    private var orientationLockedByContent: Boolean = false
+    private var orientationSyncRunnable: Runnable? = null
+    private var displayManagerListener: android.hardware.display.DisplayManager.DisplayListener? = null
+    private var runtimeOrientationDelegate: org.mozilla.geckoview.OrientationController.OrientationDelegate? = null
+    private var dismissedUndoDeadline: Long = -1L
     private var urlEditorExpanded by mutableStateOf(false)
     private var wideTabLayoutMode by mutableStateOf(AppPreferences.DEFAULT_WIDE_TAB_LAYOUT_MODE)
     private var zenSidebarWidthDp by mutableFloatStateOf(AppPreferences.DEFAULT_ZEN_SIDEBAR_WIDTH_DP)
@@ -1889,7 +1897,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     private var storedSideRail: String? = null
     /** Single rolling Undo banner: at most one, reset per dismissal. */
     private var activityUndoHost: android.widget.FrameLayout? = null
-    private var undoSnackbar: Snackbar? = null
+    private var undoBannerView: View? = null
     private var undoExpiryJob: Job? = null
     private var undoCountdownAnimator: android.animation.ObjectAnimator? = null
     private var cachedExtensionCount: Int = 0
@@ -2227,6 +2235,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             installFrame0PillShell()
         }
         syncFullscreenPresentation()
+        lastAppliedOrientation = resources.configuration.orientation
+        lastDisplayRotation = currentDisplayRotation()
+        registerDisplayRotationListener()
         // Claimed deliveries outlive any individual Activity waiter.
         if (savedInstanceState == null) {
             claimAndClearExternalDelivery(intent)?.let(coordinator::retainExternalDelivery)
@@ -2254,6 +2265,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     mounted = true
                     ensureToolbarFragmentMounted()
                     ensureGeckoView()
+                    attachRuntimeOrientationDelegate()
                     applyAdaptiveLayout()
                     syncFullscreenPresentation()
                     observeChromePreferences()
@@ -3005,9 +3017,126 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        val previousOrientation = lastAppliedOrientation
+        val orientationChanged = com.flowlynx.browser.toolbar.FullscreenPolicy.shouldRefreshSurfaceOnOrientationChange(
+            previousOrientation = previousOrientation,
+            newOrientation = newConfig.orientation,
+        )
+        lastAppliedOrientation = newConfig.orientation
+        lastDisplayRotation = currentDisplayRotation()
+        if (::coordinator.isInitialized) {
+            coordinator.notifyRuntimeConfigurationChanged(newConfig)
+            coordinator.notifyRuntimeOrientationChanged(newConfig.orientation)
+        }
         applyAdaptiveLayout()
         syncSystemBarAppearance()
         syncFullscreenPresentation()
+        if (orientationChanged) {
+            scheduleGeckoViewportResync(newConfig.orientation)
+        }
+    }
+
+    private fun currentDisplayRotation(): Int =
+        runCatching { display?.rotation ?: -1 }.getOrDefault(-1)
+
+    private fun registerDisplayRotationListener() {
+        if (displayManagerListener != null) return
+        val dm = getSystemService(android.hardware.display.DisplayManager::class.java) ?: return
+        val listener = object : android.hardware.display.DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (isFinishing || isDestroyed) return
+                val currentDisplayId = runCatching { display?.displayId }.getOrNull()
+                if (currentDisplayId != null && currentDisplayId != displayId) return
+                val rotation = currentDisplayRotation()
+                if (rotation != -1 && rotation != lastDisplayRotation) {
+                    lastDisplayRotation = rotation
+                    if (::coordinator.isInitialized) {
+                        coordinator.notifyRuntimeOrientationChanged()
+                    }
+                    scheduleGeckoViewportResync(resources.configuration.orientation)
+                }
+            }
+        }
+        displayManagerListener = listener
+        runCatching {
+            dm.registerDisplayListener(listener, android.os.Handler(android.os.Looper.getMainLooper()))
+        }
+    }
+
+    private fun unregisterDisplayRotationListener() {
+        val listener = displayManagerListener ?: return
+        displayManagerListener = null
+        val dm = getSystemService(android.hardware.display.DisplayManager::class.java) ?: return
+        runCatching { dm.unregisterDisplayListener(listener) }
+    }
+
+    private fun attachRuntimeOrientationDelegate() {
+        if (!::coordinator.isInitialized || !coordinator.isRuntimeInitialized()) return
+        if (runtimeOrientationDelegate != null) return
+        val delegate = object : org.mozilla.geckoview.OrientationController.OrientationDelegate {
+            override fun onOrientationLock(aOrientation: Int): org.mozilla.geckoview.GeckoResult<org.mozilla.geckoview.AllowOrDeny> {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || !coordinator.ownsUi(this@MainActivity)) return@runOnUiThread
+                    orientationLockedByContent = true
+                    requestedOrientation = aOrientation
+                }
+                return org.mozilla.geckoview.GeckoResult.fromValue(org.mozilla.geckoview.AllowOrDeny.ALLOW)
+            }
+
+            override fun onOrientationUnlock() {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || !coordinator.ownsUi(this@MainActivity)) return@runOnUiThread
+                    orientationLockedByContent = false
+                    requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+            }
+        }
+        runtimeOrientationDelegate = delegate
+        runCatching { coordinator.runtime.orientationController.delegate = delegate }
+    }
+
+    private fun detachRuntimeOrientationDelegate() {
+        val delegate = runtimeOrientationDelegate ?: return
+        runtimeOrientationDelegate = null
+        if (::coordinator.isInitialized && coordinator.isRuntimeInitialized()) {
+            runCatching {
+                if (coordinator.runtime.orientationController.delegate === delegate) {
+                    coordinator.runtime.orientationController.delegate = null
+                }
+            }
+        }
+    }
+
+    private fun scheduleGeckoViewportResync(targetOrientation: Int) {
+        val mainCol = findViewById<View>(R.id.main_column) ?: return
+        orientationSyncRunnable?.let(mainCol::removeCallbacks)
+        val task = Runnable {
+            orientationSyncRunnable = null
+            if (isFinishing || isDestroyed) return@Runnable
+            if (::coordinator.isInitialized) {
+                coordinator.notifyRuntimeOrientationChanged(targetOrientation)
+            }
+            applyAdaptiveLayout()
+            androidx.core.view.ViewCompat.requestApplyInsets(mainCol)
+            if (::geckoView.isInitialized && geckoView.isAttachedToWindow) {
+                geckoView.requestLayout()
+                if (geckoView.session != null) {
+                    runCatching { geckoView.requestNewSurface() }
+                }
+            }
+            listOfNotNull(splitGeckoView1, splitGeckoView2).forEach { splitView ->
+                if (splitView.visibility == View.VISIBLE && splitView.isAttachedToWindow) {
+                    splitView.requestLayout()
+                    if (splitView.session != null) {
+                        runCatching { splitView.requestNewSurface() }
+                    }
+                }
+            }
+        }
+        orientationSyncRunnable = task
+        mainCol.post(task)
     }
 
     override fun onPause() {
@@ -3032,6 +3161,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     }
 
     override fun onDestroy() {
+        unregisterDisplayRotationListener()
+        detachRuntimeOrientationDelegate()
+        findViewById<View>(R.id.main_column)?.let { col ->
+            orientationSyncRunnable?.let(col::removeCallbacks)
+        }
+        orientationSyncRunnable = null
         clearActiveScrubState()
         retireFinishingPermissionHandoff()
         retainPermissionResultRouting()
@@ -3111,7 +3246,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         contextMenuOverlayView = null
         activeContextMenu = null
         tabOverviewOverlay?.dismissImmediate()
-        tabOverviewOverlay?.view?.disposeComposition()
+        tabOverviewOverlay?.disposeComposition()
         tabOverviewOverlay = null
         super.onDestroy()
     }
@@ -3153,6 +3288,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             return
         }
         val gv = ensureGeckoView()
+        attachRuntimeOrientationDelegate()
         val current = try {
             gv.session
         } catch (_: Exception) {
@@ -3817,8 +3953,18 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         } else {
             null
         }
-        findViewById<View>(R.id.toolbar_fragment)?.visibility =
-            if (showFloating) View.VISIBLE else View.GONE
+        val overlay = tabOverviewOverlay
+        val keepToolbarInvisible = com.flowlynx.browser.toolbar.FullscreenPolicy
+            .shouldKeepFloatingToolbarInvisibleForOverview(
+                overviewVisible = overlay?.isVisible == true,
+                overviewClosing = overlay?.isClosing == true,
+                overviewScrubControlled = overlay?.isScrubControlled == true,
+            )
+        findViewById<View>(R.id.toolbar_fragment)?.visibility = when {
+            !showFloating -> View.GONE
+            keepToolbarInvisible -> View.INVISIBLE
+            else -> View.VISIBLE
+        }
         findViewById<View>(R.id.main_column)?.let { androidx.core.view.ViewCompat.requestApplyInsets(it) }
         zenSidebarRevision++
     }
@@ -4326,6 +4472,14 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 dismissContextMenu()
                 dismissVisibleSheet()
                 tabOverviewOverlay?.dismissImmediate()
+            } else if (com.flowlynx.browser.toolbar.FullscreenPolicy.shouldUnlockOrientationOnFullscreenExit(
+                    exitingFullscreen = true,
+                    orientationLockedByContent = orientationLockedByContent,
+                )
+            ) {
+                orientationLockedByContent = false
+                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                scheduleGeckoViewportResync(resources.configuration.orientation)
             }
             syncFullscreenPresentation(forceFullscreen = fullScreen)
         }
@@ -8918,11 +9072,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         undoExpiryJob = null
         undoCountdownAnimator?.cancel()
         undoCountdownAnimator = null
-        undoSnackbar?.let { bar ->
-            bar.view.findViewById<View>(com.google.android.material.R.id.snackbar_action)?.isEnabled = false
-            bar.dismiss()
-        }
-        undoSnackbar = null
+        com.flowlynx.browser.toolbar.UndoToastBanner.dismissImmediate(undoBannerView)
+        undoBannerView = null
     }
 
     private fun styleInvertedSnackbar(
@@ -8930,6 +9081,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         includeCountdown: Boolean,
         remainingFraction: Float,
         remainingMs: Long,
+        onSwipedDismiss: (() -> Unit)? = null,
     ) {
         val density = resources.displayMetrics.density
         val darkUi = isResolvedDarkUi()
@@ -8941,7 +9093,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         )
         val radiusPx = 22f * density
         val view = bar.view
-        com.flowlynx.browser.toolbar.SnackbarSwipeDismiss.bind(bar)
+        com.flowlynx.browser.toolbar.SnackbarSwipeDismiss.bind(bar, onSwipedDismiss)
         view.background = android.graphics.drawable.GradientDrawable().apply {
             shape = android.graphics.drawable.GradientDrawable.RECTANGLE
             cornerRadius = radiusPx
@@ -9005,6 +9157,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         val remainingFraction = com.flowlynx.browser.tabs.TabCardMotion.countdownFraction(now, deadline)
         dismissUndoSnackbar()
         if (!browserActionsReady() || coordinator.pendingDismissCount() <= 0 || remaining <= 0L) return
+        if (deadline == dismissedUndoDeadline) return
         val overlay = tabOverviewOverlay
         val sheet = visibleSheet() as? TabsSheet
         val root = when {
@@ -9025,39 +9178,49 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         val banner = coordinator.undoBannerText()
         val parts = banner.split(" · ")
-        val bar = Snackbar.make(root, parts.getOrNull(0) ?: banner, remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-        bar.view.contentDescription = banner
-        bar.setAction(parts.getOrNull(1) ?: "UNDO") {
-            if (browserActionsReady() && coordinator.pendingExpiryUptime() == deadline &&
-                android.os.SystemClock.elapsedRealtime() < deadline) coordinator.undoPendingDismissals()
-            dismissUndoSnackbar()
-            attachActiveSession()
-            refreshToolbar()
-            (visibleSheet() as? TabsSheet)?.refreshOwnedState()
-        }
-        styleInvertedSnackbar(
-            bar = bar,
-            includeCountdown = true,
+        val darkUi = isResolvedDarkUi()
+        val activeWs = runCatching { coordinator.activeWorkspace() }.getOrNull()
+        val tokens = com.flowlynx.browser.workspaces.WorkspaceTheme.deriveTonalTokens(
+            theme = activeWs?.theme,
+            isPrivate = activeWs?.isPrivate == true,
+            isDark = darkUi,
+        )
+        val handle = com.flowlynx.browser.toolbar.UndoToastBanner.show(
+            host = root,
+            message = parts.getOrNull(0) ?: banner,
+            actionLabel = parts.getOrNull(1) ?: "UNDO",
+            contentDescription = banner,
+            containerColor = tokens.onSurface,
+            borderColor = tokens.outlineVariant,
+            textColor = tokens.surface,
+            actionContainerColor = tokens.primary,
+            actionTextColor = tokens.onPrimary,
             remainingFraction = remainingFraction,
             remainingMs = remaining,
-        )
-        bar.addCallback(object : Snackbar.Callback() {
-            override fun onDismissed(transientBottomBar: Snackbar?, event: Int) {
-                if (transientBottomBar !== undoSnackbar) return
-                undoSnackbar = null
+            onAction = {
+                if (browserActionsReady() && coordinator.pendingExpiryUptime() == deadline &&
+                    android.os.SystemClock.elapsedRealtime() < deadline) coordinator.undoPendingDismissals()
+                dismissedUndoDeadline = -1L
+                dismissUndoSnackbar()
+                attachActiveSession()
+                refreshToolbar()
+                (visibleSheet() as? TabsSheet)?.refreshOwnedState()
+            },
+            onSwipedDismiss = {
+                dismissedUndoDeadline = deadline
                 undoExpiryJob?.cancel()
                 undoExpiryJob = null
                 undoCountdownAnimator?.cancel()
                 undoCountdownAnimator = null
-                // The coordinator alone commits the original monotonic deadline.
-            }
-        })
-        undoSnackbar = bar
-        bar.show()
+                undoBannerView = null
+            },
+        )
+        undoBannerView = handle.view
+        undoCountdownAnimator = handle.countdownAnimator
         // Accessibility can extend a Snackbar timeout; the command window cannot.
         undoExpiryJob = lifecycleScope.launch {
             kotlinx.coroutines.delay((deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L))
-            if (undoSnackbar === bar) dismissUndoSnackbar()
+            if (undoBannerView === handle.view) dismissUndoSnackbar()
         }
     }
 

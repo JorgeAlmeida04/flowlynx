@@ -116,11 +116,40 @@ class FlowlynxApp : Application() {
             field = value
         }
 
+    @Volatile private var runtimeInitialized: Boolean = false
+
     val runtime: GeckoRuntime by lazy {
         GeckoRuntime.create(
             this,
             GeckoRuntimeSettings.Builder().aboutConfigEnabled(true).build(),
-        ).also { it.warmUp() }
+        ).also {
+            runtimeInitialized = true
+            it.warmUp()
+        }
+    }
+
+    fun isRuntimeInitialized(): Boolean = runtimeInitialized
+
+    fun notifyRuntimeConfigurationChanged(newConfig: android.content.res.Configuration) {
+        if (!runtimeInitialized) return
+        runCatching { runtime.configurationChanged(newConfig) }
+    }
+
+    fun notifyRuntimeOrientationChanged(orientation: Int? = null) {
+        if (!runtimeInitialized) return
+        runCatching {
+            if (orientation != null) {
+                runtime.orientationChanged(orientation)
+            } else {
+                runtime.orientationChanged()
+            }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        notifyRuntimeConfigurationChanged(newConfig)
+        notifyRuntimeOrientationChanged(newConfig.orientation)
     }
 
     val workspaces = mutableListOf<Workspace>()
@@ -2208,6 +2237,32 @@ class FlowlynxApp : Application() {
                 session: GeckoSession,
                 perm: GeckoSession.PermissionDelegate.ContentPermission,
             ): GeckoResult<Int>? {
+                val autoplayKind = when (perm.permission) {
+                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE ->
+                        SitePermissions.AutoplayKind.INAUDIBLE
+                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE ->
+                        SitePermissions.AutoplayKind.AUDIBLE
+                    else -> null
+                }
+                if (autoplayKind != null) {
+                    val (workspace, index) = findTab(session)
+                    val tab = workspace?.tabs?.getOrNull(index)
+                    val stale = tab == null ||
+                        tab.session !== session ||
+                        tab.generation != creationGeneration ||
+                        tab.pendingDelete ||
+                        tab.pendingDismiss ||
+                        (ownerId != null && tab.id != ownerId) ||
+                        workspace.id in purgingWorkspaceIds ||
+                        tabCoordinator.isWorkspaceFenced(workspace.id.toString())
+                    val allowed = !stale && SitePermissions.defaultAutoplayAllowed(autoplayKind)
+                    val value = if (allowed) {
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                    } else {
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                    }
+                    return GeckoResult.fromValue(value)
+                }
                 val caps = when (perm.permission) {
                     GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION ->
                         setOf(SitePermissions.Capability.GEOLOCATION)

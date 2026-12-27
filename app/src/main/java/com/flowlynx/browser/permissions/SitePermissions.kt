@@ -75,6 +75,17 @@ object SitePermissions {
     fun shouldPersistDecision(isPrivate: Boolean): Boolean = !isPrivate
 
     /**
+     * Autoplay policy for GeckoView content permissions:
+     * muted/inaudible autoplay (e.g., YouTube home-feed video previews) is
+     * allowed by default, while audible autoplay remains blocked until user
+     * interaction so background/news pages never blast sound uninvited.
+     */
+    enum class AutoplayKind { INAUDIBLE, AUDIBLE }
+
+    fun defaultAutoplayAllowed(kind: AutoplayKind): Boolean =
+        kind == AutoplayKind.INAUDIBLE
+
+    /**
      * Android runtime permissions required before an Allow resolves, by
      * capability. Pure strings (no Android import); callers check/request
      * them through the platform flow. POST_NOTIFICATIONS needs no runtime

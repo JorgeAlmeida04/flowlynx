@@ -189,10 +189,15 @@ object DockGestures {
     /** Upward switcher entry: negative vertical travel opens the tab surface. */
     fun isUpward(dyPx: Float): Boolean = dyPx < 0f
 
-    /** Whole tab boundaries crossed; negative values scrub back. */
+    /**
+     * Whole tab boundaries crossed using natural browser swipe direction:
+     * swiping left (`dxPx < 0`) advances to the next tab (`+1`), while swiping
+     * right (`dxPx > 0`) returns to the previous tab (`-1`). Truncates toward
+     * zero symmetrically so small nudges below [stepPx] never jump a tab.
+     */
     fun stepsFromDisplacement(dxPx: Float, stepPx: Float): Int {
         if (stepPx <= 0f) return 0
-        return kotlin.math.floor(dxPx / stepPx).toInt()
+        return -((dxPx / stepPx).toInt())
     }
 
     /**
@@ -209,10 +214,10 @@ object DockGestures {
         return 0
     }
 
-    /** Horizontal direction: left-to-right advances (+1), reverse goes back. */
+    /** Natural horizontal direction: swiping left advances (+1), swiping right goes back (-1). */
     fun directionFromDx(dxPx: Float): Int = when {
-        dxPx > 0f -> 1
-        dxPx < 0f -> -1
+        dxPx < 0f -> 1
+        dxPx > 0f -> -1
         else -> 0
     }
 

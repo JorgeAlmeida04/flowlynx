@@ -139,4 +139,52 @@ class FullscreenPolicyTest {
         assertEquals(20f, phoneOrDockedSidebar.startDp, 0.01f)
         assertEquals(20f, phoneOrDockedSidebar.endDp, 0.01f)
     }
+
+    @Test
+    fun orientationSurfaceRefresh_firesOnlyOnRealOrientationTransition() {
+        assertTrue(FullscreenPolicy.shouldRefreshSurfaceOnOrientationChange(previousOrientation = 1, newOrientation = 2))
+        assertTrue(FullscreenPolicy.shouldRefreshSurfaceOnOrientationChange(previousOrientation = 2, newOrientation = 1))
+        assertFalse(FullscreenPolicy.shouldRefreshSurfaceOnOrientationChange(previousOrientation = 1, newOrientation = 1))
+        assertFalse(FullscreenPolicy.shouldRefreshSurfaceOnOrientationChange(previousOrientation = 0, newOrientation = 1))
+        assertFalse(FullscreenPolicy.shouldRefreshSurfaceOnOrientationChange(previousOrientation = 1, newOrientation = 0))
+    }
+
+    @Test
+    fun fullscreenExit_unlocksOrientationOnlyWhenContentLockedIt() {
+        assertTrue(FullscreenPolicy.shouldUnlockOrientationOnFullscreenExit(exitingFullscreen = true, orientationLockedByContent = true))
+        assertFalse(FullscreenPolicy.shouldUnlockOrientationOnFullscreenExit(exitingFullscreen = true, orientationLockedByContent = false))
+        assertFalse(FullscreenPolicy.shouldUnlockOrientationOnFullscreenExit(exitingFullscreen = false, orientationLockedByContent = true))
+    }
+
+    @Test
+    fun floatingToolbar_staysInvisibleWhileTabOverviewIsOpen() {
+        assertTrue(
+            FullscreenPolicy.shouldKeepFloatingToolbarInvisibleForOverview(
+                overviewVisible = true,
+                overviewClosing = false,
+                overviewScrubControlled = false,
+            ),
+        )
+        assertFalse(
+            FullscreenPolicy.shouldKeepFloatingToolbarInvisibleForOverview(
+                overviewVisible = false,
+                overviewClosing = false,
+                overviewScrubControlled = false,
+            ),
+        )
+        assertFalse(
+            FullscreenPolicy.shouldKeepFloatingToolbarInvisibleForOverview(
+                overviewVisible = true,
+                overviewClosing = true,
+                overviewScrubControlled = false,
+            ),
+        )
+        assertFalse(
+            FullscreenPolicy.shouldKeepFloatingToolbarInvisibleForOverview(
+                overviewVisible = true,
+                overviewClosing = false,
+                overviewScrubControlled = true,
+            ),
+        )
+    }
 }
