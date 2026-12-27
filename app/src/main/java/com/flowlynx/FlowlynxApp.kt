@@ -91,6 +91,8 @@ class FlowlynxApp : Application() {
         fun onSecurityStateChanged(isSecure: Boolean?) {}
         /** HTML5 fullscreen state for the currently active foreground tab. */
         fun onFullScreenChanged(fullScreen: Boolean) {}
+        /** Live page loading/reloading progress for the active foreground tab. */
+        fun onPageLoadProgress(isLoading: Boolean, progress: Int) {}
         /** PR 3: web-page context menu from mouse right-click or touch long-press. */
         fun onContextMenuRequested(request: WebContextMenuRequest) {}
         /** Web file download triggered by GeckoView's external response delegate. */
@@ -2086,10 +2088,18 @@ class FlowlynxApp : Application() {
                     tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return
                 // Includes reloads with unchanged URLs and link-driven navigation.
                 permissionDocumentChanged(sess)
+                val isRealDoc = url != "about:blank" && url != com.flowlynx.browser.recovery.ErrorRecovery.OFFLINE_PAGE_URL
+                if (isRealDoc) {
+                    tab.isLoading = true
+                    tab.loadProgress = 10
+                    if (activeWorkspace().id == workspace.id && activeTabOrNull() === tab) {
+                        uiCallbacks?.onPageLoadProgress(true, 10)
+                    }
+                }
                 // A new native history/reload navigation can keep the same URL.
                 // Its real start supersedes an earlier offline failure; the late
                 // location-only callback of an error document must not do so.
-                if (url != "about:blank" && url != com.flowlynx.browser.recovery.ErrorRecovery.OFFLINE_PAGE_URL &&
+                if (isRealDoc &&
                     tab.isOffline && tab.loadFailed) {
                     tab.isOffline = false
                     tab.loadFailed = false
@@ -2098,8 +2108,22 @@ class FlowlynxApp : Application() {
                 // Opening a session emits an unrelated initial blank document.
                 // Only a real document started by this dispatched attempt may finish it.
                 loadingRecoveryAttempt = recoveryAttempts[sess]?.takeIf {
-                    it.dispatched && url != "about:blank" &&
-                        url != com.flowlynx.browser.recovery.ErrorRecovery.OFFLINE_PAGE_URL
+                    it.dispatched && isRealDoc
+                }
+            }
+
+            override fun onProgressChange(sess: GeckoSession, progress: Int) {
+                val (workspace, index) = findTab(sess)
+                val tab = workspace?.tabs?.getOrNull(index) ?: return
+                if (tab.session !== sess || tab.generation != creationGeneration || tab.pendingDelete || tab.pendingDismiss ||
+                    (ownerId != null && tab.id != ownerId) || workspace.id in purgingWorkspaceIds ||
+                    tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return
+                val clamped = progress.coerceIn(0, 100)
+                val loading = clamped in 1..99
+                tab.loadProgress = clamped
+                tab.isLoading = loading
+                if (activeWorkspace().id == workspace.id && activeTabOrNull() === tab) {
+                    uiCallbacks?.onPageLoadProgress(loading, clamped)
                 }
             }
 
@@ -2113,9 +2137,12 @@ class FlowlynxApp : Application() {
                     if (recoveryAttempts[sess] === attempt) recoveryAttempts.remove(sess)
                 }
                 loadingRecoveryAttempt = null
+                tab.isLoading = false
+                tab.loadProgress = 100
                 tab.previewDocumentReady = success
                 uiCallbacks?.onTabMetadataChanged(workspace.id, tab.id)
                 if (activeWorkspace().id == workspace.id && activeTabOrNull() === tab) {
+                    uiCallbacks?.onPageLoadProgress(false, 100)
                     uiCallbacks?.onRecoveryLoading(currentRecoveryLoadingText())
                     uiCallbacks?.onErrorSurfaceChanged()
                 }

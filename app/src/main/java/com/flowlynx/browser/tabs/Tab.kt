@@ -117,6 +117,9 @@ data class Tab(
      * immersive mode locked; never persisted.
      */
     @Transient var isFullscreen: Boolean = false,
+    /** RAM-only page load status for pill-integrated loading animation and pull-to-refresh. */
+    @Transient var isLoading: Boolean = false,
+    @Transient var loadProgress: Int = 0,
 ) {
     val hasSession: Boolean get() = session != null
 

@@ -102,6 +102,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
     private lateinit var coordinator: FlowlynxApp
     private lateinit var geckoView: GeckoView
+    private var pullToRefreshHost: com.flowlynx.browser.toolbar.PullToRefreshHost? = null
+    private var activePageScrollY: Int = 0
     private var startupStatusDelayRunnable: Runnable? = null
 
     private fun ensureGeckoView(): GeckoView {
@@ -118,12 +120,56 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             coverUntilFirstPaint(surfaceArgb)
             setBackgroundColor(surfaceArgb)
         }
+        val ptrHost = com.flowlynx.browser.toolbar.PullToRefreshHost(
+            context = this,
+            canPull = {
+                com.flowlynx.browser.toolbar.PullToRefreshPolicy.isEligible(
+                    scrollY = activePageScrollY,
+                    hasSession = ::geckoView.isInitialized && geckoView.session != null,
+                    isFullscreen = contentFullscreen,
+                    isSplitMode = isSplitModeActive(),
+                    isEmptySurface = emptyCanvasTitle != null,
+                    modalOpen = activeContextMenu != null ||
+                        visibleSheet() != null ||
+                        tabOverviewOverlay?.isVisible == true ||
+                        compactModalDepth > 0 ||
+                        (::toolbarFragment.isInitialized && toolbarFragment.isExpanded()),
+                )
+            },
+            onTriggerReload = {
+                if (browserActionsReady() && coordinator.reloadActiveTab()) {
+                    attachActiveSession()
+                    refreshToolbar()
+                } else {
+                    pullToRefreshHost?.setRefreshing(false)
+                }
+            },
+        )
+        val darkUi = isResolvedDarkUi(composeThemeMode)
+        val tokens = com.flowlynx.browser.workspaces.WorkspaceTheme.deriveTonalTokens(
+            theme = composeWorkspaceTheme,
+            isPrivate = composeWorkspacePrivate,
+            isDark = darkUi,
+        )
+        ptrHost.updatePalette(
+            containerArgb = tokens.primaryContainer,
+            accentArgb = tokens.primary,
+            borderArgb = tokens.outlineVariant,
+        )
+        ptrHost.addView(
+            view,
+            android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
         val lp = android.widget.LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             0,
             1f,
         )
-        mainCol.addView(view, lp)
+        mainCol.addView(ptrHost, lp)
+        pullToRefreshHost = ptrHost
         geckoView = view
         return view
     }
@@ -1639,6 +1685,18 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         // and live pages whenever focus/theme sync runs.
         if (::geckoView.isInitialized) {
             geckoView.setBackgroundColor(surfaceArgb)
+        }
+        pullToRefreshHost?.let { ptr ->
+            val tokens = com.flowlynx.browser.workspaces.WorkspaceTheme.deriveTonalTokens(
+                theme = theme,
+                isPrivate = isPrivate,
+                isDark = darkUi,
+            )
+            ptr.updatePalette(
+                containerArgb = tokens.primaryContainer,
+                accentArgb = tokens.primary,
+                borderArgb = tokens.outlineVariant,
+            )
         }
         splitGeckoView1?.setBackgroundColor(surfaceArgb)
         splitGeckoView2?.setBackgroundColor(surfaceArgb)
@@ -3297,7 +3355,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         // Release-before-attach ordering: deactivate the old foreground and
         // release the old view before attaching/activating the target, so a
         // switch never shows two sessions at once.
-        if (current !== session && ::toolbarFragment.isInitialized) toolbarFragment.resetPageScroll()
+        if (current !== session && ::toolbarFragment.isInitialized) {
+            activePageScrollY = 0
+            pullToRefreshHost?.cancelActiveDrag()
+            toolbarFragment.resetPageScroll()
+        }
         if (current != null && current !== session) {
             val outgoingTab = findTabBySession(current)
             if (com.flowlynx.browser.toolbar.FullscreenPolicy.shouldExitFullscreenOnTabChange(
@@ -3819,6 +3881,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             toolbarFragment.updateSecurityState(coordinator.activeTabOrNull()?.isSecure)
         } catch (_: Exception) {
         }
+        val activeTab = coordinator.activeTabOrNull()
+        val tabLoading = activeTab?.isLoading == true
+        val tabProgress = activeTab?.loadProgress ?: 0
+        toolbarFragment.updateLoadingState(tabLoading, tabProgress)
+        pullToRefreshHost?.setRefreshing(tabLoading)
         toolbarFragment.updateToolbarButtons(
             workspace.emoji,
             coordinator.visibleTabCount(),
@@ -4482,6 +4549,19 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 scheduleGeckoViewportResync(resources.configuration.orientation)
             }
             syncFullscreenPresentation(forceFullscreen = fullScreen)
+        }
+    }
+
+    override fun onPageLoadProgress(isLoading: Boolean, progress: Int) {
+        runOnUiThread {
+            if (!coordinator.ownsUi(this) || isFinishing || isDestroyed) return@runOnUiThread
+            if (isLoading && progress <= 10) {
+                activePageScrollY = 0
+            }
+            if (::toolbarFragment.isInitialized) {
+                toolbarFragment.updateLoadingState(isLoading, progress)
+            }
+            pullToRefreshHost?.setRefreshing(isLoading)
         }
     }
 
@@ -9417,6 +9497,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         if (ws.id == workspaceId && tab.id == tabId && tab.generation == generation &&
             !tab.pendingDelete && !tab.pendingDismiss && tab.session === session &&
             ::geckoView.isInitialized && geckoView.session === session && ::toolbarFragment.isInitialized) {
+            activePageScrollY = y
+            if (y > 0) pullToRefreshHost?.cancelActiveDrag()
             toolbarFragment.onPageScroll(y)
         }
     }

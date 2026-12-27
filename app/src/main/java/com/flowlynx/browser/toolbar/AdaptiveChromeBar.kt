@@ -4,8 +4,13 @@ import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -168,6 +173,8 @@ data class AdaptiveChromeUiState(
     val expanded: Boolean = false,
     val startupReady: Boolean = true,
     val extensionCount: Int = 0,
+    val isLoading: Boolean = false,
+    val loadProgress: Int = 0,
     val editorFocusRequestId: Long = 0L,
     val editorSelectAll: Boolean = true,
     val focusReturnTarget: ChromeFocusTarget? = null,
@@ -740,6 +747,11 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.CenterStart,
                         ) {
+                            PillLoadingOverlay(
+                                isLoading = state.isLoading,
+                                loadProgress = state.loadProgress,
+                                motionEnabled = motionEnabled,
+                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -1532,6 +1544,8 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
     paneHeightPx: Float,
     edgeInsetPx: Float,
     dragging: Boolean,
+    isLoading: Boolean = false,
+    loadProgress: Int = 0,
     onDragStart: () -> Unit,
     onDragDelta: (Float, Float) -> Unit,
     onDragEnd: (cancelled: Boolean) -> Unit,
@@ -1688,6 +1702,37 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
         shadowElevation = 0.dp,
     ) {
         Box(contentAlignment = Alignment.Center) {
+            if (PageLoadProgressPolicy.shouldShowIndicator(isLoading, loadProgress)) {
+                val bubbleProgress by animateFloatAsState(
+                    targetValue = PageLoadProgressPolicy.normalizeProgress(isLoading, loadProgress),
+                    animationSpec = if (motionEnabled) {
+                        tween(durationMillis = 170, easing = OverviewMotion.EMPHASIZED_DECELERATE)
+                    } else {
+                        tween(durationMillis = 0)
+                    },
+                    label = "bubble-load-progress",
+                )
+                val ringColor = MaterialTheme.colorScheme.onPrimary
+                androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize().padding(3.dp)) {
+                    drawArc(
+                        color = ringColor.copy(alpha = 0.25f),
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()),
+                    )
+                    drawArc(
+                        color = ringColor,
+                        startAngle = -90f,
+                        sweepAngle = (bubbleProgress.coerceIn(0f, 1f) * 360f).coerceAtLeast(36f),
+                        useCenter = false,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                            width = 2.5.dp.toPx(),
+                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                        ),
+                    )
+                }
+            }
             Icon(
                 imageVector = FlowlynxIcons.ArrowUpward,
                 contentDescription = null,
@@ -2289,5 +2334,70 @@ private object ChromeIcons {
                 horizontalLineTo(19f)
             }
         }.build()
+    }
+}
+
+/**
+ * Pill-integrated Material 3 loading/reloading progress overlay.
+ * Renders a subtle tonal sweep plus a 2.5dp inner bottom edge bar clipped
+ * cleanly inside the URL pill so GeckoView height never shifts during loads.
+ */
+@Composable
+private fun PillLoadingOverlay(
+    isLoading: Boolean,
+    loadProgress: Int,
+    motionEnabled: Boolean,
+) {
+    val visible = PageLoadProgressPolicy.shouldShowIndicator(isLoading, loadProgress)
+    val targetProgress = PageLoadProgressPolicy.normalizeProgress(isLoading, loadProgress)
+    val animatedProgress by animateFloatAsState(
+        targetValue = targetProgress,
+        animationSpec = if (motionEnabled) {
+            tween(durationMillis = 170, easing = OverviewMotion.EMPHASIZED_DECELERATE)
+        } else {
+            tween(durationMillis = 0)
+        },
+        label = "pill-load-progress",
+    )
+    val indeterminate = PageLoadProgressPolicy.isIndeterminateLead(isLoading, loadProgress)
+    val shimmerAlpha = if (motionEnabled && visible && indeterminate) {
+        val pulse = rememberInfiniteTransition(label = "pill-load-shimmer")
+        pulse.animateFloat(
+            initialValue = 0.08f,
+            targetValue = 0.22f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 650, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "pill-load-shimmer-alpha",
+        ).value
+    } else {
+        0.14f
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(if (motionEnabled) 120 else 0)),
+        exit = fadeOut(tween(if (motionEnabled) 220 else 0)),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        val primary = MaterialTheme.colorScheme.primary
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Soft tonal fill sweep behind domain text
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(animatedProgress.coerceIn(0f, 1f))
+                    .background(primary.copy(alpha = shimmerAlpha)),
+            )
+            // Crisp M3 progress accent along the bottom inner edge of the pill
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth(animatedProgress.coerceIn(0f, 1f))
+                    .height(2.5.dp)
+                    .background(primary, shape = CircleShape),
+            )
+        }
     }
 }

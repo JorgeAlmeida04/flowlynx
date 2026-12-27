@@ -891,6 +891,8 @@ fun CompactChrome(
     recoveryVisible: Boolean = false,
     emptyVisible: Boolean = false,
     fullscreenSuppressed: Boolean = false,
+    pageLoading: Boolean = false,
+    pageLoadProgress: Int = 0,
     recoveryCard: (@Composable () -> Unit)? = null,
     barContent: @Composable BoxWithConstraintsScope.(
         barModifier: Modifier,
@@ -1136,6 +1138,8 @@ fun CompactChrome(
                 paneHeightPx = paneHeightPx,
                 edgeInsetPx = edgeInsetPx,
                 dragging = draggingBubble,
+                isLoading = pageLoading,
+                loadProgress = pageLoadProgress,
                 onDragStart = {
                     draggingBubble = true
                     dragDeltaX = 0f
