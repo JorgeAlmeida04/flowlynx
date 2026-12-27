@@ -270,6 +270,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     }
     private var overviewPreviewRefresh: Job? = null
     private var startupCompose: ComposeView? = null
+    private var fastSetupCompose: ComposeView? = null
+    private var fastSetupSettingUp by mutableStateOf(false)
+    private var fastSetupCompleting: Boolean = false
     private var externalDispatchJob: Job? = null
     private var pendingExternalPrompt: com.google.android.material.bottomsheet.BottomSheetDialogFragment? = null
     private fun browserActionsReady(): Boolean =
@@ -2300,6 +2303,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                 }
                             }
                         }
+                        if (coordinator.needsFastSetup && fastSetupCompose == null) {
+                            showFastSetupOverlay()
+                        }
                     }
                 }
             }
@@ -2594,6 +2600,121 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             status.visibility = if (coordinator.isStartupReady) View.GONE else View.VISIBLE
         }
         findViewById<View>(R.id.root_horizontal).importantForAccessibility =
+            if (coordinator.isStartupReady) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    }
+
+    private fun showFastSetupOverlay() {
+        if (fastSetupCompose != null || isFinishing || isDestroyed) return
+        val content = findViewById<android.widget.FrameLayout>(android.R.id.content) ?: return
+        val initialTheme = runCatching { coordinator.activeWorkspace().theme }
+            .getOrDefault(com.flowlynx.browser.workspaces.WorkspaceTheme.INDIGO_BLOOM.key)
+        val wideState = com.flowlynx.browser.toolbar.ZenSidebarPolicy.resolveSettingState(
+            isWide = isWideLayout(),
+            hasHingeSensor = hasHingeSensor(),
+        )
+        fastSetupSettingUp = false
+        fastSetupCompleting = false
+        fastSetupCompose = ComposeView(this).also { overlay ->
+            overlay.isSaveEnabled = false
+            overlay.isClickable = true
+            overlay.isFocusable = true
+            content.addView(overlay, android.widget.FrameLayout.LayoutParams(-1, -1))
+            overlay.setContent {
+                com.flowlynx.browser.onboarding.FastSetupOverlay(
+                    themeMode = composeThemeMode,
+                    extraExpressiveRadii = composeExtraExpressiveRadii,
+                    initialWorkspaceTheme = initialTheme,
+                    wideTabSettingState = wideState,
+                    isSettingUp = fastSetupSettingUp,
+                    onSkip = {
+                        completeFastSetup(com.flowlynx.browser.onboarding.FastSetupPolicy.defaultSelections())
+                    },
+                    onFinish = { selections ->
+                        completeFastSetup(selections)
+                    },
+                )
+            }
+        }
+        findViewById<View>(R.id.root_horizontal)?.importantForAccessibility =
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    }
+
+    private fun completeFastSetup(
+        selections: com.flowlynx.browser.onboarding.FastSetupPolicy.SetupSelections,
+    ) {
+        if (fastSetupCompleting || isFinishing || isDestroyed) return
+        fastSetupCompleting = true
+        val prefs = coordinator.appPreferences
+        // Apply workspace color immediately on the starter workspace
+        val starter = runCatching { coordinator.activeWorkspace() }.getOrNull()
+        if (starter != null && !starter.isPrivate) {
+            val safeTheme = com.flowlynx.browser.workspaces.WorkspaceTheme.sanitizeTheme(selections.workspaceTheme)
+            if (starter.theme != safeTheme) {
+                coordinator.renameWorkspace(starter.id, starter.name, starter.emoji, safeTheme)
+            }
+            updateWorkspaceChromeTheme(starter.theme, starter.isPrivate)
+        }
+        // Apply Tab Manager mode on eligible large-screen / foldable devices
+        val safeWideMode = AppPreferences.sanitizeWideTabLayoutMode(selections.wideTabLayoutMode)
+        if (wideTabLayoutMode != safeWideMode) {
+            wideTabLayoutMode = safeWideMode
+            if (safeWideMode != AppPreferences.WIDE_TAB_LAYOUT_ZEN_SIDEBAR) {
+                zenSidebarOpen = false
+                zenSidebarUrlExpanded = false
+            }
+            applyAdaptiveLayout()
+        }
+
+        val showTransition = com.flowlynx.browser.onboarding.FastSetupPolicy.shouldShowSettingUpTransition(selections)
+        if (showTransition) {
+            fastSetupSettingUp = true
+        }
+        lifecycleScope.launch {
+            try {
+                try {
+                    prefs?.setDefaultSearchEngineUrl(selections.searchEngineUrl)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+                try {
+                    prefs?.setWideTabLayoutMode(safeWideMode)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+                if (selections.enableUblock) {
+                    try {
+                        installBundledUblockForSetup()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                }
+            } finally {
+                if (!isFinishing && !isDestroyed) {
+                    coordinator.markFastSetupCompleted()
+                    dismissFastSetupOverlay()
+                    refreshToolbar()
+                }
+                fastSetupSettingUp = false
+                fastSetupCompleting = false
+            }
+        }
+    }
+
+    private fun dismissFastSetupOverlay() {
+        val overlay = fastSetupCompose ?: return
+        fastSetupCompose = null
+        try {
+            overlay.disposeComposition()
+        } catch (_: Exception) {
+        }
+        try {
+            (overlay.parent as? android.view.ViewGroup)?.removeView(overlay)
+        } catch (_: Exception) {
+        }
+        findViewById<View>(R.id.root_horizontal)?.importantForAccessibility =
             if (coordinator.isStartupReady) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
 
@@ -2973,6 +3094,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         overviewWarmRefreshJob?.cancel()
         overviewWarmRefreshJob = null
         startupCompose?.disposeComposition()
+        dismissFastSetupOverlay()
         overviewBackdrop?.disposeComposition()
         zenSidebarHost?.disposeComposition()
         zenSidebarHost = null

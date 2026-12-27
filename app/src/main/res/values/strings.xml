@@ -281,4 +281,32 @@
     <string name="setting_app_icon_purple">Violet</string>
     <string name="setting_app_icon_orange">Amber</string>
     <string name="setting_app_icon_classic">Classic</string>
+
+    <!-- v1.1.0 Fast Setup onboarding -->
+    <string name="fast_setup_skip">Skip</string>
+    <string name="fast_setup_back">Back</string>
+    <string name="fast_setup_next">Next</string>
+    <string name="fast_setup_start_browsing">Start browsing</string>
+    <string name="fast_setup_setting_up">Setting up Flowlynx…</string>
+    <string name="fast_setup_welcome_title">Welcome to Flowlynx</string>
+    <string name="fast_setup_welcome_subtitle">Quick setup takes just a few seconds.</string>
+    <string name="fast_setup_bubble_title">Floating Bubble</string>
+    <string name="fast_setup_bubble_summary">Tap to browse, drag to either edge.</string>
+    <string name="fast_setup_workspaces_title">Workspaces</string>
+    <string name="fast_setup_workspaces_summary">Group your tabs by context and color.</string>
+    <string name="fast_setup_workspace_color_title">Workspace color</string>
+    <string name="fast_setup_workspace_color_default">Default</string>
+    <string name="fast_setup_essentials_title">Set your essentials</string>
+    <string name="fast_setup_essentials_subtitle">Pick your default search and ad blocker.</string>
+    <string name="fast_setup_search_title">Search engine</string>
+    <string name="fast_setup_search_ddg_note">Private search by default</string>
+    <string name="fast_setup_search_startpage_note">Google results with privacy</string>
+    <string name="fast_setup_search_google_note">Standard Google Search</string>
+    <string name="fast_setup_ublock_title">uBlock Origin</string>
+    <string name="fast_setup_ublock_summary">Blocks ads &amp; trackers, including in Private Tabs</string>
+    <string name="fast_setup_ublock_extensions_note">Auto-updates via Mozilla. Enable or disable anytime from Extensions on your nav bar.</string>
+    <string name="fast_setup_tab_manager_title">Tab Manager</string>
+    <string name="fast_setup_tab_manager_subtitle">Choose your large-screen tab layout.</string>
+    <string name="fast_setup_tab_card_view_summary">Full-screen visual tab overview</string>
+    <string name="fast_setup_tab_zen_sidebar_summary">Docked resizable side panel beside pages</string>
 </resources>

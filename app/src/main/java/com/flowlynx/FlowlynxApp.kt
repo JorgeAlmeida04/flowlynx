@@ -135,6 +135,19 @@ class FlowlynxApp : Application() {
     val processStartup = ProcessStartup(startupScope) { recoverProcessState() }
     val startupState get() = processStartup.state
     val isStartupReady get() = startupState.value == ProcessStartup.State.Completed
+    /** True on brand-new installs (or interrupted setup) until Fast Setup completes. */
+    @Volatile var needsFastSetup: Boolean = false
+        private set
+
+    fun markFastSetupCompleted() {
+        needsFastSetup = false
+        val prefs = appPreferences
+        if (prefs != null) {
+            metadataScope.launch {
+                runCatching { prefs.setOnboardingCompleted(true) }
+            }
+        }
+    }
     /** Controllable storage boundary for instrumentation; called before any startup IO. */
     var startupStorageBoundary: (suspend () -> Unit)? = null
     private var metadataInitializationFailure: Exception? = null
@@ -1204,6 +1217,21 @@ class FlowlynxApp : Application() {
             val (hydrated, preloadedPrefs) = withContext(Dispatchers.IO) {
                 startupStorageBoundary?.invoke()
                 val repository = checkNotNull(metadataRepository)
+                val preSeedPrefs = appPreferences?.readRawPreferencesSnapshot()
+                val onboardingDecision = com.flowlynx.browser.onboarding.FastSetupPolicy.resolveStartupDecision(
+                    onboardingCompleted = preSeedPrefs?.let { appPreferences?.onboardingCompletedFrom(it) },
+                    hasExistingWorkspacePointer = !preSeedPrefs?.let { appPreferences?.activeWorkspaceIdFrom(it) }.isNullOrBlank(),
+                )
+                when (onboardingDecision) {
+                    com.flowlynx.browser.onboarding.FastSetupPolicy.StartupDecision.MIGRATE_EXISTING_USER -> {
+                        runCatching { appPreferences?.setOnboardingCompleted(true) }
+                    }
+                    com.flowlynx.browser.onboarding.FastSetupPolicy.StartupDecision.SHOW_FRESH_INSTALL -> {
+                        runCatching { appPreferences?.setOnboardingCompleted(false) }
+                    }
+                    else -> Unit
+                }
+                needsFastSetup = com.flowlynx.browser.onboarding.FastSetupPolicy.shouldShowOnboarding(onboardingDecision)
                 repository.seedDefaultWorkspace(
                     seedId,
                     seedName,
