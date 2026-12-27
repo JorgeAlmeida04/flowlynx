@@ -10,22 +10,40 @@ import org.junit.Test
 class SettingsNavigationTest {
 
     @Test
-    fun popFromSubPages_returnsToRootSettingsNotNull() {
-        val subPages = listOf(
-            SettingsRoute.SideRailPosition,
-            SettingsRoute.HandlePosition,
-            SettingsRoute.SearchProvider,
-            SettingsRoute.DesktopSite,
-            SettingsRoute.ExternalRouting,
-            SettingsRoute.InboxWorkspace,
-            SettingsRoute.ResidentPool,
+    fun popFromCategoryHubs_returnsToRootSettings() {
+        val hubs = listOf(
+            SettingsRoute.Appearance,
+            SettingsRoute.NavigationControls,
+            SettingsRoute.SearchAndLinks,
+            SettingsRoute.TabsAndWorkspaces,
             SettingsRoute.ClearBrowsingData,
         )
-        for (page in subPages) {
-            assertFalse("Sub-page $page should not be root", SettingsNavigation.isRoot(page))
-            assertEquals("Back from $page must return to Root", SettingsRoute.Root, SettingsNavigation.pop(page))
-            assertTrue("Root -> $page is forward", SettingsNavigation.isForward(SettingsRoute.Root, page))
-            assertFalse("$page -> Root is backward", SettingsNavigation.isForward(page, SettingsRoute.Root))
+        for (hub in hubs) {
+            assertEquals(1, SettingsNavigation.depth(hub))
+            assertFalse("Category hub $hub should not be root", SettingsNavigation.isRoot(hub))
+            assertEquals("Back from $hub must return to Root", SettingsRoute.Root, SettingsNavigation.pop(hub))
+            assertTrue("Root -> $hub is forward", SettingsNavigation.isForward(SettingsRoute.Root, hub))
+            assertFalse("$hub -> Root is backward", SettingsNavigation.isForward(hub, SettingsRoute.Root))
+        }
+    }
+
+    @Test
+    fun popFromDetailPages_returnsToOwningCategoryHub() {
+        val expectedParents = mapOf(
+            SettingsRoute.SideRailPosition to SettingsRoute.NavigationControls,
+            SettingsRoute.HandlePosition to SettingsRoute.NavigationControls,
+            SettingsRoute.SearchProvider to SettingsRoute.SearchAndLinks,
+            SettingsRoute.DesktopSite to SettingsRoute.SearchAndLinks,
+            SettingsRoute.ExternalRouting to SettingsRoute.SearchAndLinks,
+            SettingsRoute.InboxWorkspace to SettingsRoute.SearchAndLinks,
+            SettingsRoute.ResidentPool to SettingsRoute.TabsAndWorkspaces,
+        )
+        for ((detail, parent) in expectedParents) {
+            assertEquals(2, SettingsNavigation.depth(detail))
+            assertFalse(SettingsNavigation.isRoot(detail))
+            assertEquals(parent, SettingsNavigation.pop(detail))
+            assertTrue(SettingsNavigation.isForward(parent, detail))
+            assertFalse(SettingsNavigation.isForward(detail, parent))
         }
     }
 
@@ -43,6 +61,7 @@ class SettingsNavigationTest {
 
     @Test
     fun popFromRoot_returnsNullToCloseSettings() {
+        assertEquals(0, SettingsNavigation.depth(SettingsRoute.Root))
         assertTrue(SettingsNavigation.isRoot(SettingsRoute.Root))
         assertNull(SettingsNavigation.pop(SettingsRoute.Root))
     }

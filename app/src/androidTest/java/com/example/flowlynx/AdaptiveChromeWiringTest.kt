@@ -297,6 +297,7 @@ class AdaptiveChromeWiringTest {
         compose.waitUntil(5000) {
             compose.onAllNodesWithTag("settings-panel").fetchSemanticsNodes().isNotEmpty()
         }
+        compose.onNodeWithTag("settings-hub-controls").performScrollTo().performClick()
         compose.waitUntil(5000) {
             compose.onAllNodesWithTag("settings-auto-morph-row").fetchSemanticsNodes().isNotEmpty()
         }
@@ -307,6 +308,10 @@ class AdaptiveChromeWiringTest {
         compose.onNodeWithTag("settings-magnetic-snap-row").performScrollTo().performClick()
         compose.waitUntil(5000) {
             runBlocking { application.appPreferences!!.bubbleMagneticSnap.first() } == false
+        }
+        compose.onNodeWithTag("settings-back-button").performClick()
+        compose.waitUntil(5000) {
+            compose.onAllNodesWithTag("settings-panel").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithTag("settings-back-button").performClick()
         compose.waitForIdle()
@@ -351,6 +356,10 @@ class AdaptiveChromeWiringTest {
         }
         compose.onNodeWithText("Settings", substring = false).performClick()
         compose.waitUntil(5000) {
+            compose.onAllNodesWithTag("settings-panel").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("settings-hub-appearance").performScrollTo().performClick()
+        compose.waitUntil(5000) {
             compose.onAllNodesWithTag("settings-theme-mode-dark").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithTag("settings-theme-mode-dark").performScrollTo().performClick()
@@ -372,6 +381,10 @@ class AdaptiveChromeWiringTest {
             runBlocking { application.appPreferences!!.extraExpressiveRadii.first() }
         }
         compose.onNodeWithTag("settings-extra-radii-row").assertIsOn()
+        compose.onNodeWithTag("settings-back-button").performClick()
+        compose.waitUntil(5000) {
+            compose.onAllNodesWithTag("settings-panel").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithTag("settings-back-button").performClick()
         compose.waitForIdle()
     }

@@ -5252,28 +5252,36 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     SettingsRoute.Root -> {
                         SettingsPanel(
                             isPrivate = workspace.isPrivate,
+                            appVersion = appVersion,
+                            onBack = { sheet.dismiss() },
+                            onOpenAppearance = { route = SettingsRoute.Appearance },
+                            onOpenNavigationControls = { route = SettingsRoute.NavigationControls },
+                            onOpenSearchAndLinks = { route = SettingsRoute.SearchAndLinks },
+                            onOpenTabsAndWorkspaces = { route = SettingsRoute.TabsAndWorkspaces },
+                            onOpenClearBrowsingData = {
+                                coordinator.notifyToolbarState()
+                                route = SettingsRoute.ClearBrowsingData
+                            },
+                            onOpenUrl = { url ->
+                                command {
+                                    if (coordinator.openUrlInNewTab(url, inBackground = false, openInPrivate = false) != null) {
+                                        attachActiveSession()
+                                        refreshToolbar()
+                                    }
+                                }
+                            },
+                        )
+                    }
+
+                    SettingsRoute.Appearance -> {
+                        com.flowlynx.browser.settings.AppearanceSettingsPage(
+                            isPrivate = workspace.isPrivate,
                             prefsAvailable = prefs != null,
-                            workspaceName = workspace.name,
                             themeMode = composeThemeMode,
                             extraExpressiveRadii = composeExtraExpressiveRadii,
                             appIconVariant = storedAppIconVariant,
                             appIconDark = storedAppIconDark,
-                            autoMorphBubble = autoMorph,
-                            bubbleMagneticSnap = magneticSnap,
-                            wideTabLayoutMode = wideTabLayoutMode,
-                            wideTabSettingState = com.flowlynx.browser.toolbar.ZenSidebarPolicy.resolveSettingState(
-                                isWide = isWideLayout(),
-                                hasHingeSensor = hasHingeSensor(),
-                            ),
-                            sideRailSummary = sideRailSummary,
-                            handleSummary = handleSummary,
-                            searchProviderSummary = providerSummary,
-                            desktopSiteSummary = desktopSummary,
-                            externalRoutingSummary = routingSummary,
-                            inboxWorkspaceSummary = inboxSummary,
-                            residentPoolSummary = poolSummary,
-                            appVersion = appVersion,
-                            onBack = { sheet.dismiss() },
+                            onBack = { navigateBack() },
                             onThemeModeChange = mode@{ nextMode ->
                                 val activePrefs = prefs ?: return@mode
                                 val safeMode = AppPreferences.sanitizeThemeMode(nextMode)
@@ -5329,9 +5337,18 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                     }
                                 }
                             },
-                            onOpenWorkspaces = {
-                                command { openWorkspaceManager(create = false, returnToOverview = false, returnToSettings = true) }
-                            },
+                        )
+                    }
+
+                    SettingsRoute.NavigationControls -> {
+                        com.flowlynx.browser.settings.NavigationControlsSettingsPage(
+                            isPrivate = workspace.isPrivate,
+                            prefsAvailable = prefs != null,
+                            autoMorphBubble = autoMorph,
+                            bubbleMagneticSnap = magneticSnap,
+                            sideRailSummary = sideRailSummary,
+                            handleSummary = handleSummary,
+                            onBack = { navigateBack() },
                             onAutoMorphBubbleChange = { checked ->
                                 lifecycleScope.launch {
                                     try {
@@ -5352,6 +5369,42 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                     }
                                 }
                             },
+                            onOpenSideRailPosition = { if (prefs != null) route = SettingsRoute.SideRailPosition },
+                            onOpenHandlePosition = { if (prefs != null) route = SettingsRoute.HandlePosition },
+                        )
+                    }
+
+                    SettingsRoute.SearchAndLinks -> {
+                        com.flowlynx.browser.settings.SearchLinksSettingsPage(
+                            isPrivate = workspace.isPrivate,
+                            prefsAvailable = prefs != null,
+                            searchProviderSummary = providerSummary,
+                            desktopSiteSummary = desktopSummary,
+                            externalRoutingSummary = routingSummary,
+                            inboxWorkspaceSummary = inboxSummary,
+                            onBack = { navigateBack() },
+                            onOpenSearchSettings = { if (prefs != null) route = SettingsRoute.SearchProvider },
+                            onOpenDesktopSettings = { if (prefs != null) route = SettingsRoute.DesktopSite },
+                            onOpenRoutingMode = { if (prefs != null) route = SettingsRoute.ExternalRouting },
+                            onOpenInboxPicker = { if (prefs != null) route = SettingsRoute.InboxWorkspace },
+                        )
+                    }
+
+                    SettingsRoute.TabsAndWorkspaces -> {
+                        com.flowlynx.browser.settings.TabsWorkspacesSettingsPage(
+                            isPrivate = workspace.isPrivate,
+                            prefsAvailable = prefs != null,
+                            workspaceName = workspace.name,
+                            wideTabLayoutMode = wideTabLayoutMode,
+                            wideTabSettingState = com.flowlynx.browser.toolbar.ZenSidebarPolicy.resolveSettingState(
+                                isWide = isWideLayout(),
+                                hasHingeSensor = hasHingeSensor(),
+                            ),
+                            residentPoolSummary = poolSummary,
+                            onBack = { navigateBack() },
+                            onOpenWorkspaces = {
+                                command { openWorkspaceManager(create = false, returnToOverview = false, returnToSettings = true) }
+                            },
                             onWideTabLayoutModeChange = { nextMode ->
                                 val sanitized = AppPreferences.sanitizeWideTabLayoutMode(nextMode)
                                 wideTabLayoutMode = sanitized
@@ -5369,25 +5422,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                     }
                                 }
                             },
-                            onOpenSideRailPosition = { if (prefs != null) route = SettingsRoute.SideRailPosition },
-                            onOpenHandlePosition = { if (prefs != null) route = SettingsRoute.HandlePosition },
-                            onOpenSearchSettings = { if (prefs != null) route = SettingsRoute.SearchProvider },
-                            onOpenDesktopSettings = { if (prefs != null) route = SettingsRoute.DesktopSite },
-                            onOpenRoutingMode = { if (prefs != null) route = SettingsRoute.ExternalRouting },
-                            onOpenInboxPicker = { if (prefs != null) route = SettingsRoute.InboxWorkspace },
                             onOpenPoolSettings = { if (prefs != null) route = SettingsRoute.ResidentPool },
-                            onOpenClearBrowsingData = {
-                                coordinator.notifyToolbarState()
-                                route = SettingsRoute.ClearBrowsingData
-                            },
-                            onOpenUrl = { url ->
-                                command {
-                                    if (coordinator.openUrlInNewTab(url, inBackground = false, openInPrivate = false) != null) {
-                                        attachActiveSession()
-                                        refreshToolbar()
-                                    }
-                                }
-                            },
                         )
                     }
 
