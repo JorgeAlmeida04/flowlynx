@@ -209,8 +209,14 @@
     <string name="setting_extra_radii_title">Extra-Expressive radii</string>
     <string name="setting_extra_radii_summary">Curvier 34dp cards and 38dp sheets</string>
     <string name="setting_nav_controls_section">Navigation &amp; Controls</string>
-    <string name="setting_search_links_section">Search &amp; Link Handling</string>
-    <string name="setting_tabs_memory_section">Tabs &amp; Memory</string>
+    <string name="setting_search_links_section">Search &amp; Links</string>
+    <string name="setting_tabs_memory_section">Tabs &amp; Workspaces</string>
+    <string name="setting_hub_subtitle">Choose a category to customize Flowlynx</string>
+    <string name="setting_hub_appearance_summary">Theme mode, rounded corners, and app icon</string>
+    <string name="setting_hub_controls_summary">Floating bubble, magnetic snap, and edge positions</string>
+    <string name="setting_hub_search_summary">Search engine, desktop site, and external links</string>
+    <string name="setting_hub_tabs_summary">Workspaces, large-screen tab layout, and session memory</string>
+    <string name="setting_hub_clear_data_summary">Remove history, cookies, site data, or cached previews</string>
     <string name="setting_privacy_section">Privacy</string>
     <string name="setting_about_section">About</string>
     <string name="setting_about_privacy">Privacy Policy</string>

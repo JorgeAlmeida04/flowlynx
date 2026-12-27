@@ -882,6 +882,10 @@ class CompactNavigationTest {
                 main { activity.onMenuClick() }
                 compose.onNodeWithText("Settings", substring = false).performScrollTo().performClick()
                 compose.waitUntil(5000) {
+                    compose.onAllNodesWithTag("settings-hub-controls").fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.onNodeWithTag("settings-hub-controls").performScrollTo().performClick()
+                compose.waitUntil(5000) {
                     compose.onAllNodesWithTag("settings-handle-position-row").fetchSemanticsNodes().isNotEmpty()
                 }
                 compose.onNodeWithTag("settings-handle-position-row").performScrollTo().performClick()
@@ -1680,7 +1684,7 @@ class CompactNavigationTest {
                     ?.dialog?.window?.decorView?.let { decor -> decor.hasWindowFocus() && !decor.isLayoutRequested } == true }
                 ready
             }
-            val retained = compose.onNodeWithTag("settings-handle-position-row").performScrollTo().fetchSemanticsNode()
+            val retained = compose.onNodeWithTag("settings-hub-controls").performScrollTo().fetchSemanticsNode()
                 .config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!
             scenario.onActivity {
                 val sheet = it.supportFragmentManager.findFragmentByTag("BrowserSurfaceSheet") as androidx.fragment.app.DialogFragment

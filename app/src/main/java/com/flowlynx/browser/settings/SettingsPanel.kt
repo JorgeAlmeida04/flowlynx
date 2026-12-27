@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
@@ -22,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -30,21 +32,21 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.flowlynx.ui.theme.FlowlynxIcons
 import com.flowlynx.R
 import com.flowlynx.browser.panels.ExpressiveActionRow
 import com.flowlynx.browser.panels.ExpressiveCardDivider
-import com.flowlynx.browser.panels.ExpressiveDestructivePill
 import com.flowlynx.browser.panels.ExpressiveMonoBadge
 import com.flowlynx.browser.panels.ExpressivePanelEntry
 import com.flowlynx.browser.panels.ExpressivePanelHeader
@@ -55,67 +57,31 @@ import com.flowlynx.browser.panels.ExpressiveTonalCard
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.toolbar.CompactHandle
 import com.flowlynx.browser.toolbar.ZenSidebarPolicy
+import com.flowlynx.ui.theme.FlowlynxIcons
 import kotlin.math.roundToInt
 
 /**
- * CAP-7 Material 3 Expressive Settings panel.
+ * Material 3 Expressive Settings hub.
  *
- * Groups all real, backed Flowlynx settings into opaque `26dp` tonal cards:
- * `Appearance`, `Navigation & Controls`, `Search & Link Handling`,
- * `Tabs & Memory`, `Privacy` (destructive Clear Browsing Data pill), and a
- * `primaryContainer` `About` card. Zero mockup toggles or unbacked controls.
+ * Organizes all backed Flowlynx preferences into four clear category hubs
+ * (`Appearance`, `Navigation & Controls`, `Search & Links`, `Tabs & Workspaces`),
+ * a direct `Clear browsing data` row, and the `primaryContainer` `About` card.
+ * Zero mockup controls or redundant wrappers.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsPanel(
     isPrivate: Boolean,
-    prefsAvailable: Boolean,
-    workspaceName: String,
-    themeMode: String,
-    extraExpressiveRadii: Boolean,
-    appIconVariant: String = AppIconPolicy.DEFAULT_ICON_VARIANT,
-    appIconDark: Boolean = AppIconPolicy.DEFAULT_ICON_DARK,
-    autoMorphBubble: Boolean,
-    bubbleMagneticSnap: Boolean,
-    wideTabLayoutMode: String = AppPreferences.DEFAULT_WIDE_TAB_LAYOUT_MODE,
-    wideTabSettingState: ZenSidebarPolicy.WideTabSettingState = ZenSidebarPolicy.WideTabSettingState.ACTIVE_LARGE_SCREEN,
-    sideRailSummary: String,
-    handleSummary: String,
-    searchProviderSummary: String,
-    desktopSiteSummary: String,
-    externalRoutingSummary: String,
-    inboxWorkspaceSummary: String,
-    residentPoolSummary: String,
     appVersion: String,
     onBack: () -> Unit,
-    onThemeModeChange: (String) -> Unit,
-    onExtraExpressiveRadiiChange: (Boolean) -> Unit,
-    onAppIconChange: (variant: String, dark: Boolean) -> Unit = { _, _ -> },
-    onOpenWorkspaces: () -> Unit,
-    onAutoMorphBubbleChange: (Boolean) -> Unit,
-    onBubbleMagneticSnapChange: (Boolean) -> Unit,
-    onWideTabLayoutModeChange: (String) -> Unit = {},
-    onOpenSideRailPosition: () -> Unit,
-    onOpenHandlePosition: () -> Unit,
-    onOpenSearchSettings: () -> Unit,
-    onOpenDesktopSettings: () -> Unit,
-    onOpenRoutingMode: () -> Unit,
-    onOpenInboxPicker: () -> Unit,
-    onOpenPoolSettings: () -> Unit,
+    onOpenAppearance: () -> Unit,
+    onOpenNavigationControls: () -> Unit,
+    onOpenSearchAndLinks: () -> Unit,
+    onOpenTabsAndWorkspaces: () -> Unit,
     onOpenClearBrowsingData: () -> Unit,
     onOpenUrl: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val themeModeOptions = listOf(
-        AppPreferences.THEME_MODE_SYSTEM to stringResource(R.string.setting_theme_system),
-        AppPreferences.THEME_MODE_LIGHT to stringResource(R.string.setting_theme_light),
-        AppPreferences.THEME_MODE_DARK to stringResource(R.string.setting_theme_dark),
-    )
-    val wideTabLayoutOptions = listOf(
-        AppPreferences.WIDE_TAB_LAYOUT_CARD_VIEW to stringResource(R.string.setting_wide_tab_layout_card_view),
-        AppPreferences.WIDE_TAB_LAYOUT_ZEN_SIDEBAR to stringResource(R.string.setting_wide_tab_layout_zen_sidebar),
-    )
-
     ExpressivePanelEntry(modifier = modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -125,215 +91,70 @@ fun SettingsPanel(
         ) {
             ExpressivePanelHeader(
                 title = "Settings",
+                subtitle = stringResource(R.string.setting_hub_subtitle),
                 isPrivate = isPrivate,
                 onBack = onBack,
                 backContentDescription = "Close settings",
                 backTestTag = "settings-back-button",
             )
 
-            // 1. Appearance
-            ExpressiveSectionLabel(stringResource(R.string.setting_appearance_section))
+            // 4 scannable category hubs
             ExpressiveTonalCard(
-                modifier = Modifier.testTag("settings-card-appearance"),
+                modifier = Modifier.testTag("settings-card-hub"),
                 cornerRadius = 26.dp,
+                verticalSpacing = 4.dp,
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(R.string.setting_theme_mode_title),
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    ExpressiveSegmentedPills(
-                        options = themeModeOptions,
-                        selected = AppPreferences.resolveThemeMode(themeMode),
-                        onSelect = onThemeModeChange,
-                        enabled = prefsAvailable,
-                        testTagPrefix = "settings-theme-mode",
-                    )
-                    if (isPrivate) {
-                        Text(
-                            text = stringResource(R.string.setting_theme_private_note),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                ExpressiveCardDivider()
-                ExpressiveSwitchRow(
-                    title = stringResource(R.string.setting_extra_radii_title),
-                    summary = stringResource(R.string.setting_extra_radii_summary),
-                    checked = extraExpressiveRadii,
-                    enabled = prefsAvailable,
-                    onCheckedChange = onExtraExpressiveRadiiChange,
-                    modifier = Modifier.testTag("settings-extra-radii-row"),
+                SettingsHubCategoryRow(
+                    icon = FlowlynxIcons.Palette,
+                    title = stringResource(R.string.setting_appearance_section),
+                    summary = stringResource(R.string.setting_hub_appearance_summary),
+                    onClick = onOpenAppearance,
+                    modifier = Modifier.testTag("settings-hub-appearance"),
                 )
                 ExpressiveCardDivider()
-                AppIconPickerSection(
-                    selectedVariant = AppIconPolicy.sanitizeVariant(appIconVariant),
-                    darkMode = appIconDark,
-                    enabled = prefsAvailable,
-                    onSelect = onAppIconChange,
+                SettingsHubCategoryRow(
+                    icon = FlowlynxIcons.Tune,
+                    title = stringResource(R.string.setting_nav_controls_section),
+                    summary = stringResource(R.string.setting_hub_controls_summary),
+                    onClick = onOpenNavigationControls,
+                    modifier = Modifier.testTag("settings-hub-controls"),
                 )
                 ExpressiveCardDivider()
-                ExpressiveActionRow(
-                    title = "Workspaces",
-                    summary = "Manage palettes, icons, and workspace order",
-                    valueBadge = workspaceName.ifBlank { "Workspace" },
-                    onClick = onOpenWorkspaces,
-                    modifier = Modifier.testTag("settings-workspaces-row"),
+                SettingsHubCategoryRow(
+                    icon = FlowlynxIcons.Search,
+                    title = stringResource(R.string.setting_search_links_section),
+                    summary = stringResource(R.string.setting_hub_search_summary),
+                    onClick = onOpenSearchAndLinks,
+                    modifier = Modifier.testTag("settings-hub-search"),
+                )
+                ExpressiveCardDivider()
+                SettingsHubCategoryRow(
+                    icon = FlowlynxIcons.FolderOpen,
+                    title = stringResource(R.string.setting_tabs_memory_section),
+                    summary = stringResource(R.string.setting_hub_tabs_summary),
+                    onClick = onOpenTabsAndWorkspaces,
+                    modifier = Modifier.testTag("settings-hub-tabs"),
                 )
             }
 
-            // 2. Navigation & Controls
-            ExpressiveSectionLabel(stringResource(R.string.setting_nav_controls_section))
+            // Direct Clear browsing data action (no empty Privacy wrapper)
             ExpressiveTonalCard(
-                modifier = Modifier.testTag("settings-card-controls"),
+                modifier = Modifier.testTag("settings-card-clear-data"),
                 cornerRadius = 26.dp,
+                verticalSpacing = 4.dp,
             ) {
-                ExpressiveSwitchRow(
-                    title = stringResource(R.string.setting_auto_morph_title),
-                    summary = stringResource(R.string.setting_auto_morph_summary),
-                    checked = autoMorphBubble,
-                    enabled = prefsAvailable,
-                    onCheckedChange = onAutoMorphBubbleChange,
-                    modifier = Modifier.testTag("settings-auto-morph-row"),
-                )
-                ExpressiveCardDivider()
-                ExpressiveSwitchRow(
-                    title = stringResource(R.string.setting_magnetic_snap_title),
-                    summary = stringResource(R.string.setting_magnetic_snap_summary),
-                    checked = bubbleMagneticSnap,
-                    enabled = prefsAvailable,
-                    onCheckedChange = onBubbleMagneticSnapChange,
-                    modifier = Modifier.testTag("settings-magnetic-snap-row"),
-                )
-                ExpressiveCardDivider()
-                val wideTabRowEnabled = prefsAvailable &&
-                    wideTabSettingState != ZenSidebarPolicy.WideTabSettingState.DISABLED_SLAB_PHONE
-                val wideTabSummary = when (wideTabSettingState) {
-                    ZenSidebarPolicy.WideTabSettingState.ACTIVE_LARGE_SCREEN ->
-                        stringResource(R.string.setting_wide_tab_layout_summary)
-                    ZenSidebarPolicy.WideTabSettingState.CLOSED_FOLDABLE_HINT ->
-                        stringResource(R.string.setting_wide_tab_layout_summary_foldable_closed)
-                    ZenSidebarPolicy.WideTabSettingState.DISABLED_SLAB_PHONE ->
-                        stringResource(R.string.setting_wide_tab_layout_summary_phone_disabled)
-                }
-                Column(
-                    modifier = Modifier
-                        .alpha(if (wideTabSettingState == ZenSidebarPolicy.WideTabSettingState.DISABLED_SLAB_PHONE) 0.5f else 1f)
-                        .testTag("settings-wide-tab-layout-row"),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.setting_wide_tab_layout_title),
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = wideTabSummary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    ExpressiveSegmentedPills(
-                        options = wideTabLayoutOptions,
-                        selected = AppPreferences.resolveWideTabLayoutMode(wideTabLayoutMode),
-                        onSelect = onWideTabLayoutModeChange,
-                        enabled = wideTabRowEnabled,
-                        testTagPrefix = "settings-wide-tab-layout",
-                    )
-                }
-                ExpressiveCardDivider()
-                ExpressiveActionRow(
-                    title = stringResource(R.string.overflow_sidebar_position),
-                    valueBadge = sideRailSummary,
-                    enabled = prefsAvailable,
-                    onClick = onOpenSideRailPosition,
-                    modifier = Modifier.testTag("settings-side-rail-row"),
-                )
-                ExpressiveCardDivider()
-                ExpressiveActionRow(
-                    title = stringResource(R.string.handle_position_title),
-                    valueBadge = handleSummary,
-                    enabled = prefsAvailable,
-                    onClick = onOpenHandlePosition,
-                    modifier = Modifier.testTag("settings-handle-position-row"),
-                )
-            }
-
-            // 3. Search & Link Handling
-            ExpressiveSectionLabel(stringResource(R.string.setting_search_links_section))
-            ExpressiveTonalCard(
-                modifier = Modifier.testTag("settings-card-search"),
-                cornerRadius = 26.dp,
-            ) {
-                ExpressiveActionRow(
-                    title = "Search provider",
-                    valueBadge = searchProviderSummary,
-                    enabled = prefsAvailable,
-                    onClick = onOpenSearchSettings,
-                    modifier = Modifier.testTag("settings-search-provider-row"),
-                )
-                ExpressiveCardDivider()
-                ExpressiveActionRow(
-                    title = "Desktop site",
-                    valueBadge = desktopSiteSummary,
-                    enabled = prefsAvailable,
-                    onClick = onOpenDesktopSettings,
-                    modifier = Modifier.testTag("settings-desktop-site-row"),
-                )
-                ExpressiveCardDivider()
-                ExpressiveActionRow(
-                    title = stringResource(R.string.external_routing_title),
-                    valueBadge = externalRoutingSummary,
-                    enabled = prefsAvailable,
-                    onClick = onOpenRoutingMode,
-                    modifier = Modifier.testTag("settings-external-routing-row"),
-                )
-                ExpressiveCardDivider()
-                ExpressiveActionRow(
-                    title = stringResource(R.string.external_inbox_title),
-                    valueBadge = inboxWorkspaceSummary,
-                    enabled = prefsAvailable,
-                    onClick = onOpenInboxPicker,
-                    modifier = Modifier.testTag("settings-inbox-workspace-row"),
-                )
-            }
-
-            // 4. Tabs & Memory
-            ExpressiveSectionLabel(stringResource(R.string.setting_tabs_memory_section))
-            ExpressiveTonalCard(
-                modifier = Modifier.testTag("settings-card-tabs"),
-                cornerRadius = 26.dp,
-            ) {
-                ExpressiveActionRow(
-                    title = "Resident sessions",
-                    summary = "Active GeckoView session pool ceiling",
-                    valueBadge = residentPoolSummary,
-                    enabled = prefsAvailable,
-                    onClick = onOpenPoolSettings,
-                    modifier = Modifier.testTag("settings-resident-pool-row"),
-                )
-            }
-
-            // 5. Privacy
-            ExpressiveSectionLabel(stringResource(R.string.setting_privacy_section))
-            ExpressiveTonalCard(
-                modifier = Modifier.testTag("settings-card-privacy"),
-                cornerRadius = 26.dp,
-            ) {
-                Text(
-                    text = "Remove page history, cookies, site data, or cached previews while keeping workspace names and order.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ExpressiveDestructivePill(
-                    label = stringResource(R.string.clear_browsing_data_title),
+                SettingsHubCategoryRow(
+                    icon = FlowlynxIcons.DeleteSweep,
+                    title = stringResource(R.string.clear_browsing_data_title),
+                    summary = stringResource(R.string.setting_hub_clear_data_summary),
                     onClick = onOpenClearBrowsingData,
+                    iconContainerColor = MaterialTheme.colorScheme.errorContainer,
+                    iconContentColor = MaterialTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.testTag("settings-clear-browsing-data-pill"),
                 )
             }
 
-            // 6. About (primaryContainer V4 hero card)
+            // About (primaryContainer V4 hero card)
             ExpressiveSectionLabel(stringResource(R.string.setting_about_section))
             ExpressiveTonalCard(
                 modifier = Modifier.testTag("settings-card-about"),
@@ -388,6 +209,371 @@ fun SettingsPanel(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SettingsHubCategoryRow(
+    icon: ImageVector,
+    title: String,
+    summary: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    iconContainerColor: Color = MaterialTheme.colorScheme.primaryContainer,
+    iconContentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Surface(
+            modifier = Modifier.size(40.dp),
+            shape = RoundedCornerShape(13.dp),
+            color = iconContainerColor,
+            contentColor = iconContentColor,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp).clearAndSetSemantics {},
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            imageVector = FlowlynxIcons.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            modifier = Modifier.size(20.dp).clearAndSetSemantics {},
+        )
+    }
+}
+
+/** Category sub-page: Appearance (Theme mode, Extra-Expressive radii, App icon). */
+@Composable
+fun AppearanceSettingsPage(
+    isPrivate: Boolean,
+    prefsAvailable: Boolean,
+    themeMode: String,
+    extraExpressiveRadii: Boolean,
+    appIconVariant: String,
+    appIconDark: Boolean,
+    onBack: () -> Unit,
+    onThemeModeChange: (String) -> Unit,
+    onExtraExpressiveRadiiChange: (Boolean) -> Unit,
+    onAppIconChange: (variant: String, dark: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val themeModeOptions = listOf(
+        AppPreferences.THEME_MODE_SYSTEM to stringResource(R.string.setting_theme_system),
+        AppPreferences.THEME_MODE_LIGHT to stringResource(R.string.setting_theme_light),
+        AppPreferences.THEME_MODE_DARK to stringResource(R.string.setting_theme_dark),
+    )
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        ExpressivePanelHeader(
+            title = stringResource(R.string.setting_appearance_section),
+            subtitle = stringResource(R.string.setting_hub_appearance_summary),
+            isPrivate = isPrivate,
+            onBack = onBack,
+            backContentDescription = "Back to Settings",
+            backTestTag = "settings-back-button",
+        )
+        ExpressiveTonalCard(
+            modifier = Modifier.testTag("settings-card-appearance"),
+            cornerRadius = 26.dp,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.setting_theme_mode_title),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                ExpressiveSegmentedPills(
+                    options = themeModeOptions,
+                    selected = AppPreferences.resolveThemeMode(themeMode),
+                    onSelect = onThemeModeChange,
+                    enabled = prefsAvailable,
+                    testTagPrefix = "settings-theme-mode",
+                )
+                if (isPrivate) {
+                    Text(
+                        text = stringResource(R.string.setting_theme_private_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            ExpressiveCardDivider()
+            ExpressiveSwitchRow(
+                title = stringResource(R.string.setting_extra_radii_title),
+                summary = stringResource(R.string.setting_extra_radii_summary),
+                checked = extraExpressiveRadii,
+                enabled = prefsAvailable,
+                onCheckedChange = onExtraExpressiveRadiiChange,
+                modifier = Modifier.testTag("settings-extra-radii-row"),
+            )
+            ExpressiveCardDivider()
+            AppIconPickerSection(
+                selectedVariant = AppIconPolicy.sanitizeVariant(appIconVariant),
+                darkMode = appIconDark,
+                enabled = prefsAvailable,
+                onSelect = onAppIconChange,
+            )
+        }
+    }
+}
+
+/** Category sub-page: Navigation & Controls (bubble behavior, side rail, reveal handle). */
+@Composable
+fun NavigationControlsSettingsPage(
+    isPrivate: Boolean,
+    prefsAvailable: Boolean,
+    autoMorphBubble: Boolean,
+    bubbleMagneticSnap: Boolean,
+    sideRailSummary: String,
+    handleSummary: String,
+    onBack: () -> Unit,
+    onAutoMorphBubbleChange: (Boolean) -> Unit,
+    onBubbleMagneticSnapChange: (Boolean) -> Unit,
+    onOpenSideRailPosition: () -> Unit,
+    onOpenHandlePosition: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        ExpressivePanelHeader(
+            title = stringResource(R.string.setting_nav_controls_section),
+            subtitle = stringResource(R.string.setting_hub_controls_summary),
+            isPrivate = isPrivate,
+            onBack = onBack,
+            backContentDescription = "Back to Settings",
+            backTestTag = "settings-back-button",
+        )
+        ExpressiveTonalCard(
+            modifier = Modifier.testTag("settings-card-controls"),
+            cornerRadius = 26.dp,
+        ) {
+            ExpressiveSwitchRow(
+                title = stringResource(R.string.setting_auto_morph_title),
+                summary = stringResource(R.string.setting_auto_morph_summary),
+                checked = autoMorphBubble,
+                enabled = prefsAvailable,
+                onCheckedChange = onAutoMorphBubbleChange,
+                modifier = Modifier.testTag("settings-auto-morph-row"),
+            )
+            ExpressiveCardDivider()
+            ExpressiveSwitchRow(
+                title = stringResource(R.string.setting_magnetic_snap_title),
+                summary = stringResource(R.string.setting_magnetic_snap_summary),
+                checked = bubbleMagneticSnap,
+                enabled = prefsAvailable,
+                onCheckedChange = onBubbleMagneticSnapChange,
+                modifier = Modifier.testTag("settings-magnetic-snap-row"),
+            )
+            ExpressiveCardDivider()
+            ExpressiveActionRow(
+                title = stringResource(R.string.overflow_sidebar_position),
+                valueBadge = sideRailSummary,
+                enabled = prefsAvailable,
+                onClick = onOpenSideRailPosition,
+                modifier = Modifier.testTag("settings-side-rail-row"),
+            )
+            ExpressiveCardDivider()
+            ExpressiveActionRow(
+                title = stringResource(R.string.handle_position_title),
+                valueBadge = handleSummary,
+                enabled = prefsAvailable,
+                onClick = onOpenHandlePosition,
+                modifier = Modifier.testTag("settings-handle-position-row"),
+            )
+        }
+    }
+}
+
+/** Category sub-page: Search & Links (search engine, desktop site, external routing, inbox). */
+@Composable
+fun SearchLinksSettingsPage(
+    isPrivate: Boolean,
+    prefsAvailable: Boolean,
+    searchProviderSummary: String,
+    desktopSiteSummary: String,
+    externalRoutingSummary: String,
+    inboxWorkspaceSummary: String,
+    onBack: () -> Unit,
+    onOpenSearchSettings: () -> Unit,
+    onOpenDesktopSettings: () -> Unit,
+    onOpenRoutingMode: () -> Unit,
+    onOpenInboxPicker: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        ExpressivePanelHeader(
+            title = stringResource(R.string.setting_search_links_section),
+            subtitle = stringResource(R.string.setting_hub_search_summary),
+            isPrivate = isPrivate,
+            onBack = onBack,
+            backContentDescription = "Back to Settings",
+            backTestTag = "settings-back-button",
+        )
+        ExpressiveTonalCard(
+            modifier = Modifier.testTag("settings-card-search"),
+            cornerRadius = 26.dp,
+        ) {
+            ExpressiveActionRow(
+                title = "Search provider",
+                valueBadge = searchProviderSummary,
+                enabled = prefsAvailable,
+                onClick = onOpenSearchSettings,
+                modifier = Modifier.testTag("settings-search-provider-row"),
+            )
+            ExpressiveCardDivider()
+            ExpressiveActionRow(
+                title = "Desktop site",
+                valueBadge = desktopSiteSummary,
+                enabled = prefsAvailable,
+                onClick = onOpenDesktopSettings,
+                modifier = Modifier.testTag("settings-desktop-site-row"),
+            )
+            ExpressiveCardDivider()
+            ExpressiveActionRow(
+                title = stringResource(R.string.external_routing_title),
+                valueBadge = externalRoutingSummary,
+                enabled = prefsAvailable,
+                onClick = onOpenRoutingMode,
+                modifier = Modifier.testTag("settings-external-routing-row"),
+            )
+            ExpressiveCardDivider()
+            ExpressiveActionRow(
+                title = stringResource(R.string.external_inbox_title),
+                valueBadge = inboxWorkspaceSummary,
+                enabled = prefsAvailable,
+                onClick = onOpenInboxPicker,
+                modifier = Modifier.testTag("settings-inbox-workspace-row"),
+            )
+        }
+    }
+}
+
+/** Category sub-page: Tabs & Workspaces (workspaces, large-screen tab layout, resident pool). */
+@Composable
+fun TabsWorkspacesSettingsPage(
+    isPrivate: Boolean,
+    prefsAvailable: Boolean,
+    workspaceName: String,
+    wideTabLayoutMode: String,
+    wideTabSettingState: ZenSidebarPolicy.WideTabSettingState,
+    residentPoolSummary: String,
+    onBack: () -> Unit,
+    onOpenWorkspaces: () -> Unit,
+    onWideTabLayoutModeChange: (String) -> Unit,
+    onOpenPoolSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val wideTabLayoutOptions = listOf(
+        AppPreferences.WIDE_TAB_LAYOUT_CARD_VIEW to stringResource(R.string.setting_wide_tab_layout_card_view),
+        AppPreferences.WIDE_TAB_LAYOUT_ZEN_SIDEBAR to stringResource(R.string.setting_wide_tab_layout_zen_sidebar),
+    )
+    val wideTabRowEnabled = prefsAvailable &&
+        wideTabSettingState != ZenSidebarPolicy.WideTabSettingState.DISABLED_SLAB_PHONE
+    val wideTabSummary = when (wideTabSettingState) {
+        ZenSidebarPolicy.WideTabSettingState.ACTIVE_LARGE_SCREEN ->
+            stringResource(R.string.setting_wide_tab_layout_summary)
+        ZenSidebarPolicy.WideTabSettingState.CLOSED_FOLDABLE_HINT ->
+            stringResource(R.string.setting_wide_tab_layout_summary_foldable_closed)
+        ZenSidebarPolicy.WideTabSettingState.DISABLED_SLAB_PHONE ->
+            stringResource(R.string.setting_wide_tab_layout_summary_phone_disabled)
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        ExpressivePanelHeader(
+            title = stringResource(R.string.setting_tabs_memory_section),
+            subtitle = stringResource(R.string.setting_hub_tabs_summary),
+            isPrivate = isPrivate,
+            onBack = onBack,
+            backContentDescription = "Back to Settings",
+            backTestTag = "settings-back-button",
+        )
+        ExpressiveTonalCard(
+            modifier = Modifier.testTag("settings-card-tabs"),
+            cornerRadius = 26.dp,
+        ) {
+            ExpressiveActionRow(
+                title = "Workspaces",
+                summary = "Manage palettes, icons, and workspace order",
+                valueBadge = workspaceName.ifBlank { "Workspace" },
+                onClick = onOpenWorkspaces,
+                modifier = Modifier.testTag("settings-workspaces-row"),
+            )
+            ExpressiveCardDivider()
+            Column(
+                modifier = Modifier
+                    .alpha(if (wideTabSettingState == ZenSidebarPolicy.WideTabSettingState.DISABLED_SLAB_PHONE) 0.5f else 1f)
+                    .testTag("settings-wide-tab-layout-row"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.setting_wide_tab_layout_title),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = wideTabSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ExpressiveSegmentedPills(
+                    options = wideTabLayoutOptions,
+                    selected = AppPreferences.resolveWideTabLayoutMode(wideTabLayoutMode),
+                    onSelect = onWideTabLayoutModeChange,
+                    enabled = wideTabRowEnabled,
+                    testTagPrefix = "settings-wide-tab-layout",
+                )
+            }
+            ExpressiveCardDivider()
+            ExpressiveActionRow(
+                title = "Resident sessions",
+                summary = "Active GeckoView session pool ceiling",
+                valueBadge = residentPoolSummary,
+                enabled = prefsAvailable,
+                onClick = onOpenPoolSettings,
+                modifier = Modifier.testTag("settings-resident-pool-row"),
+            )
         }
     }
 }
