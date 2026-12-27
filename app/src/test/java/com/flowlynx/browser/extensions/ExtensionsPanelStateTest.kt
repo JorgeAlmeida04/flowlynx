@@ -193,4 +193,94 @@ class ExtensionsPanelStateTest {
         )!!
         assertFalse(ExtensionsPanelState.canMutate(inFlight, ExtensionInstaller.UBLOCK_EXTENSION_ID))
     }
+
+    @Test
+    fun privateToggle_guardsDoubleTapRevertsAndReconciles() {
+        val initial = sampleSnapshot()
+        assertFalse(initial.items.first().allowedInPrivateBrowsing)
+
+        val inFlight = ExtensionsPanelState.beginPrivateToggle(
+            initial,
+            ExtensionInstaller.UBLOCK_EXTENSION_ID,
+            targetAllowed = true,
+        )
+        assertNotNull(inFlight)
+        assertTrue(inFlight!!.items.first().allowedInPrivateBrowsing)
+        assertTrue(ExtensionInstaller.UBLOCK_EXTENSION_ID in inFlight.inFlightIds)
+
+        // Second tap while in-flight is rejected.
+        assertNull(
+            ExtensionsPanelState.beginPrivateToggle(
+                inFlight,
+                ExtensionInstaller.UBLOCK_EXTENSION_ID,
+                targetAllowed = false,
+            ),
+        )
+
+        // Failure reverts Private Tabs state and clears lock.
+        val reverted = ExtensionsPanelState.finishPrivateToggleFailure(
+            inFlight,
+            ExtensionInstaller.UBLOCK_EXTENSION_ID,
+            previousAllowed = false,
+        )
+        assertFalse(reverted.items.first().allowedInPrivateBrowsing)
+        assertTrue(reverted.inFlightIds.isEmpty())
+
+        // Success reconciles to engine state.
+        val secondTry = ExtensionsPanelState.beginPrivateToggle(
+            reverted,
+            ExtensionInstaller.UBLOCK_EXTENSION_ID,
+            targetAllowed = true,
+        )!!
+        val succeeded = ExtensionsPanelState.finishPrivateToggleSuccess(
+            secondTry,
+            ExtensionInstaller.UBLOCK_EXTENSION_ID,
+            actualAllowed = true,
+        )
+        assertTrue(succeeded.items.first().allowedInPrivateBrowsing)
+        assertTrue(succeeded.inFlightIds.isEmpty())
+    }
+
+    @Test
+    fun replaceFromEngine_preservesInFlightPrivateToggle() {
+        val initial = sampleSnapshot()
+        val optimistic = ExtensionsPanelState.beginPrivateToggle(
+            initial,
+            ExtensionInstaller.UBLOCK_EXTENSION_ID,
+            targetAllowed = true,
+        )!!
+        val fresh = initial.items.map { it.copy(allowedInPrivateBrowsing = false) }
+        val reconciled = ExtensionsPanelState.replaceFromEngine(
+            snapshot = optimistic,
+            freshItems = fresh,
+            completedId = "reader@example.org",
+        )
+        assertTrue(reconciled.items.first().allowedInPrivateBrowsing)
+        assertTrue(ExtensionInstaller.UBLOCK_EXTENSION_ID in reconciled.inFlightIds)
+    }
+
+    @Test
+    fun shouldClosePopupForPrivateRevoke_matchesOnlyInPrivateContext() {
+        assertTrue(
+            ExtensionsPanelState.shouldClosePopupForPrivateRevoke(
+                openPopupExtensionId = ExtensionInstaller.UBLOCK_EXTENSION_ID,
+                affectedExtensionId = ExtensionInstaller.UBLOCK_EXTENSION_ID,
+                isPrivateContext = true,
+            ),
+        )
+        assertFalse(
+            ExtensionsPanelState.shouldClosePopupForPrivateRevoke(
+                openPopupExtensionId = ExtensionInstaller.UBLOCK_EXTENSION_ID,
+                affectedExtensionId = ExtensionInstaller.UBLOCK_EXTENSION_ID,
+                isPrivateContext = false,
+            ),
+        )
+        assertFalse(
+            ExtensionsPanelState.shouldClosePopupForPrivateRevoke(
+                openPopupExtensionId = "other@ext",
+                affectedExtensionId = ExtensionInstaller.UBLOCK_EXTENSION_ID,
+                isPrivateContext = true,
+            ),
+        )
+    }
 }
