@@ -80,6 +80,8 @@ class ToolbarFragment : Fragment() {
     private var canGoBack by mutableStateOf(false)
     private var canGoForward by mutableStateOf(false)
     private var extensionCount by mutableIntStateOf(0)
+    private var pageLoading by mutableStateOf(false)
+    private var pageLoadProgress by mutableIntStateOf(0)
 
     private var editorFocusVersion = 0L
     private var pendingEditorFocus: Runnable? = null
@@ -158,6 +160,8 @@ class ToolbarFragment : Fragment() {
                         recoveryVisible = recoveryVisible,
                         emptyVisible = emptySurfaceVisibleState,
                         fullscreenSuppressed = fullscreenSuppressedState || sidebarDockedSuppressedState,
+                        pageLoading = pageLoading,
+                        pageLoadProgress = pageLoadProgress,
                         recoveryCard = if (card != null) {
                             {
                                 val radii = LocalFlowlynxRadii.current
@@ -210,6 +214,8 @@ class ToolbarFragment : Fragment() {
                                 expanded = expanded,
                                 startupReady = startupReadyState,
                                 extensionCount = extensionCount,
+                                isLoading = pageLoading,
+                                loadProgress = pageLoadProgress,
                                 editorFocusRequestId = editorFocusRequestId,
                                 editorSelectAll = editorSelectAll,
                                 focusReturnTarget = focusReturnTarget,
@@ -409,6 +415,11 @@ class ToolbarFragment : Fragment() {
 
     fun updateSecurityState(engineSecure: Boolean?) {
         lastEngineSecure = engineSecure
+    }
+
+    fun updateLoadingState(isLoading: Boolean, progress: Int) {
+        pageLoading = isLoading
+        pageLoadProgress = progress.coerceIn(0, 100)
     }
 
     fun updateUrlText(url: String?) {
