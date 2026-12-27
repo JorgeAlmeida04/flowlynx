@@ -392,4 +392,51 @@ class ExtensionInstallerTest {
         assertEquals(4_650_809L, asset.length())
         assertTrue(asset.length() <= ExtensionInstaller.MAX_STAGING_BYTES)
     }
+
+    @Test
+    fun bundledAutoApproveAndPrivateGuards_onlyAllowPinnedUblockWhenArmed() {
+        assertTrue(
+            ExtensionInstaller.shouldAutoApprovePrompt(
+                bundledAutoApprovePending = true,
+                extensionId = ExtensionInstaller.UBLOCK_EXTENSION_ID,
+            ),
+        )
+        assertFalse(
+            ExtensionInstaller.shouldAutoApprovePrompt(
+                bundledAutoApprovePending = false,
+                extensionId = ExtensionInstaller.UBLOCK_EXTENSION_ID,
+            ),
+        )
+        assertFalse(
+            ExtensionInstaller.shouldAutoApprovePrompt(
+                bundledAutoApprovePending = true,
+                extensionId = "evil@example.org",
+            ),
+        )
+        assertFalse(
+            ExtensionInstaller.shouldAutoApprovePrompt(
+                bundledAutoApprovePending = true,
+                extensionId = null,
+            ),
+        )
+
+        assertTrue(
+            ExtensionInstaller.shouldAllowPrivateOnInstall(
+                allowPrivateRequested = true,
+                extensionId = ExtensionInstaller.UBLOCK_EXTENSION_ID,
+            ),
+        )
+        assertFalse(
+            ExtensionInstaller.shouldAllowPrivateOnInstall(
+                allowPrivateRequested = false,
+                extensionId = ExtensionInstaller.UBLOCK_EXTENSION_ID,
+            ),
+        )
+        assertFalse(
+            ExtensionInstaller.shouldAllowPrivateOnInstall(
+                allowPrivateRequested = true,
+                extensionId = "other@example.org",
+            ),
+        )
+    }
 }

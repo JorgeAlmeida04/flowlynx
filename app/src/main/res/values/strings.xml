@@ -140,7 +140,7 @@
     <string name="extensions_installed_row">• %1$s</string>
     <string name="extensions_popup_open_desc">Open %1$s popup</string>
     <string name="extensions_popup_close">Close</string>
-    <string name="extensions_popup_private_denied">Popups aren’t available in private browsing.</string>
+    <string name="extensions_popup_private_denied">Enable this extension for Private Tabs in Extensions to use its popup here.</string>
     <string name="extensions_popup_unsupported">This extension has no popup on this device.</string>
     <string name="extensions_popup_failed">Couldn’t open that popup.</string>
     <!-- Spec 6.4 clear browsing data purge. -->
@@ -229,7 +229,10 @@
     <string name="extensions_uninstall_confirm">Uninstall %1$s?</string>
     <string name="extensions_uninstalled_ok">Extension uninstalled.</string>
     <string name="extensions_uninstall_failed">Couldn’t uninstall extension.</string>
-    <string name="extensions_private_notice">Extensions stay off in private browsing.</string>
+    <string name="extensions_private_notice">Only extensions enabled for Private Tabs run here.</string>
+    <string name="extensions_allow_private_title">Allow in Private Tabs</string>
+    <string name="extensions_allow_private_summary">Run this extension while browsing privately</string>
+    <string name="extensions_private_toggle_failed">Couldn’t update Private Tabs access.</string>
     <string name="extensions_ublock_installed">Installed</string>
     <!-- PR 2: Big-screen Zen Sidebar mode & command deck -->
     <string name="setting_wide_tab_layout_title">Large-screen tab layout</string>

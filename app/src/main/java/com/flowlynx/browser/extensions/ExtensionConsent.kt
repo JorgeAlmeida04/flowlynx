@@ -12,7 +12,17 @@ import org.mozilla.geckoview.WebExtension
  */
 object ExtensionConsent {
 
-    /** Consent payload: install granted iff [allow]; private/data denied. */
+    /** Consent payload: install granted iff [allow]; private/data denied by default. */
     fun responseFor(allow: Boolean): WebExtension.PermissionPromptResponse =
-        WebExtension.PermissionPromptResponse(allow, false, false)
+        responseFor(allow = allow, allowPrivateBrowsing = false)
+
+    /**
+     * Consent payload with explicit private-browsing authorization.
+     * Denying the install always forces private browsing and data collection off.
+     */
+    fun responseFor(
+        allow: Boolean,
+        allowPrivateBrowsing: Boolean,
+    ): WebExtension.PermissionPromptResponse =
+        WebExtension.PermissionPromptResponse(allow, allow && allowPrivateBrowsing, false)
 }

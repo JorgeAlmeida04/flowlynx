@@ -170,6 +170,23 @@ object ExtensionInstaller {
         containsUblockId(ids)
 
     /**
+     * Pure-JVM guard for auto-approving the engine install prompt during
+     * user-approved Fast Setup: only the pinned bundled uBlock Origin id
+     * may ever bypass the secondary modal prompt, and only while the
+     * single-use setup install flag is active.
+     */
+    fun shouldAutoApprovePrompt(bundledAutoApprovePending: Boolean, extensionId: String?): Boolean =
+        bundledAutoApprovePending && isUblockId(extensionId)
+
+    /**
+     * Pure-JVM guard for granting default Private Browsing access on install:
+     * only the user-approved bundled uBlock Origin install opts in; every
+     * third-party or manual install remains private-off by default.
+     */
+    fun shouldAllowPrivateOnInstall(allowPrivateRequested: Boolean, extensionId: String?): Boolean =
+        allowPrivateRequested && isUblockId(extensionId)
+
+    /**
      * Sanitized outcome for a bundled asset-copy result. Success returns
      * null (the caller proceeds to install); oversized or failed copies map
      * to the logged outcome code while the caller deletes staging. Pure

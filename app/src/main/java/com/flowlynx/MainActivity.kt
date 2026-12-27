@@ -1898,6 +1898,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     private var extensionConsentShown: Boolean = false
     private var extensionInstallActive: Boolean = false
     private var extensionCancelToasted: Boolean = false
+    /** Single-use guard for user-approved bundled uBlock setup install. */
+    private var pendingBundledAutoApprove: Boolean = false
+    private var pendingInstallAllowPrivate: Boolean = false
+    private var pendingInstallCompletion: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
     /** Set by an explicit consent-button choice before dismiss fires. */
     private var extensionConsentChoiceMade: Boolean = false
     private var extensionConsentDialog: androidx.appcompat.app.AlertDialog? = null
@@ -2937,6 +2941,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         extensionConsentDialog = null
         extensionInstallActive = false
         pendingStaging = null
+        pendingBundledAutoApprove = false
+        pendingInstallAllowPrivate = false
+        pendingInstallCompletion?.complete(false)
+        pendingInstallCompletion = null
         // Spec 5.3: Activity loss ends popup ownership. The auxiliary session
         // deactivates/detaches/closes exactly once on Main; the shared runtime
         // itself survives in the Application.
@@ -6760,6 +6768,81 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 }
             }
 
+            fun handleTogglePrivate(extId: String, targetAllowed: Boolean) {
+                val previousAllowed = panelState.items.firstOrNull { it.id == extId }?.allowedInPrivateBrowsing ?: return
+                val nextState = ExtensionsPanelState.beginPrivateToggle(panelState, extId, targetAllowed) ?: return
+                val ext = extensionById[extId]
+                if (ext == null) {
+                    toastShort(getString(R.string.extensions_private_toggle_failed))
+                    return
+                }
+                panelState = nextState
+                val isPrivateContext = try {
+                    val activeWs = coordinator.activeWorkspace()
+                    val tabPrivate = try {
+                        activeWs.activeTabOrNull()?.isPrivate == true
+                    } catch (_: Exception) {
+                        false
+                    }
+                    ExtensionPopupGuard.isPrivateContext(activeWs.isPrivate, tabPrivate)
+                } catch (_: Exception) {
+                    false
+                }
+                if (!targetAllowed && ExtensionsPanelState.shouldClosePopupForPrivateRevoke(
+                        popupExtensionId,
+                        extId,
+                        isPrivateContext,
+                    )
+                ) {
+                    closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
+                }
+                lifecycleScope.launch {
+                    val updated = try {
+                        suspendSetExtensionAllowedInPrivate(ext, targetAllowed)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (isFinishing || isDestroyed) return@launch
+                    if (updated != null) {
+                        val fresh = queryInstalledExtensionsOrNull()
+                        if (fresh != null) {
+                            syncInstalledExtensionMaps(fresh)
+                            updateCachedExtensionCount(fresh)
+                            refreshExtensionActionDelegates(fresh)
+                            panelState = ExtensionsPanelState.replaceFromEngine(
+                                panelState,
+                                buildInstalledExtensionItems(fresh),
+                                completedId = extId,
+                            )
+                        } else {
+                            panelState = ExtensionsPanelState.finishPrivateToggleSuccess(
+                                panelState,
+                                extId,
+                                targetAllowed,
+                            )
+                        }
+                        Log.w(
+                            extTag,
+                            "extension_manage:" + if (targetAllowed) {
+                                ExtensionsPanelState.OUTCOME_PRIVATE_ENABLED
+                            } else {
+                                ExtensionsPanelState.OUTCOME_PRIVATE_DISABLED
+                            },
+                        )
+                    } else {
+                        panelState = ExtensionsPanelState.finishPrivateToggleFailure(
+                            panelState,
+                            extId,
+                            previousAllowed,
+                        )
+                        Log.w(extTag, "extension_manage:" + ExtensionsPanelState.OUTCOME_PRIVATE_TOGGLE_FAILED)
+                        toastShort(getString(R.string.extensions_private_toggle_failed))
+                    }
+                }
+            }
+
             fun handleUninstall(extId: String) {
                 val nextState = ExtensionsPanelState.beginUninstall(panelState, extId) ?: return
                 val ext = extensionById[extId]
@@ -6825,6 +6908,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     onBack = { sheet.dismiss() },
                     onToggleEnabled = { extId, targetEnabled ->
                         if (isCurrentSheet()) handleToggle(extId, targetEnabled)
+                    },
+                    onTogglePrivateBrowsing = { extId, allowInPrivate ->
+                        if (isCurrentSheet()) handleTogglePrivate(extId, allowInPrivate)
                     },
                     onOpenPopup = { extId ->
                         if (!isCurrentSheet()) return@ExtensionsPanel
@@ -6928,6 +7014,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     description = meta.description,
                     enabled = meta.enabled,
                     hasPopupAction = id.isNotEmpty() && extensionActions.containsKey(id),
+                    allowedInPrivateBrowsing = meta.allowedInPrivateBrowsing,
                 )
             } catch (_: Exception) {
                 null
@@ -6949,6 +7036,22 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 { value -> if (!cont.isCompleted) cont.resume(value ?: extension) },
                 { _ -> if (!cont.isCompleted) cont.resume(null) },
             )
+        } catch (_: Exception) {
+            if (!cont.isCompleted) cont.resume(null)
+        }
+    }
+
+    private suspend fun suspendSetExtensionAllowedInPrivate(
+        extension: WebExtension,
+        allow: Boolean,
+    ): WebExtension? = suspendCancellableCoroutine { cont ->
+        try {
+            coordinator.runtime.webExtensionController
+                .setAllowedInPrivateBrowsing(extension, allow)
+                .accept(
+                    { value -> if (!cont.isCompleted) cont.resume(value ?: extension) },
+                    { _ -> if (!cont.isCompleted) cont.resume(null) },
+                )
         } catch (_: Exception) {
             if (!cont.isCompleted) cont.resume(null)
         }
@@ -7122,7 +7225,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         } catch (_: Exception) {
             true
         }
-        if (!ExtensionPopupGuard.canRenderPopup(isPrivateContext, allowedInPrivate = false)) {
+        val allowedInPrivate = try {
+            extension.metaData.allowedInPrivateBrowsing
+        } catch (_: Exception) {
+            false
+        }
+        if (!ExtensionPopupGuard.canRenderPopup(isPrivateContext, allowedInPrivate = allowedInPrivate)) {
             Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_DENIED_PRIVATE)
             toastShort(getString(R.string.extensions_popup_private_denied))
             return null
@@ -7503,11 +7611,73 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     }
 
     /**
+     * Install the bundled Mozilla-signed uBlock Origin add-on during Fast Setup
+     * when the user accepts the default ad-blocker toggle (or taps Skip).
+     *
+     * Runs as a normal signed add-on so Mozilla auto-updates and uninstall remain
+     * intact, with Private Tabs access enabled by default. Idempotent if uBlock
+     * is already installed; never deadlocks if the engine rejects or times out.
+     */
+    internal suspend fun installBundledUblockForSetup(): Boolean {
+        if (isFinishing || isDestroyed) return false
+        val installed = try {
+            suspendInstalledExtensions()
+        } catch (_: Exception) {
+            null
+        }
+        val ids = installed?.mapNotNull { ext ->
+            try {
+                ext.id
+            } catch (_: Exception) {
+                null
+            }
+        } ?: emptyList()
+        if (ExtensionInstaller.shouldSkipBundledInstall(ids)) {
+            return true
+        }
+        if (extensionInstallActive) return false
+        extensionInstallActive = true
+        extensionCancelToasted = false
+        pendingStaging = try {
+            ExtensionInstaller.bundledStagingFile(cacheDir)
+        } catch (_: Exception) {
+            null
+        }
+        var staged: java.io.File? = null
+        var handedOff = false
+        val completion = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        try {
+            staged = withContext(Dispatchers.IO) { stageBundledUblock(silent = true) }
+            if (isFinishing || isDestroyed) return false
+            val target = staged ?: return false
+            staged = null
+            extensionInstallActive = false
+            handedOff = true
+            beginExtensionInstall(
+                uriString = ExtensionInstaller.fileInstallUri(target),
+                staging = target,
+                autoApproveBundled = true,
+                allowPrivate = true,
+                completion = completion,
+            )
+        } finally {
+            if (!handedOff) {
+                extensionInstallActive = false
+                pendingStaging = null
+                ExtensionInstaller.deleteStaging(staged)
+            }
+        }
+        return kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+            completion.await()
+        } ?: false
+    }
+
+    /**
      * Bounded cache copy of the bundled asset. Call off Main. Never throws;
      * missing/corrupt assets surface the bundled invalid notice with staging
      * cleaned so the browser stays usable.
      */
-    private fun stageBundledUblock(): java.io.File? {
+    private fun stageBundledUblock(silent: Boolean = false): java.io.File? {
         // A new stage begins: sweep orphans from killed processes while
         // preserving any in-flight copy the engine may still be reading.
         ExtensionInstaller.sweepStaleStaging(cacheDir, pendingStaging)
@@ -7517,7 +7687,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             null
         } ?: run {
             Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_STAGING_FAILED)
-            toastShort(getString(R.string.extensions_ublock_missing))
+            if (!silent) toastShort(getString(R.string.extensions_ublock_missing))
             return null
         }
         val stream = try {
@@ -7525,7 +7695,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         } catch (_: Exception) {
             ExtensionInstaller.deleteStaging(dest)
             Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_MISSING_ASSET)
-            toastShort(getString(R.string.extensions_ublock_missing))
+            if (!silent) toastShort(getString(R.string.extensions_ublock_missing))
             return null
         }
         val result = try {
@@ -7539,13 +7709,15 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             else -> {
                 val outcome = ExtensionInstaller.outcomeForBundledCopy(result)
                 Log.w(extTag, "extension_install:$outcome")
-                toastShort(
-                    if (outcome == ExtensionInstaller.OUTCOME_OVERSIZED) {
-                        getString(R.string.extensions_too_large)
-                    } else {
-                        getString(R.string.extensions_ublock_missing)
-                    },
-                )
+                if (!silent) {
+                    toastShort(
+                        if (outcome == ExtensionInstaller.OUTCOME_OVERSIZED) {
+                            getString(R.string.extensions_too_large)
+                        } else {
+                            getString(R.string.extensions_ublock_missing)
+                        },
+                    )
+                }
                 null
             }
         }
@@ -7555,23 +7727,37 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
      * Start the engine install from the verified URI on the shared runtime.
      * Never a second runtime; file IO already happened off Main.
      */
-    private fun beginExtensionInstall(uriString: String, staging: java.io.File?) {
+    private fun beginExtensionInstall(
+        uriString: String,
+        staging: java.io.File?,
+        autoApproveBundled: Boolean = false,
+        allowPrivate: Boolean = false,
+        completion: kotlinx.coroutines.CompletableDeferred<Boolean>? = null,
+    ) {
         if (extensionInstallActive) {
-            toastShort(getString(R.string.extensions_busy))
+            if (completion == null) toastShort(getString(R.string.extensions_busy))
+            completion?.complete(false)
             ExtensionInstaller.deleteStaging(staging)
             return
         }
         extensionInstallActive = true
         extensionCancelToasted = false
         pendingStaging = staging
+        pendingBundledAutoApprove = autoApproveBundled
+        pendingInstallAllowPrivate = allowPrivate
+        pendingInstallCompletion = completion
         // Consent must be wired before the engine can prompt; without it an
         // install could proceed with no dialog, so abort instead.
         if (!ensureExtensionPromptDelegate()) {
             pendingStaging = null
             extensionInstallActive = false
+            pendingBundledAutoApprove = false
+            pendingInstallAllowPrivate = false
+            pendingInstallCompletion = null
+            completion?.complete(false)
             ExtensionInstaller.deleteStaging(staging)
             Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_INSTALL_FAILED)
-            toastShort(getString(R.string.extensions_failed))
+            if (completion == null) toastShort(getString(R.string.extensions_failed))
             return
         }
         Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_INSTALL_STARTED)
@@ -7616,6 +7802,33 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         dataCollection: Array<String>?,
     ): GeckoResult<WebExtension.PermissionPromptResponse> {
         val pending = GeckoResult<WebExtension.PermissionPromptResponse>()
+        val extId = try {
+            extension.id
+        } catch (_: Exception) {
+            null
+        }
+        if (ExtensionInstaller.shouldAutoApprovePrompt(pendingBundledAutoApprove, extId)) {
+            // Single-use auto-approval strictly for the pinned bundled uBlock
+            // Origin add-on explicitly accepted during Fast Setup.
+            pendingBundledAutoApprove = false
+            try {
+                pending.complete(
+                    ExtensionConsent.responseFor(
+                        allow = true,
+                        allowPrivateBrowsing = ExtensionInstaller.shouldAllowPrivateOnInstall(
+                            pendingInstallAllowPrivate,
+                            extId,
+                        ),
+                    ),
+                )
+            } catch (_: Exception) {
+                try {
+                    pending.completeExceptionally(IllegalStateException("consent_failed"))
+                } catch (_: Exception) {
+                }
+            }
+            return pending
+        }
         if (extensionConsentShown) {
             // Single-prompt guard: a second prompt never stacks; deny it.
             try {
@@ -7731,35 +7944,99 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     }
 
     private fun onExtensionInstallSuccess(extension: WebExtension?) {
+        val extId = try {
+            extension?.id
+        } catch (_: Exception) {
+            null
+        }
+        val allowPrivate = ExtensionInstaller.shouldAllowPrivateOnInstall(
+            pendingInstallAllowPrivate,
+            extId,
+        )
+        val completion = pendingInstallCompletion
         dismissExtensionConsent()
         finishExtensionAttempt()
         if (extension != null) {
-            // Private access denied by default unless explicitly authorized.
-            try {
+            // Private access defaults to denied for third-party/manual installs
+            // and enabled only when explicitly requested for bundled uBlock setup.
+            val privateApplied = try {
                 coordinator.runtime.webExtensionController
-                    .setAllowedInPrivateBrowsing(extension, false)
+                    .setAllowedInPrivateBrowsing(extension, allowPrivate)
             } catch (_: Exception) {
+                null
             }
-            // Spec 5.3: newly installed extensions join the pinned popup
-            // delegate on the same shared runtime.
-            try {
-                refreshExtensionActionDelegates(listOf(extension))
-            } catch (_: Exception) {
-            }
-            lifecycleScope.launch {
+            if (privateApplied != null) {
+                privateApplied.accept(
+                    { updated ->
+                        val activeExt = updated ?: extension
+                        try {
+                            refreshExtensionActionDelegates(listOf(activeExt))
+                        } catch (_: Exception) {
+                        }
+                        lifecycleScope.launch {
+                            try {
+                                val fresh = queryInstalledExtensions()
+                                syncInstalledExtensionMaps(fresh)
+                                updateCachedExtensionCount(fresh)
+                                refreshExtensionActionDelegates(fresh)
+                                refreshExtensionPanel?.invoke()
+                            } catch (_: Exception) {
+                            } finally {
+                                completion?.complete(true)
+                            }
+                        }
+                    },
+                    { _ ->
+                        try {
+                            refreshExtensionActionDelegates(listOf(extension))
+                        } catch (_: Exception) {
+                        }
+                        lifecycleScope.launch {
+                            try {
+                                val fresh = queryInstalledExtensions()
+                                syncInstalledExtensionMaps(fresh)
+                                updateCachedExtensionCount(fresh)
+                                refreshExtensionPanel?.invoke()
+                            } catch (_: Exception) {
+                            } finally {
+                                completion?.complete(true)
+                            }
+                        }
+                    },
+                )
+            } else {
+                // Spec 5.3: newly installed extensions join the pinned popup
+                // delegate on the same shared runtime.
                 try {
-                    updateCachedExtensionCount(queryInstalledExtensions())
+                    refreshExtensionActionDelegates(listOf(extension))
                 } catch (_: Exception) {
                 }
+                lifecycleScope.launch {
+                    try {
+                        val fresh = queryInstalledExtensions()
+                        syncInstalledExtensionMaps(fresh)
+                        updateCachedExtensionCount(fresh)
+                        refreshExtensionPanel?.invoke()
+                    } catch (_: Exception) {
+                    } finally {
+                        completion?.complete(true)
+                    }
+                }
             }
+        } else {
+            completion?.complete(false)
         }
         Log.w(extTag, "extension_install:" + ExtensionInstaller.OUTCOME_INSTALL_SUCCESS)
-        toastShort(getString(R.string.extensions_installed_ok))
+        if (completion == null) {
+            toastShort(getString(R.string.extensions_installed_ok))
+        }
     }
 
     private fun onExtensionInstallFailure(error: Throwable?) {
+        val completion = pendingInstallCompletion
         dismissExtensionConsent()
         finishExtensionAttempt()
+        completion?.complete(false)
         val outcome = try {
             val code = (error as? WebExtension.InstallException)?.code
             if (code != null) ExtensionInstaller.outcomeForInstallCode(code)
@@ -7768,6 +8045,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             ExtensionInstaller.OUTCOME_INSTALL_FAILED
         }
         Log.w(extTag, "extension_install:$outcome")
+        if (completion != null) return
         if (outcome == ExtensionInstaller.OUTCOME_CANCELLED && extensionCancelToasted) return
         toastShort(
             when (outcome) {
@@ -7785,9 +8063,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         )
     }
 
-    /** Idempotent teardown: staging deleted, install flag cleared. */
+    /** Idempotent teardown: staging deleted, install flags cleared. */
     private fun finishExtensionAttempt() {
         extensionInstallActive = false
+        pendingBundledAutoApprove = false
+        pendingInstallAllowPrivate = false
+        pendingInstallCompletion = null
         val staged = pendingStaging
         pendingStaging = null
         ExtensionInstaller.deleteStaging(staged)

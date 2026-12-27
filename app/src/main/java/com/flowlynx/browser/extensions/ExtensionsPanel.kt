@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.flowlynx.R
 import com.flowlynx.browser.ime.PrivateKeyboardGuard
+import com.flowlynx.browser.panels.ExpressiveCardDivider
 import com.flowlynx.browser.panels.ExpressiveDestructivePill
 import com.flowlynx.browser.panels.ExpressiveMonoBadge
 import com.flowlynx.browser.panels.ExpressivePanelEntry
@@ -111,6 +112,7 @@ fun ExtensionsPanel(
     installedIcons: Map<String, Bitmap> = emptyMap(),
     onBack: () -> Unit,
     onToggleEnabled: (extensionId: String, targetEnabled: Boolean) -> Unit,
+    onTogglePrivateBrowsing: (extensionId: String, allowInPrivate: Boolean) -> Unit = { _, _ -> },
     onOpenPopup: (extensionId: String) -> Unit,
     onRequestUninstall: (extensionId: String) -> Unit,
     onCancelUninstall: () -> Unit,
@@ -351,6 +353,7 @@ fun ExtensionsPanel(
                                             busy = isBusy,
                                             confirmingUninstall = confirmingUninstall,
                                             onToggleEnabled = { next -> onToggleEnabled(item.id, next) },
+                                            onTogglePrivateBrowsing = { next -> onTogglePrivateBrowsing(item.id, next) },
                                             onOpenPopup = { onOpenPopup(item.id) },
                                             onRequestUninstall = { onRequestUninstall(item.id) },
                                             onCancelUninstall = onCancelUninstall,
@@ -730,6 +733,7 @@ private fun InstalledExtensionCard(
     busy: Boolean,
     confirmingUninstall: Boolean,
     onToggleEnabled: (Boolean) -> Unit,
+    onTogglePrivateBrowsing: (Boolean) -> Unit,
     onOpenPopup: () -> Unit,
     onRequestUninstall: () -> Unit,
     onCancelUninstall: () -> Unit,
@@ -809,6 +813,57 @@ private fun InstalledExtensionCard(
             }
             Switch(
                 checked = item.enabled,
+                enabled = !busy,
+                onCheckedChange = null,
+            )
+        }
+
+        ExpressiveCardDivider()
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .toggleable(
+                    value = item.allowedInPrivateBrowsing,
+                    enabled = !busy,
+                    role = Role.Switch,
+                    onValueChange = onTogglePrivateBrowsing,
+                )
+                .semantics(mergeDescendants = true) {
+                    stateDescription = if (item.allowedInPrivateBrowsing) "Allowed" else "Off"
+                }
+                .testTag("extension-private-switch-${item.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = FlowlynxIcons.ShieldLock,
+                contentDescription = null,
+                tint = if (item.allowedInPrivateBrowsing) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(18.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.extensions_allow_private_title),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha),
+                )
+                Text(
+                    text = stringResource(R.string.extensions_allow_private_summary),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha),
+                )
+            }
+            Switch(
+                checked = item.allowedInPrivateBrowsing,
                 enabled = !busy,
                 onCheckedChange = null,
             )

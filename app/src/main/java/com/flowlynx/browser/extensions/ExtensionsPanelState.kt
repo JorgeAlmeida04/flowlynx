@@ -13,6 +13,9 @@ object ExtensionsPanelState {
     const val OUTCOME_ENABLED = "extension_enabled"
     const val OUTCOME_DISABLED = "extension_disabled"
     const val OUTCOME_TOGGLE_FAILED = "extension_toggle_failed"
+    const val OUTCOME_PRIVATE_ENABLED = "extension_private_enabled"
+    const val OUTCOME_PRIVATE_DISABLED = "extension_private_disabled"
+    const val OUTCOME_PRIVATE_TOGGLE_FAILED = "extension_private_toggle_failed"
     const val OUTCOME_UNINSTALLED = "extension_uninstalled"
     const val OUTCOME_UNINSTALL_FAILED = "extension_uninstall_failed"
 
@@ -26,6 +29,7 @@ object ExtensionsPanelState {
         val description: String,
         val enabled: Boolean,
         val hasPopupAction: Boolean,
+        val allowedInPrivateBrowsing: Boolean = false,
     )
 
     data class Snapshot(
@@ -50,6 +54,7 @@ object ExtensionsPanelState {
         description: String?,
         enabled: Boolean,
         hasPopupAction: Boolean,
+        allowedInPrivateBrowsing: Boolean = false,
     ): InstalledExtensionItem? {
         val cleanId = id?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val rawName = (name?.trim().takeUnless { it.isNullOrEmpty() } ?: cleanId)
@@ -72,6 +77,7 @@ object ExtensionsPanelState {
             description = cleanDescription,
             enabled = enabled,
             hasPopupAction = hasPopupAction,
+            allowedInPrivateBrowsing = allowedInPrivateBrowsing,
         )
     }
 
@@ -109,6 +115,38 @@ object ExtensionsPanelState {
         snapshot.copy(
             items = snapshot.items.map { item ->
                 if (item.id == extensionId) item.copy(enabled = previousEnabled) else item
+            },
+            inFlightIds = snapshot.inFlightIds - extensionId,
+        )
+
+    /**
+     * Optimistically mark [extensionId] as in-flight with [targetAllowed] for Private Tabs.
+     * Returns null when already in-flight or unknown (caller ignores double-tap).
+     */
+    fun beginPrivateToggle(snapshot: Snapshot, extensionId: String, targetAllowed: Boolean): Snapshot? {
+        if (!canMutate(snapshot, extensionId)) return null
+        return snapshot.copy(
+            items = snapshot.items.map { item ->
+                if (item.id == extensionId) item.copy(allowedInPrivateBrowsing = targetAllowed) else item
+            },
+            inFlightIds = snapshot.inFlightIds + extensionId,
+        )
+    }
+
+    /** Reconcile successful Private Tabs update with engine-reported flag. */
+    fun finishPrivateToggleSuccess(snapshot: Snapshot, extensionId: String, actualAllowed: Boolean): Snapshot =
+        snapshot.copy(
+            items = snapshot.items.map { item ->
+                if (item.id == extensionId) item.copy(allowedInPrivateBrowsing = actualAllowed) else item
+            },
+            inFlightIds = snapshot.inFlightIds - extensionId,
+        )
+
+    /** Revert optimistic Private Tabs state on engine failure and clear in-flight guard. */
+    fun finishPrivateToggleFailure(snapshot: Snapshot, extensionId: String, previousAllowed: Boolean): Snapshot =
+        snapshot.copy(
+            items = snapshot.items.map { item ->
+                if (item.id == extensionId) item.copy(allowedInPrivateBrowsing = previousAllowed) else item
             },
             inFlightIds = snapshot.inFlightIds - extensionId,
         )
@@ -157,7 +195,12 @@ object ExtensionsPanelState {
         val priorById = snapshot.items.associateBy { it.id }
         val mergedItems = freshItems.map { fresh ->
             if (fresh.id in carriedInFlight) {
-                priorById[fresh.id]?.let { optimistic -> fresh.copy(enabled = optimistic.enabled) } ?: fresh
+                priorById[fresh.id]?.let { optimistic ->
+                    fresh.copy(
+                        enabled = optimistic.enabled,
+                        allowedInPrivateBrowsing = optimistic.allowedInPrivateBrowsing,
+                    )
+                } ?: fresh
             } else {
                 fresh
             }
@@ -172,4 +215,11 @@ object ExtensionsPanelState {
     /** True when an open popup belongs to the extension being disabled or uninstalled. */
     fun shouldClosePopupForChange(openPopupExtensionId: String?, affectedExtensionId: String): Boolean =
         !openPopupExtensionId.isNullOrBlank() && openPopupExtensionId == affectedExtensionId
+
+    /** True when an open popup in a private tab must close after private access is revoked. */
+    fun shouldClosePopupForPrivateRevoke(
+        openPopupExtensionId: String?,
+        affectedExtensionId: String,
+        isPrivateContext: Boolean,
+    ): Boolean = isPrivateContext && shouldClosePopupForChange(openPopupExtensionId, affectedExtensionId)
 }
