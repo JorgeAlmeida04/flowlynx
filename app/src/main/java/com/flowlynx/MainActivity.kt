@@ -267,7 +267,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         toolbarFragment = frag
         frag.listener = this
-        frag.onExpandedChanged = { urlEditorExpanded = it }
+        frag.onExpandedChanged = { isExpanded ->
+            urlEditorExpanded = isExpanded
+            if (isExpanded && browserActionsReady()) {
+                coordinator.warmSearchEngineForFocus(isPrivate = coordinator.activeWorkspace().isPrivate)
+            }
+        }
         urlEditorExpanded = frag.isUrlExpanded()
         frag.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
         emptyRecoveryCard?.let(frag::hostRecoveryCard)
@@ -1492,7 +1497,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                         onSecurityClick = { onSecurityInfoClicked() },
                         onUrlEditorExpandedChanged = { expanded ->
                             zenSidebarUrlExpanded = expanded
-                            if (expanded) zenSidebarUrlFocusNonce++
+                            if (expanded) {
+                                zenSidebarUrlFocusNonce++
+                                if (browserActionsReady()) {
+                                    coordinator.warmSearchEngineForFocus(isPrivate = coordinator.activeWorkspace().isPrivate)
+                                }
+                            }
                         },
                         onUrlSubmit = { raw -> onGoCLicked(raw) },
                         onCopyUrlClick = {
@@ -2592,6 +2602,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                 ) {
                                     Surface(
                                         onClick = {
+                                            if (browserActionsReady()) {
+                                                coordinator.warmSearchEngineForFocus(isPrivate = wsPrivate)
+                                            }
                                             if (isZenSidebarDocked()) {
                                                 zenSidebarUrlExpanded = true
                                                 zenSidebarUrlFocusNonce++
@@ -3372,6 +3385,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 }
             }
             try {
+                geckoView.session?.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
                 geckoView.session?.setActive(false)
             } catch (_: Exception) {
             }
@@ -3414,6 +3428,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             // renders the domain-plus-fallback icon instead).
             capturePreviewForSession(current)
             try {
+                current.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
                 current.setActive(false)
             } catch (_: Exception) {
             }
@@ -3438,6 +3453,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             }
         }
         try {
+            session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
             session.setActive(true)
         } catch (_: Exception) {
         }
@@ -4488,7 +4504,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             activeBefore == null ||
             activeBefore.session == null ||
             activeBefore.currentUrl.isBlank()
-        coordinator.navigate(url)
+        coordinator.navigateResolved(resolved)
         attachActiveSession()
         refreshToolbar()
         if (wasEmptyOrHome && ::toolbarFragment.isInitialized) {
