@@ -8,9 +8,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -80,6 +77,7 @@ import com.flowlynx.browser.panels.ExpressivePanelEntry
 import com.flowlynx.browser.panels.ExpressivePanelHeader
 import com.flowlynx.browser.panels.ExpressiveSectionLabel
 import com.flowlynx.browser.panels.ExpressiveTonalCard
+import com.flowlynx.browser.panels.expressiveSharedAxisXTransition
 import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
 import com.flowlynx.ui.theme.FlowlynxIcons
@@ -253,20 +251,10 @@ fun ExtensionsPanel(
             AnimatedContent(
                 targetState = activeTab,
                 transitionSpec = {
-                    if (!motionEnabled) {
-                        fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                    } else {
-                        val toStore = targetState == ExtensionsTab.STORE
-                        val enter = slideInHorizontally(
-                            animationSpec = tween(220, easing = OverviewMotion.EMPHASIZED_DECELERATE),
-                            initialOffsetX = { if (toStore) it / 5 else -it / 5 },
-                        ) + fadeIn(tween(200, easing = OverviewMotion.EMPHASIZED_DECELERATE))
-                        val exit = slideOutHorizontally(
-                            animationSpec = tween(150, easing = OverviewMotion.EMPHASIZED_ACCELERATE),
-                            targetOffsetX = { if (toStore) -it / 6 else it / 6 },
-                        ) + fadeOut(tween(140, easing = OverviewMotion.EMPHASIZED_ACCELERATE))
-                        enter togetherWith exit
-                    }
+                    expressiveSharedAxisXTransition(
+                        forward = targetState == ExtensionsTab.STORE,
+                        motionEnabled = motionEnabled,
+                    )
                 },
                 label = "extensions-tab-content",
             ) { tab ->

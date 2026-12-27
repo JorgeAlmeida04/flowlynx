@@ -474,10 +474,14 @@ private class SwipeDismissUndoHostLayout(context: android.content.Context) : and
     private var velocityTracker: android.view.VelocityTracker? = null
 
     private fun findVisibleChildAt(rawX: Float, rawY: Float): android.view.View? {
-        val rect = android.graphics.Rect()
+        val loc = IntArray(2)
+        val x = rawX.toInt()
+        val y = rawY.toInt()
         for (i in childCount - 1 downTo 0) {
             val child = getChildAt(i)
-            if (child.isShown && child.getGlobalVisibleRect(rect) && rect.contains(rawX.toInt(), rawY.toInt())) {
+            if (!child.isShown || child.width <= 0 || child.height <= 0) continue
+            child.getLocationOnScreen(loc)
+            if (x >= loc[0] && x <= loc[0] + child.width && y >= loc[1] && y <= loc[1] + child.height) {
                 return child
             }
         }
@@ -530,11 +534,29 @@ private class SwipeDismissUndoHostLayout(context: android.content.Context) : and
 
     override fun onTouchEvent(ev: android.view.MotionEvent): Boolean {
         val child = activeChild ?: return super.onTouchEvent(ev)
-        if (!dragging) return super.onTouchEvent(ev)
-        velocityTracker?.addMovement(ev)
+        if (!child.isShown) {
+            resetTracking()
+            return false
+        }
         when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                // Claim the gesture when touching a non-clickable part of the
+                // snackbar (e.g. "Tab closed" text) so ACTION_MOVE and ACTION_UP
+                // keep arriving for horizontal swipe-to-dismiss.
+                return true
+            }
             android.view.MotionEvent.ACTION_MOVE -> {
+                velocityTracker?.addMovement(ev)
                 val dx = ev.rawX - downRawX
+                val dy = ev.rawY - downRawY
+                if (!dragging) {
+                    if (kotlin.math.abs(dx) > touchSlop && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                        dragging = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    } else {
+                        return true
+                    }
+                }
                 child.animate().cancel()
                 child.translationX = dx
                 val fadeSpan = (child.width.toFloat().takeIf { it > 0f } ?: (280f * density)) * 0.85f
@@ -544,6 +566,11 @@ private class SwipeDismissUndoHostLayout(context: android.content.Context) : and
             android.view.MotionEvent.ACTION_UP,
             android.view.MotionEvent.ACTION_CANCEL,
             -> {
+                if (!dragging) {
+                    resetTracking()
+                    return true
+                }
+                velocityTracker?.addMovement(ev)
                 val dx = ev.rawX - downRawX
                 velocityTracker?.computeCurrentVelocity(1000)
                 val vx = velocityTracker?.xVelocity ?: 0f

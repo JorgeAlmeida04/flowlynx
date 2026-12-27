@@ -818,13 +818,20 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             private var acceptsUndoTouch = false
             override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
                 if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
-                    val bounds = android.graphics.Rect()
+                    val loc = IntArray(2)
+                    val x = event.rawX.toInt()
+                    val y = event.rawY.toInt()
                     val host = activityUndoHost
                     val banner = (0 until (host?.childCount ?: 0))
                         .mapNotNull { host?.getChildAt(it) }
-                        .lastOrNull { it.isShown }
-                    acceptsUndoTouch = banner != null &&
-                        banner.getGlobalVisibleRect(bounds) && bounds.contains(event.rawX.toInt(), event.rawY.toInt())
+                        .lastOrNull { it.isShown && it.width > 0 && it.height > 0 }
+                    acceptsUndoTouch = if (banner != null) {
+                        banner.getLocationOnScreen(loc)
+                        x >= loc[0] && x <= loc[0] + banner.width &&
+                            y >= loc[1] && y <= loc[1] + banner.height
+                    } else {
+                        false
+                    }
                 }
                 val handled = acceptsUndoTouch && super.dispatchTouchEvent(event)
                 if (event.actionMasked == android.view.MotionEvent.ACTION_UP || event.actionMasked == android.view.MotionEvent.ACTION_CANCEL) acceptsUndoTouch = false
@@ -5348,28 +5355,17 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             }
             val desktopSummary = if (activeTabDesktop) "On" else "Off"
 
-            AnimatedContent(
-                targetState = route,
-                transitionSpec = {
-                    if (!motionEnabled) {
-                        fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                    } else {
-                        val forward = SettingsNavigation.isForward(initialState, targetState)
-                        val enterMs = 240
-                        val exitMs = 170
-                        val enterSlide = slideInHorizontally(
-                            animationSpec = tween(enterMs, easing = OverviewMotion.EMPHASIZED_DECELERATE),
-                            initialOffsetX = { fullWidth -> if (forward) fullWidth / 4 else -fullWidth / 4 },
-                        ) + fadeIn(tween(enterMs, easing = OverviewMotion.EMPHASIZED_DECELERATE))
-                        val exitSlide = slideOutHorizontally(
-                            animationSpec = tween(exitMs, easing = OverviewMotion.EMPHASIZED_ACCELERATE),
-                            targetOffsetX = { fullWidth -> if (forward) -fullWidth / 6 else fullWidth / 6 },
-                        ) + fadeOut(tween(exitMs, easing = OverviewMotion.EMPHASIZED_ACCELERATE))
-                        enterSlide togetherWith exitSlide
-                    }
-                },
-                label = "settings-navigation",
-            ) { currentRoute ->
+            com.flowlynx.browser.panels.ExpressivePanelEntry(modifier = Modifier.fillMaxWidth()) {
+                AnimatedContent(
+                    targetState = route,
+                    transitionSpec = {
+                        com.flowlynx.browser.panels.expressiveSharedAxisXTransition(
+                            forward = SettingsNavigation.isForward(initialState, targetState),
+                            motionEnabled = motionEnabled,
+                        )
+                    },
+                    label = "settings-navigation",
+                ) { currentRoute ->
                 when (currentRoute) {
                     SettingsRoute.Root -> {
                         SettingsPanel(
@@ -5961,6 +5957,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             }
                         }
                     }
+                }
                 }
             }
         }

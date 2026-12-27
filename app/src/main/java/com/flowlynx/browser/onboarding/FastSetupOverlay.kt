@@ -3,12 +3,6 @@ package com.flowlynx.browser.onboarding
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -70,8 +64,8 @@ import com.flowlynx.R
 import com.flowlynx.browser.panels.ExpressiveCardDivider
 import com.flowlynx.browser.panels.ExpressiveSwitchRow
 import com.flowlynx.browser.panels.ExpressiveTonalCard
+import com.flowlynx.browser.panels.expressiveSharedAxisXTransition
 import com.flowlynx.browser.storage.AppPreferences
-import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
 import com.flowlynx.browser.toolbar.ZenSidebarPolicy
 import com.flowlynx.browser.workspaces.WorkspaceTheme
@@ -203,20 +197,10 @@ fun FastSetupOverlay(
                         AnimatedContent(
                             targetState = currentStep,
                             transitionSpec = {
-                                if (!motionEnabled) {
-                                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                                } else {
-                                    val forward = steps.indexOf(targetState) >= steps.indexOf(initialState)
-                                    val enter = slideInHorizontally(
-                                        animationSpec = tween(240, easing = OverviewMotion.EMPHASIZED_DECELERATE),
-                                        initialOffsetX = { if (forward) it / 4 else -it / 4 },
-                                    ) + fadeIn(tween(220, easing = OverviewMotion.EMPHASIZED_DECELERATE))
-                                    val exit = slideOutHorizontally(
-                                        animationSpec = tween(160, easing = OverviewMotion.EMPHASIZED_ACCELERATE),
-                                        targetOffsetX = { if (forward) -it / 6 else it / 6 },
-                                    ) + fadeOut(tween(150, easing = OverviewMotion.EMPHASIZED_ACCELERATE))
-                                    enter togetherWith exit
-                                }
+                                expressiveSharedAxisXTransition(
+                                    forward = steps.indexOf(targetState) >= steps.indexOf(initialState),
+                                    motionEnabled = motionEnabled,
+                                )
                             },
                             label = "fast-setup-step",
                         ) { step ->

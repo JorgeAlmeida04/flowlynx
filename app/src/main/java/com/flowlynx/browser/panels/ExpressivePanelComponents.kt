@@ -1,7 +1,14 @@
 package com.flowlynx.browser.panels
 
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -86,6 +93,61 @@ fun resolvePanelEntryTransform(
     return PanelEntryTransform(
         alpha = p,
         translationY = (1f - p) * safeOffset,
+    )
+}
+
+/**
+ * True Material 3 Shared Axis X transition (sequential fade-out, then fade-in).
+ *
+ * Outgoing content fades out completely in the first 80ms before incoming content
+ * begins fading and sliding in, eliminating transparent text/card ghosting across
+ * Settings, Extensions, and Fast Setup transitions.
+ */
+fun expressiveSharedAxisXTransition(
+    forward: Boolean,
+    motionEnabled: Boolean,
+): ContentTransform {
+    if (!motionEnabled) {
+        return ContentTransform(
+            targetContentEnter = fadeIn(tween(0)),
+            initialContentExit = fadeOut(tween(0)),
+            sizeTransform = SizeTransform(clip = false),
+        )
+    }
+    val exitFadeMs = 80
+    val enterDelayMs = 85
+    val enterFadeMs = 170
+    val enterSlideMs = 200
+    val enter = slideInHorizontally(
+        animationSpec = tween(
+            durationMillis = enterSlideMs,
+            delayMillis = enterDelayMs,
+            easing = OverviewMotion.EMPHASIZED_DECELERATE,
+        ),
+        initialOffsetX = { fullWidth -> if (forward) fullWidth / 10 else -fullWidth / 10 },
+    ) + fadeIn(
+        animationSpec = tween(
+            durationMillis = enterFadeMs,
+            delayMillis = enterDelayMs,
+            easing = OverviewMotion.EMPHASIZED_DECELERATE,
+        ),
+    )
+    val exit = slideOutHorizontally(
+        animationSpec = tween(
+            durationMillis = exitFadeMs,
+            easing = OverviewMotion.EMPHASIZED_ACCELERATE,
+        ),
+        targetOffsetX = { fullWidth -> if (forward) -fullWidth / 12 else fullWidth / 12 },
+    ) + fadeOut(
+        animationSpec = tween(
+            durationMillis = exitFadeMs,
+            easing = LinearEasing,
+        ),
+    )
+    return ContentTransform(
+        targetContentEnter = enter,
+        initialContentExit = exit,
+        sizeTransform = SizeTransform(clip = false),
     )
 }
 
