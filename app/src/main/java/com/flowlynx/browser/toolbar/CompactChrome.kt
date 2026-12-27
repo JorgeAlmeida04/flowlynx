@@ -434,10 +434,34 @@ object SnackbarSwipeDismiss {
     const val MIN_FLING_DISTANCE_DP = 24f
 
     private val dismissCallbacks = java.util.WeakHashMap<android.view.View, () -> Unit>()
+    private val immediateSwipeCallbacks = java.util.WeakHashMap<android.view.View, () -> Unit>()
 
-    fun bind(bar: com.google.android.material.snackbar.Snackbar) {
-        dismissCallbacks[bar.view] = { bar.dismiss() }
+    fun bind(
+        bar: com.google.android.material.snackbar.Snackbar,
+        onSwipedDismiss: (() -> Unit)? = null,
+    ) {
+        if (onSwipedDismiss != null) {
+            immediateSwipeCallbacks[bar.view] = onSwipedDismiss
+        }
+        dismissCallbacks[bar.view] = {
+            bar.view.visibility = android.view.View.GONE
+            bar.dismiss()
+        }
     }
+
+    fun bindView(
+        view: android.view.View,
+        onSwipedDismiss: () -> Unit,
+    ) {
+        immediateSwipeCallbacks[view] = onSwipedDismiss
+        dismissCallbacks[view] = {
+            view.visibility = android.view.View.GONE
+            (view.parent as? android.view.ViewGroup)?.removeView(view)
+        }
+    }
+
+    internal fun immediateSwipeActionFor(view: android.view.View): (() -> Unit)? =
+        immediateSwipeCallbacks[view]
 
     internal fun dismissActionFor(view: android.view.View): (() -> Unit)? = dismissCallbacks[view]
 
@@ -464,24 +488,208 @@ object SnackbarSwipeDismiss {
     }
 }
 
-private class SwipeDismissUndoHostLayout(context: android.content.Context) : android.widget.FrameLayout(context) {
+/**
+ * Direct, zero-lag Undo banner hosted inside [SwipeDismissUndoHostLayout] without
+ * Material's `SnackbarManager` queue or hidden exit animations blocking taps underneath.
+ * Preserves `snackbar_text`, `snackbar_action`, and `undo_countdown_bar` IDs/tags.
+ */
+internal object UndoToastBanner {
+    data class Handle(
+        val view: android.view.View,
+        val countdownAnimator: android.animation.ObjectAnimator?,
+    )
+
+    fun show(
+        host: android.widget.FrameLayout,
+        message: String,
+        actionLabel: String,
+        contentDescription: String,
+        containerColor: Int,
+        borderColor: Int,
+        textColor: Int,
+        actionContainerColor: Int,
+        actionTextColor: Int,
+        remainingFraction: Float,
+        remainingMs: Long,
+        onAction: () -> Unit,
+        onSwipedDismiss: () -> Unit,
+    ): Handle {
+        val context = host.context
+        val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+        val banner = android.widget.FrameLayout(context).apply {
+            this.contentDescription = contentDescription
+            isClickable = true
+            isFocusable = false
+            elevation = 8f * density
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = 22f * density
+                setColor(containerColor)
+                setStroke((1f * density).toInt().coerceAtLeast(1), borderColor)
+            }
+            clipToOutline = true
+        }
+        val row = android.widget.LinearLayout(context).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            val padStart = (16f * density).toInt()
+            val padEnd = (10f * density).toInt()
+            val padV = (10f * density).toInt()
+            setPadding(padStart, padV, padEnd, padV)
+        }
+        val textView = android.widget.TextView(context).apply {
+            id = com.google.android.material.R.id.snackbar_text
+            text = message
+            setTextColor(textColor)
+            textSize = 14f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val actionButton = android.widget.Button(context, null, 0).apply {
+            id = com.google.android.material.R.id.snackbar_action
+            text = actionLabel
+            isAllCaps = true
+            textSize = 13f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(actionTextColor)
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = (36f * density).toInt()
+            minimumHeight = (36f * density).toInt()
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = 999f * density
+                setColor(actionContainerColor)
+            }
+            val padH = (14f * density).toInt()
+            val padV = (6f * density).toInt()
+            setPadding(padH, padV, padH, padV)
+            setOnClickListener { onAction() }
+        }
+        row.addView(
+            textView,
+            android.widget.LinearLayout.LayoutParams(
+                0,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f,
+            ).apply {
+                marginEnd = (12f * density).toInt()
+            },
+        )
+        row.addView(
+            actionButton,
+            android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        banner.addView(
+            row,
+            android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        val barHeightPx = (3f * density).toInt().coerceAtLeast(1)
+        val countdownView = android.view.View(context).apply {
+            tag = "undo_countdown_bar"
+            setBackgroundColor(actionContainerColor)
+            pivotX = 0f
+            scaleX = remainingFraction.coerceIn(0f, 1f)
+            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        banner.addView(
+            countdownView,
+            android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                barHeightPx,
+                android.view.Gravity.BOTTOM,
+            ),
+        )
+        countdownView.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            v.pivotX = if (v.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL) v.width.toFloat() else 0f
+        }
+        // Exclude banner bounds from Android edge back gesture so swiping left
+        // from near the UNDO button dismisses the toast instead of triggering Back.
+        banner.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            if (v.width > 0 && v.height > 0) {
+                androidx.core.view.ViewCompat.setSystemGestureExclusionRects(
+                    v,
+                    listOf(android.graphics.Rect(0, 0, v.width, v.height)),
+                )
+            }
+        }
+        val animator = if (com.flowlynx.browser.tabs.OverviewMotion.enabled(context) && remainingMs > 0L) {
+            countdownView.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+            android.animation.ObjectAnimator.ofFloat(
+                countdownView,
+                android.view.View.SCALE_X,
+                remainingFraction.coerceIn(0f, 1f),
+                0f,
+            ).apply {
+                duration = remainingMs
+                interpolator = android.view.animation.LinearInterpolator()
+                start()
+            }
+        } else {
+            null
+        }
+
+        SnackbarSwipeDismiss.bindView(banner, onSwipedDismiss)
+        val lp = android.widget.FrameLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+            android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL,
+        ).apply {
+            val marginH = (12f * density).toInt()
+            marginStart = marginH
+            marginEnd = marginH
+            bottomMargin = (8f * density).toInt()
+        }
+        host.addView(banner, lp)
+        if (com.flowlynx.browser.tabs.OverviewMotion.enabled(context)) {
+            banner.alpha = 0f
+            banner.translationY = 14f * density
+            banner.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(120L)
+                .setInterpolator(android.view.animation.DecelerateInterpolator())
+                .start()
+        }
+        return Handle(banner, animator)
+    }
+
+    fun dismissImmediate(view: android.view.View?) {
+        val target = view ?: return
+        target.animate().cancel()
+        target.findViewById<android.view.View>(com.google.android.material.R.id.snackbar_action)?.isEnabled = false
+        target.visibility = android.view.View.GONE
+        (target.parent as? android.view.ViewGroup)?.removeView(target)
+    }
+}
+
+internal class SwipeDismissUndoHostLayout(context: android.content.Context) : android.widget.FrameLayout(context) {
     private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val density = context.resources.displayMetrics.density
+    private val dismissingViews = java.util.Collections.newSetFromMap(java.util.WeakHashMap<android.view.View, Boolean>())
     private var activeChild: android.view.View? = null
     private var downRawX = 0f
     private var downRawY = 0f
     private var dragging = false
     private var velocityTracker: android.view.VelocityTracker? = null
 
-    private fun findVisibleChildAt(rawX: Float, rawY: Float): android.view.View? {
-        val loc = IntArray(2)
-        val x = rawX.toInt()
-        val y = rawY.toInt()
+    private fun findVisibleChildAt(localX: Float, localY: Float): android.view.View? {
         for (i in childCount - 1 downTo 0) {
             val child = getChildAt(i)
-            if (!child.isShown || child.width <= 0 || child.height <= 0) continue
-            child.getLocationOnScreen(loc)
-            if (x >= loc[0] && x <= loc[0] + child.width && y >= loc[1] && y <= loc[1] + child.height) {
+            if (child in dismissingViews) continue
+            if (!child.isShown || child.alpha <= 0.01f || child.width <= 0 || child.height <= 0) continue
+            val left = child.left + child.translationX
+            val top = child.top + child.translationY
+            val right = left + child.width
+            val bottom = top + child.height
+            if (localX >= left && localX <= right && localY >= top && localY <= bottom) {
                 return child
             }
         }
@@ -495,20 +703,35 @@ private class SwipeDismissUndoHostLayout(context: android.content.Context) : and
         velocityTracker = null
     }
 
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            val hit = findVisibleChildAt(ev.x, ev.y)
+            if (hit == null) {
+                resetTracking()
+                return false
+            }
+            // Immediately claim parent disallow-intercept so Compose AndroidView
+            // PointerInteropFilter does not let underlying LazyRow/cards steal drags.
+            parent?.requestDisallowInterceptTouchEvent(true)
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onInterceptTouchEvent(ev: android.view.MotionEvent): Boolean {
         when (ev.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN -> {
                 resetTracking()
-                val hit = findVisibleChildAt(ev.rawX, ev.rawY) ?: return false
+                val hit = findVisibleChildAt(ev.x, ev.y) ?: return false
                 activeChild = hit
                 downRawX = ev.rawX
                 downRawY = ev.rawY
                 velocityTracker = android.view.VelocityTracker.obtain().apply { addMovement(ev) }
+                parent?.requestDisallowInterceptTouchEvent(true)
                 return false
             }
             android.view.MotionEvent.ACTION_MOVE -> {
                 val child = activeChild ?: return false
-                if (!child.isShown) {
+                if (child in dismissingViews || !child.isShown) {
                     resetTracking()
                     return false
                 }
@@ -518,6 +741,10 @@ private class SwipeDismissUndoHostLayout(context: android.content.Context) : and
                 if (!dragging && kotlin.math.abs(dx) > touchSlop && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
                     dragging = true
                     parent?.requestDisallowInterceptTouchEvent(true)
+                    child.animate().cancel()
+                    child.translationX = dx
+                    val fadeSpan = (child.width.toFloat().takeIf { it > 0f } ?: (280f * density)) * 0.85f
+                    child.alpha = (1f - kotlin.math.abs(dx) / fadeSpan).coerceIn(0.15f, 1f)
                     return true
                 }
                 return dragging
@@ -534,15 +761,12 @@ private class SwipeDismissUndoHostLayout(context: android.content.Context) : and
 
     override fun onTouchEvent(ev: android.view.MotionEvent): Boolean {
         val child = activeChild ?: return super.onTouchEvent(ev)
-        if (!child.isShown) {
+        if (child in dismissingViews || !child.isShown) {
             resetTracking()
             return false
         }
         when (ev.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN -> {
-                // Claim the gesture when touching a non-clickable part of the
-                // snackbar (e.g. "Tab closed" text) so ACTION_MOVE and ACTION_UP
-                // keep arriving for horizontal swipe-to-dismiss.
                 return true
             }
             android.view.MotionEvent.ACTION_MOVE -> {
@@ -583,20 +807,31 @@ private class SwipeDismissUndoHostLayout(context: android.content.Context) : and
                 )
                 resetTracking()
                 if (commitDismiss) {
+                    // Release touches underneath IMMEDIATELY (0ms lag) before exit animation runs.
+                    dismissingViews.add(child)
+                    child.isClickable = false
+                    child.isFocusable = false
                     child.findViewById<android.view.View>(com.google.android.material.R.id.snackbar_action)?.isEnabled = false
+                    SnackbarSwipeDismiss.immediateSwipeActionFor(child)?.invoke()
                     val dismiss = SnackbarSwipeDismiss.dismissActionFor(child)
                     if (!OverviewMotion.enabled(context)) {
-                        if (dismiss != null) dismiss() else child.visibility = android.view.View.GONE
+                        if (dismiss != null) dismiss() else {
+                            child.visibility = android.view.View.GONE
+                            removeView(child)
+                        }
                     } else {
                         val exitDistance = (child.width.toFloat().takeIf { it > 0f } ?: (320f * density)) + 24f * density
                         val targetX = if (dx >= 0f) exitDistance else -exitDistance
                         child.animate()
                             .translationX(targetX)
                             .alpha(0f)
-                            .setDuration(130L)
+                            .setDuration(110L)
                             .setInterpolator(android.view.animation.AccelerateInterpolator())
                             .withEndAction {
-                                if (dismiss != null) dismiss() else child.visibility = android.view.View.GONE
+                                if (dismiss != null) dismiss() else {
+                                    child.visibility = android.view.View.GONE
+                                    removeView(child)
+                                }
                             }
                             .start()
                     }
@@ -608,7 +843,7 @@ private class SwipeDismissUndoHostLayout(context: android.content.Context) : and
                         child.animate()
                             .translationX(0f)
                             .alpha(1f)
-                            .setDuration(160L)
+                            .setDuration(150L)
                             .setInterpolator(android.view.animation.DecelerateInterpolator())
                             .start()
                     }

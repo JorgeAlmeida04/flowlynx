@@ -116,4 +116,35 @@ object FullscreenPolicy {
         outgoingTabFullscreen: Boolean,
         sameSession: Boolean,
     ): Boolean = outgoingTabFullscreen && !sameSession
+
+    /**
+     * Whether an orientation transition should trigger a post-layout GeckoView
+     * surface/viewport refresh. Guards against undefined initial values and
+     * no-op configuration callbacks (e.g., keyboard or UI-mode changes).
+     */
+    fun shouldRefreshSurfaceOnOrientationChange(
+        previousOrientation: Int,
+        newOrientation: Int,
+    ): Boolean = previousOrientation != 0 && newOrientation != 0 && previousOrientation != newOrientation
+
+    /**
+     * Whether leaving content fullscreen should release a content-requested
+     * screen orientation lock so phones return to normal auto-rotation.
+     */
+    fun shouldUnlockOrientationOnFullscreenExit(
+        exitingFullscreen: Boolean,
+        orientationLockedByContent: Boolean,
+    ): Boolean = exitingFullscreen && orientationLockedByContent
+
+    /**
+     * Keep the floating toolbar container `INVISIBLE` whenever the in-window
+     * Tab Manager overlay is open and settled, so `applyAdaptiveLayout()`
+     * triggered by closing a tab or switching workspaces never flips an
+     * `alpha = 0f` toolbar back to `View.VISIBLE` on top of `+ New Tab`.
+     */
+    fun shouldKeepFloatingToolbarInvisibleForOverview(
+        overviewVisible: Boolean,
+        overviewClosing: Boolean,
+        overviewScrubControlled: Boolean,
+    ): Boolean = overviewVisible && !overviewClosing && !overviewScrubControlled
 }

@@ -135,4 +135,10 @@ class SitePermissionsTest {
             SitePermissions.osPermissionsFor(setOf(SitePermissions.Capability.NOTIFICATION)),
         )
     }
+
+    @Test
+    fun autoplayPolicyAllowsMutedPreviewsAndBlocksAudibleByDefault() {
+        assertTrue(SitePermissions.defaultAutoplayAllowed(SitePermissions.AutoplayKind.INAUDIBLE))
+        assertFalse(SitePermissions.defaultAutoplayAllowed(SitePermissions.AutoplayKind.AUDIBLE))
+    }
 }

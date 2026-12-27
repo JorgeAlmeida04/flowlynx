@@ -115,12 +115,15 @@ class DockGesturesTest {
     // --- Scrub steps/direction ---
 
     @Test
-    fun steps_floorPerBoundary() {
+    fun steps_symmetricNaturalSwipeDirection() {
         assertEquals(0, DockGestures.stepsFromDisplacement(10f, 32f))
-        assertEquals(1, DockGestures.stepsFromDisplacement(32f, 32f))
-        assertEquals(2, DockGestures.stepsFromDisplacement(70f, 32f))
-        assertEquals(-1, DockGestures.stepsFromDisplacement(-10f, 32f))
-        assertEquals(-2, DockGestures.stepsFromDisplacement(-64f, 32f))
+        assertEquals(0, DockGestures.stepsFromDisplacement(-10f, 32f))
+        // Swiping left (negative dx) advances to next tab (+1, +2).
+        assertEquals(1, DockGestures.stepsFromDisplacement(-32f, 32f))
+        assertEquals(2, DockGestures.stepsFromDisplacement(-70f, 32f))
+        // Swiping right (positive dx) moves to previous tab (-1, -2).
+        assertEquals(-1, DockGestures.stepsFromDisplacement(32f, 32f))
+        assertEquals(-2, DockGestures.stepsFromDisplacement(64f, 32f))
     }
 
     @Test
@@ -130,9 +133,9 @@ class DockGesturesTest {
     }
 
     @Test
-    fun direction_leftToRightAdvances() {
-        assertEquals(1, DockGestures.directionFromDx(5f))
-        assertEquals(-1, DockGestures.directionFromDx(-5f))
+    fun direction_swipeLeftAdvancesToNext() {
+        assertEquals(1, DockGestures.directionFromDx(-5f))
+        assertEquals(-1, DockGestures.directionFromDx(5f))
         assertEquals(0, DockGestures.directionFromDx(0f))
     }
 
@@ -265,13 +268,15 @@ class DockGesturesTest {
     }
 
     @Test
-    fun navBarSwipeSteps_commitsFullStepsAndQuickRightFlickSymmetrically() {
-        assertEquals(2, DockGestures.resolveNavBarSwipeSteps(dxPx = 70f, stepPx = 32f, quickSwipeMinPx = 20f))
-        assertEquals(-2, DockGestures.resolveNavBarSwipeSteps(dxPx = -64f, stepPx = 32f, quickSwipeMinPx = 20f))
-        // Quick right flick (20..31px) resolves to +1 instead of dropping to 0.
-        assertEquals(1, DockGestures.resolveNavBarSwipeSteps(dxPx = 24f, stepPx = 32f, quickSwipeMinPx = 20f))
-        assertEquals(-1, DockGestures.resolveNavBarSwipeSteps(dxPx = -24f, stepPx = 32f, quickSwipeMinPx = 20f))
-        // Small positive return-to-start cancels cleanly.
+    fun navBarSwipeSteps_commitsFullStepsAndQuickFlicksSymmetrically() {
+        // Swipe left = next tab (+), swipe right = previous tab (-).
+        assertEquals(2, DockGestures.resolveNavBarSwipeSteps(dxPx = -70f, stepPx = 32f, quickSwipeMinPx = 20f))
+        assertEquals(-2, DockGestures.resolveNavBarSwipeSteps(dxPx = 64f, stepPx = 32f, quickSwipeMinPx = 20f))
+        // Quick left flick (-20..-31px) resolves to +1 (next tab); quick right flick resolves to -1 (previous tab).
+        assertEquals(1, DockGestures.resolveNavBarSwipeSteps(dxPx = -24f, stepPx = 32f, quickSwipeMinPx = 20f))
+        assertEquals(-1, DockGestures.resolveNavBarSwipeSteps(dxPx = 24f, stepPx = 32f, quickSwipeMinPx = 20f))
+        // Small nudges in either direction cancel cleanly.
         assertEquals(0, DockGestures.resolveNavBarSwipeSteps(dxPx = 10f, stepPx = 32f, quickSwipeMinPx = 20f))
+        assertEquals(0, DockGestures.resolveNavBarSwipeSteps(dxPx = -10f, stepPx = 32f, quickSwipeMinPx = 20f))
     }
 }
