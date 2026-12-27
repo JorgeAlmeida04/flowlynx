@@ -132,6 +132,36 @@ class FlowlynxApp : Application() {
 
     fun isRuntimeInitialized(): Boolean = runtimeInitialized
 
+    private val webExecutor: org.mozilla.geckoview.GeckoWebExecutor by lazy {
+        org.mozilla.geckoview.GeckoWebExecutor(runtime)
+    }
+    private var lastSearchPreconnectOrigin: String? = null
+    private var lastSearchPreconnectUptimeMs: Long = -1L
+
+    /**
+     * Speculatively warm DNS + TCP + TLS to the configured search engine when
+     * the user focuses the address or Start Page search bar in a standard
+     * workspace. Never fires in Private Mode and cools down per origin.
+     */
+    fun warmSearchEngineForFocus(isPrivate: Boolean) {
+        val origin = NavigationRouter.searchPreconnectOrigin(searchTemplate)
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!NavigationRouter.shouldSpeculativePreconnect(
+                isPrivate = isPrivate,
+                origin = origin,
+                lastOrigin = lastSearchPreconnectOrigin,
+                lastPreconnectUptimeMs = lastSearchPreconnectUptimeMs,
+                nowUptimeMs = now,
+            )
+        ) {
+            return
+        }
+        val targetOrigin = origin ?: return
+        lastSearchPreconnectOrigin = targetOrigin
+        lastSearchPreconnectUptimeMs = now
+        runCatching { webExecutor.speculativeConnect(targetOrigin) }
+    }
+
     fun notifyRuntimeConfigurationChanged(newConfig: android.content.res.Configuration) {
         if (!runtimeInitialized) return
         runCatching { runtime.configurationChanged(newConfig) }
@@ -3592,6 +3622,12 @@ class FlowlynxApp : Application() {
     fun navigate(input: String) {
         requireMainThread()
         val target = resolveNavigationUrlForInput(input) ?: return
+        navigateResolved(target)
+    }
+
+    /** Single-pass navigation entry when the caller already resolved [target]. */
+    fun navigateResolved(target: String) {
+        requireMainThread()
         var workspace = activeWorkspace()
         if (workspace.id in purgingWorkspaceIds) return
         var tab = workspace.activeTabOrNull()
@@ -3623,6 +3659,10 @@ class FlowlynxApp : Application() {
             return
         }
         cancelRecovery(session)
+        try {
+            session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+        } catch (_: Exception) {
+        }
         tab.session?.setActive(true)
         try {
             permissionDocumentChanged(session)

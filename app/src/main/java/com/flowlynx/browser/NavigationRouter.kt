@@ -52,6 +52,49 @@ object NavigationRouter {
     }
 
     /**
+     * Extract a credential-free `scheme://host[:port]` origin from the active
+     * search template so GeckoView can speculatively warm DNS + TCP + TLS while
+     * the user types in the omnibox. Never exposes paths or queries.
+     */
+    @JvmStatic
+    fun searchPreconnectOrigin(template: String?): String? {
+        val trimmed = template?.trim().orEmpty()
+        val effective = if (isValidSearchTemplate(trimmed)) trimmed else DEFAULT_SEARCH_TEMPLATE
+        return try {
+            val uri = URI(effective.replace("%s", "q"))
+            val scheme = uri.scheme?.lowercase() ?: return null
+            if (scheme != "https" && scheme != "http") return null
+            if (uri.userInfo != null) return null
+            val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+            val portPart = if (uri.port > 0) ":${uri.port}" else ""
+            "$scheme://$host$portPart"
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Pure-JVM throttle + privacy gate for speculative search preconnect:
+     * never preconnects in Private Mode and cools down per origin so rapid
+     * focus toggles never spam sockets.
+     */
+    @JvmStatic
+    fun shouldSpeculativePreconnect(
+        isPrivate: Boolean,
+        origin: String?,
+        lastOrigin: String?,
+        lastPreconnectUptimeMs: Long,
+        nowUptimeMs: Long,
+        cooldownMs: Long = 30_000L,
+    ): Boolean {
+        if (isPrivate || origin.isNullOrBlank()) return false
+        if (lastOrigin == origin && lastPreconnectUptimeMs >= 0L && (nowUptimeMs - lastPreconnectUptimeMs) < cooldownMs) {
+            return false
+        }
+        return true
+    }
+
+    /**
      * Single shared search-template validator (also used by AppPreferences):
      * HTTP(S) only, exactly one `%s` placed strictly after the URI authority
      * (never in the host), no whitespace, no fragment, no userinfo, and no

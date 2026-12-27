@@ -2,7 +2,9 @@ package com.flowlynx.browser
 
 import com.flowlynx.browser.storage.AppPreferences
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NavigationRouterTest {
@@ -364,6 +366,82 @@ class NavigationRouterTest {
         assertEquals(
             "https://duckduckgo.com/?q=hello",
             NavigationRouter.resolveNavigationUrl("hello", template),
+        )
+    }
+
+    @Test
+    fun searchPreconnectOrigin_extractsSchemeHostAndPortWithoutQuery() {
+        assertEquals(
+            "https://duckduckgo.com",
+            NavigationRouter.searchPreconnectOrigin(AppPreferences.SEARCH_DUCKDUCKGO),
+        )
+        assertEquals(
+            "https://www.google.com",
+            NavigationRouter.searchPreconnectOrigin(AppPreferences.SEARCH_GOOGLE),
+        )
+        assertEquals(
+            "https://www.startpage.com",
+            NavigationRouter.searchPreconnectOrigin(AppPreferences.SEARCH_STARTPAGE),
+        )
+        assertEquals(
+            "https://search.example.com:8443",
+            NavigationRouter.searchPreconnectOrigin("https://search.example.com:8443/search?q=%s"),
+        )
+        // Invalid or blank template falls back safely to default search engine origin.
+        assertEquals(
+            "https://duckduckgo.com",
+            NavigationRouter.searchPreconnectOrigin("not-a-valid-template"),
+        )
+    }
+
+    @Test
+    fun speculativePreconnect_respectsPrivateModeAndCooldown() {
+        assertFalse(
+            NavigationRouter.shouldSpeculativePreconnect(
+                isPrivate = true,
+                origin = "https://duckduckgo.com",
+                lastOrigin = null,
+                lastPreconnectUptimeMs = -1L,
+                nowUptimeMs = 1_000L,
+            ),
+        )
+        assertTrue(
+            NavigationRouter.shouldSpeculativePreconnect(
+                isPrivate = false,
+                origin = "https://duckduckgo.com",
+                lastOrigin = null,
+                lastPreconnectUptimeMs = -1L,
+                nowUptimeMs = 1_000L,
+            ),
+        )
+        // Same origin within 30s cooldown is suppressed.
+        assertFalse(
+            NavigationRouter.shouldSpeculativePreconnect(
+                isPrivate = false,
+                origin = "https://duckduckgo.com",
+                lastOrigin = "https://duckduckgo.com",
+                lastPreconnectUptimeMs = 1_000L,
+                nowUptimeMs = 15_000L,
+            ),
+        )
+        // Different origin or expired cooldown proceeds.
+        assertTrue(
+            NavigationRouter.shouldSpeculativePreconnect(
+                isPrivate = false,
+                origin = "https://www.google.com",
+                lastOrigin = "https://duckduckgo.com",
+                lastPreconnectUptimeMs = 1_000L,
+                nowUptimeMs = 15_000L,
+            ),
+        )
+        assertTrue(
+            NavigationRouter.shouldSpeculativePreconnect(
+                isPrivate = false,
+                origin = "https://duckduckgo.com",
+                lastOrigin = "https://duckduckgo.com",
+                lastPreconnectUptimeMs = 1_000L,
+                nowUptimeMs = 31_001L,
+            ),
         )
     }
 }
