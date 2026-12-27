@@ -77,6 +77,17 @@ object ResidentPoolPolicy {
     fun shouldLatchOnPressure(residentCount: Int): Boolean =
         residentCount > PRESSURE_TARGET
 
+    /**
+     * Only genuine critical memory pressure should latch down the active-tab
+     * ceiling. Normal app backgrounding (`TRIM_MEMORY_UI_HIDDEN = 20`), mild
+     * trim signals (`TRIM_MEMORY_RUNNING_MODERATE = 5`, `TRIM_MEMORY_RUNNING_LOW = 10`,
+     * `TRIM_MEMORY_BACKGROUND = 40`) must NOT aggressively suspend YouTube or
+     * everyday tabs when the user simply switches apps.
+     */
+    fun shouldTriggerMemoryPressure(trimLevel: Int): Boolean =
+        trimLevel == 15 /* TRIM_MEMORY_RUNNING_CRITICAL */ ||
+            trimLevel >= 60 /* TRIM_MEMORY_MODERATE / TRIM_MEMORY_COMPLETE */
+
     data class PoolEntry(
         val id: UUID,
         val lastActiveSeq: Long,
@@ -96,6 +107,25 @@ object ResidentPoolPolicy {
     ): PoolEntry? = tabs
         .filter { it.hasSession && !it.pendingDelete && it.id != activeId && it.id !in protectedIds }
         .minByOrNull { it.lastActiveSeq }
+
+    /**
+     * Media-aware LRU victim selection: suspends ordinary non-media background
+     * tabs first, and only falls back to paused media tabs (`softMediaIds`) if
+     * no non-media background tab can be evicted. Hard-protected tabs (visible
+     * tab, active playing audio pin, split panes, moving tabs) are never picked.
+     */
+    fun selectVictimWithMediaPreference(
+        tabs: List<PoolEntry>,
+        activeId: UUID?,
+        hardProtectedIds: Set<UUID> = emptySet(),
+        softMediaIds: Set<UUID> = emptySet(),
+    ): PoolEntry? {
+        if (softMediaIds.isEmpty()) {
+            return selectVictim(tabs, activeId, hardProtectedIds)
+        }
+        return selectVictim(tabs, activeId, hardProtectedIds + softMediaIds)
+            ?: selectVictim(tabs, activeId, hardProtectedIds)
+    }
 
     fun needsEviction(residentCount: Int, bound: Int, targetHasSession: Boolean): Boolean =
         !targetHasSession && residentCount >= bound

@@ -2040,6 +2040,40 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             onXpiPicked(uri)
         }
 
+    private var isDefaultBrowserState by mutableStateOf(false)
+
+    private val defaultBrowserRoleLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            refreshDefaultBrowserState()
+        }
+
+    private fun refreshDefaultBrowserState() {
+        isDefaultBrowserState = runCatching {
+            val roleManager = getSystemService(android.app.role.RoleManager::class.java)
+            roleManager?.isRoleHeld(android.app.role.RoleManager.ROLE_BROWSER) == true
+        }.getOrDefault(false)
+    }
+
+    private fun requestDefaultBrowserRole() {
+        runCatching {
+            val roleManager = getSystemService(android.app.role.RoleManager::class.java)
+            if (roleManager != null &&
+                roleManager.isRoleAvailable(android.app.role.RoleManager.ROLE_BROWSER) &&
+                !roleManager.isRoleHeld(android.app.role.RoleManager.ROLE_BROWSER)
+            ) {
+                defaultBrowserRoleLauncher.launch(
+                    roleManager.createRequestRoleIntent(android.app.role.RoleManager.ROLE_BROWSER),
+                )
+                return
+            }
+            startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+        }.onFailure {
+            runCatching {
+                startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+            }
+        }
+    }
+
     private var permissionDialog: androidx.appcompat.app.AlertDialog? = null
     private var permissionDialogRequest: FlowlynxApp.PermissionPromptRequest? = null
     private var siteSettingsDialogShown: Boolean = false
@@ -3068,6 +3102,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         applyAdaptiveLayout()
         syncFullscreenPresentation()
+        refreshDefaultBrowserState()
+        if (::coordinator.isInitialized) coordinator.maybeRecoverFromMemoryPressure()
         if (browserActionsReady() && coordinator.pendingDismissCount() > 0) showUndoSnackbar()
         dispatchPendingExternalDeliveries()
         maybeScheduleOverviewPrewarm(600L)
@@ -5734,6 +5770,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             desktopSiteSummary = desktopSummary,
                             externalRoutingSummary = routingSummary,
                             inboxWorkspaceSummary = inboxSummary,
+                            isDefaultBrowser = isDefaultBrowserState,
+                            onSetDefaultBrowser = { requestDefaultBrowserRole() },
                             onBack = { navigateBack() },
                             onOpenSearchSettings = { if (prefs != null) route = SettingsRoute.SearchProvider },
                             onOpenDesktopSettings = { if (prefs != null) route = SettingsRoute.DesktopSite },
@@ -6061,8 +6099,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             ExpressivePanelHeader(
-                                title = "Resident sessions",
-                                subtitle = "GeckoView background session pool cap",
+                                title = "Active tabs in memory",
+                                subtitle = "Unlimited tabs can stay open; this sets how many remain awake in RAM",
                                 isPrivate = workspace.isPrivate,
                                 onBack = { navigateBack() },
                                 backContentDescription = "Back to Settings",
@@ -6579,7 +6617,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         ExpressivePanelHeader(
-                            title = "Resident sessions",
+                            title = "Active tabs in memory",
                             isPrivate = workspace.isPrivate,
                             onBack = { sheet.dismiss() },
                         )

@@ -854,15 +854,10 @@ class FlowlynxApp : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        // Memory-pressure latch: target stays 3 for the process without
-        // rewriting prefs; admission blocks until eligible sessions drain.
-        // Next process recomputes the tier fresh.
-        // NOTE: TRIM_MEMORY_RUNNING_LOW (10) is referenced by value: the
-        // framework constant is deprecated in the compiled SDK but the trim
-        // level itself is still delivered.
-        if (level >= 10 /* TRIM_MEMORY_RUNNING_LOW */ ||
-            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
-        ) {
+        // Lighter, media-friendly memory pressure handling: normal app backgrounding
+        // (TRIM_MEMORY_UI_HIDDEN) checkpoints state without aggressively suspending
+        // open tabs down to 3. Only genuine critical OS memory signals latch pressure.
+        if (ResidentPoolPolicy.shouldTriggerMemoryPressure(level)) {
             try {
                 if (tabCoordinator.shouldLatchPressure(residentSessionCount())) {
                     pressureLatched = true
@@ -878,6 +873,29 @@ class FlowlynxApp : Application() {
         }
         checkpointAllResident()
         persistMetadataSnapshot()
+    }
+
+    /**
+     * Release a transient memory-pressure latch once the user returns to the
+     * foreground and Android reports healthy available memory again.
+     */
+    fun maybeRecoverFromMemoryPressure() {
+        if (!pressureLatched) return
+        val lowMemory = try {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            if (am != null) {
+                val info = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(info)
+                info.lowMemory
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+        if (!lowMemory) {
+            pressureLatched = false
+        }
     }
 
     override fun onLowMemory() {
@@ -932,9 +950,15 @@ class FlowlynxApp : Application() {
             if (activeId != null) add(activeId)
             if (pinned != null) add(pinned)
             addAll(movingTabIds)
+            addAll(visibleSplitPaneTabIds)
         }
-        val pick = ResidentPoolPolicy.selectVictim(entries, activeId, protected)
-            ?: return null
+        val softMedia = synchronized(audioMediaSessions) { audioMediaSessions.keys.toSet() }
+        val pick = ResidentPoolPolicy.selectVictimWithMediaPreference(
+            tabs = entries,
+            activeId = activeId,
+            hardProtectedIds = protected,
+            softMediaIds = softMedia,
+        ) ?: return null
         return all.firstOrNull { it.id == pick.id }
     }
 
@@ -3348,12 +3372,26 @@ class FlowlynxApp : Application() {
         if (residentSessionCount() >= bound) {
             val activeId = activeTabOrNull()?.id
             val protected = protectedEvictionIds(activeId) + setOfNotNull(tab.id, activeId)
+            val all = allResidentTabs()
+            val entries = all.map {
+                ResidentPoolPolicy.PoolEntry(
+                    id = it.id,
+                    lastActiveSeq = it.lastActiveSeq,
+                    hasSession = it.session != null,
+                    pendingDelete = it.pendingDelete,
+                )
+            }
+            val softMedia = synchronized(audioMediaSessions) { audioMediaSessions.keys.toSet() }
             // Pending-dismiss holds count toward the bound and may suspend
-            // within the same 1500 ms budget (no extra slot).
-            val victim = allResidentTabs()
-                .filter { it.session != null && !it.pendingDelete && it.id !in protected }
-                .minByOrNull { it.lastActiveSeq }
-                ?: return null
+            // within the same 1500 ms budget (no extra slot); ordinary non-media
+            // tabs suspend before paused media tabs (e.g., YouTube).
+            val pick = ResidentPoolPolicy.selectVictimWithMediaPreference(
+                tabs = entries,
+                activeId = activeId,
+                hardProtectedIds = protected,
+                softMediaIds = softMedia,
+            ) ?: return null
+            val victim = all.firstOrNull { it.id == pick.id } ?: return null
             evictVictimBounded(victim)
         }
         val session = try {
