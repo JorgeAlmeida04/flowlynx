@@ -13,12 +13,17 @@ import com.flowlynx.browser.storage.BrowsingDataPurge
 sealed interface SettingsRoute {
     data object Root : SettingsRoute
 
-    // Depth-1 category hubs & direct purge flow
+    // Depth-1 category hubs & direct purge / About flows
     data object Appearance : SettingsRoute
     data object NavigationControls : SettingsRoute
     data object SearchAndLinks : SettingsRoute
+    data object MediaAndPlayback : SettingsRoute
     data object TabsAndWorkspaces : SettingsRoute
     data object ClearBrowsingData : SettingsRoute
+    data class About(
+        val expandWhatsNew: Boolean = false,
+        val openedFromUpgradePill: Boolean = false,
+    ) : SettingsRoute
 
     // Depth-2 sub-editors & destructive confirmation
     data object SideRailPosition : SettingsRoute
@@ -42,8 +47,10 @@ object SettingsNavigation {
         SettingsRoute.Appearance,
         SettingsRoute.NavigationControls,
         SettingsRoute.SearchAndLinks,
+        SettingsRoute.MediaAndPlayback,
         SettingsRoute.TabsAndWorkspaces,
         SettingsRoute.ClearBrowsingData,
+        is SettingsRoute.About,
         -> 1
         SettingsRoute.SideRailPosition,
         SettingsRoute.HandlePosition,
@@ -60,14 +67,24 @@ object SettingsNavigation {
     fun isRoot(route: SettingsRoute): Boolean = route is SettingsRoute.Root
 
     /**
+     * True when pressing Back should close the Settings sheet directly to the
+     * active webpage (Root hub OR About deep-linked from the upgrade pill).
+     */
+    fun isDirectCloseOnBack(route: SettingsRoute): Boolean =
+        route is SettingsRoute.Root ||
+            (route is SettingsRoute.About && route.openedFromUpgradePill)
+
+    /**
      * Resolve the parent route when pressing the in-sheet Back arrow or system Back.
-     * Returns null when already at [SettingsRoute.Root] (meaning Settings itself should close).
+     * Returns null when Settings itself should close cleanly back to the page.
      */
     fun pop(route: SettingsRoute): SettingsRoute? = when (route) {
         SettingsRoute.Root -> null
+        is SettingsRoute.About -> if (route.openedFromUpgradePill) null else SettingsRoute.Root
         SettingsRoute.Appearance,
         SettingsRoute.NavigationControls,
         SettingsRoute.SearchAndLinks,
+        SettingsRoute.MediaAndPlayback,
         SettingsRoute.TabsAndWorkspaces,
         SettingsRoute.ClearBrowsingData,
         -> SettingsRoute.Root
