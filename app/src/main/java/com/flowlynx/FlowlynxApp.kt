@@ -229,13 +229,36 @@ class FlowlynxApp : Application() {
     /** True on brand-new installs (or interrupted setup) until Fast Setup completes. */
     @Volatile var needsFastSetup: Boolean = false
         private set
+    /** True on version upgrades (never fresh installs) until user taps or swipes away the pill. */
+    @Volatile var showWhatsNewUpgradePill: Boolean = false
+        private set
+
+    fun currentVersionCode(): Int = try {
+        packageManager.getPackageInfo(packageName, 0).longVersionCode.toInt()
+    } catch (_: Exception) {
+        com.flowlynx.browser.release.ReleaseNotesPolicy.LATEST_VERSION_CODE
+    }
 
     fun markFastSetupCompleted() {
         needsFastSetup = false
+        showWhatsNewUpgradePill = false
+        val versionCode = currentVersionCode()
         val prefs = appPreferences
         if (prefs != null) {
             metadataScope.launch {
                 runCatching { prefs.setOnboardingCompleted(true) }
+                runCatching { prefs.setLastSeenVersionCode(versionCode) }
+            }
+        }
+    }
+
+    fun dismissWhatsNewUpgradePill() {
+        showWhatsNewUpgradePill = false
+        val versionCode = currentVersionCode()
+        val prefs = appPreferences
+        if (prefs != null) {
+            metadataScope.launch {
+                runCatching { prefs.setLastSeenVersionCode(versionCode) }
             }
         }
     }
@@ -1926,6 +1949,12 @@ class FlowlynxApp : Application() {
                     else -> Unit
                 }
                 needsFastSetup = com.flowlynx.browser.onboarding.FastSetupPolicy.shouldShowOnboarding(onboardingDecision)
+                val storedLastSeenVersion = preSeedPrefs?.let { appPreferences?.lastSeenVersionCodeFrom(it) }
+                showWhatsNewUpgradePill = com.flowlynx.browser.release.UpgradeBannerPolicy.shouldShowUpgradePill(
+                    onboardingDecision = onboardingDecision,
+                    lastSeenVersionCode = storedLastSeenVersion,
+                    currentVersionCode = currentVersionCode(),
+                )
                 repository.seedDefaultWorkspace(
                     seedId,
                     seedName,

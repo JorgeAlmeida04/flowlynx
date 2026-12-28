@@ -303,6 +303,11 @@
     <string name="fast_setup_workspace_color_default">Default</string>
     <string name="fast_setup_essentials_title">Set your essentials</string>
     <string name="fast_setup_essentials_subtitle">Pick your default search and ad blocker.</string>
+    <string name="fast_setup_search_updates_title">Search &amp; updates</string>
+    <string name="fast_setup_search_updates_subtitle">Pick your search engine and keep Flowlynx fresh.</string>
+    <string name="fast_setup_search_only_subtitle">Pick your default search engine.</string>
+    <string name="fast_setup_media_title">YouTube &amp; Media</string>
+    <string name="fast_setup_media_subtitle">Ad-free background playback and Auto-PiP, ready out of the box.</string>
     <string name="fast_setup_search_title">Search engine</string>
     <string name="fast_setup_search_ddg_note">Private search by default</string>
     <string name="fast_setup_search_startpage_note">Google results with privacy</string>
