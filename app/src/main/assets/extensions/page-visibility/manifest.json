@@ -1,0 +1,28 @@
+{
+  "manifest_version": 2,
+  "name": "Flowlynx Page Visibility",
+  "version": "1.0.4",
+  "description": "Internal background media helper for Flowlynx.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "flowlynx-page-visibility@flowlynx.app",
+      "strict_min_version": "115.0"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "geckoViewAddons",
+    "tabs"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

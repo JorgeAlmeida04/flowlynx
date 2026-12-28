@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.flowlynx.browser.NavigationRouter
@@ -54,6 +55,30 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         val APP_ICON_VARIANT = stringPreferencesKey("app_icon_variant")
         val APP_ICON_DARK = booleanPreferencesKey("app_icon_dark")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val BACKGROUND_PLAY_ENABLED = booleanPreferencesKey("background_play_enabled")
+        val AUTO_PIP_ENABLED = booleanPreferencesKey("auto_pip_enabled")
+        val AUTO_UPDATE_CHECK_ENABLED = booleanPreferencesKey("auto_update_check_enabled")
+        val LAST_SEEN_VERSION_CODE = intPreferencesKey("last_seen_version_code")
+        val LAST_UPDATE_CHECK_EPOCH_MS = longPreferencesKey("last_update_check_epoch_ms")
+
+        const val DEFAULT_BACKGROUND_PLAY_ENABLED = true
+        const val DEFAULT_AUTO_PIP_ENABLED = true
+        const val DEFAULT_AUTO_UPDATE_CHECK_ENABLED = true
+
+        fun resolveBackgroundPlayEnabled(stored: Boolean?): Boolean =
+            stored ?: DEFAULT_BACKGROUND_PLAY_ENABLED
+
+        fun resolveAutoPipEnabled(stored: Boolean?): Boolean =
+            stored ?: DEFAULT_AUTO_PIP_ENABLED
+
+        fun resolveAutoUpdateCheckEnabled(stored: Boolean?): Boolean =
+            stored ?: DEFAULT_AUTO_UPDATE_CHECK_ENABLED
+
+        fun sanitizeLastSeenVersionCode(stored: Int?): Int? =
+            stored?.takeIf { it > 0 }
+
+        fun sanitizeEpochMs(stored: Long?): Long =
+            stored?.takeIf { it > 0L } ?: 0L
 
         const val WIDE_TAB_LAYOUT_CARD_VIEW = "CARD_VIEW"
         const val WIDE_TAB_LAYOUT_ZEN_SIDEBAR = "ZEN_SIDEBAR"
@@ -482,6 +507,45 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
     fun onboardingCompletedFrom(prefs: Preferences): Boolean? =
         prefs[ONBOARDING_COMPLETED]
+
+    val backgroundPlayEnabled: Flow<Boolean> =
+        dataStore.data.map { resolveBackgroundPlayEnabled(it[BACKGROUND_PLAY_ENABLED]) }
+
+    suspend fun setBackgroundPlayEnabled(enabled: Boolean) = editPreferences {
+        it[BACKGROUND_PLAY_ENABLED] = enabled
+    }
+
+    val autoPipEnabled: Flow<Boolean> =
+        dataStore.data.map { resolveAutoPipEnabled(it[AUTO_PIP_ENABLED]) }
+
+    suspend fun setAutoPipEnabled(enabled: Boolean) = editPreferences {
+        it[AUTO_PIP_ENABLED] = enabled
+    }
+
+    val autoUpdateCheckEnabled: Flow<Boolean> =
+        dataStore.data.map { resolveAutoUpdateCheckEnabled(it[AUTO_UPDATE_CHECK_ENABLED]) }
+
+    suspend fun setAutoUpdateCheckEnabled(enabled: Boolean) = editPreferences {
+        it[AUTO_UPDATE_CHECK_ENABLED] = enabled
+    }
+
+    val lastSeenVersionCode: Flow<Int?> =
+        dataStore.data.map { sanitizeLastSeenVersionCode(it[LAST_SEEN_VERSION_CODE]) }
+
+    suspend fun setLastSeenVersionCode(versionCode: Int) {
+        val sanitized = sanitizeLastSeenVersionCode(versionCode) ?: return
+        editPreferences { it[LAST_SEEN_VERSION_CODE] = sanitized }
+    }
+
+    fun lastSeenVersionCodeFrom(prefs: Preferences): Int? =
+        sanitizeLastSeenVersionCode(prefs[LAST_SEEN_VERSION_CODE])
+
+    val lastUpdateCheckEpochMs: Flow<Long> =
+        dataStore.data.map { sanitizeEpochMs(it[LAST_UPDATE_CHECK_EPOCH_MS]) }
+
+    suspend fun setLastUpdateCheckEpochMs(epochMs: Long) = editPreferences {
+        it[LAST_UPDATE_CHECK_EPOCH_MS] = sanitizeEpochMs(epochMs)
+    }
 
     suspend fun setAppIcon(variant: String, dark: Boolean) = editPreferences {
         it[APP_ICON_VARIANT] = sanitizeAppIconVariant(variant)

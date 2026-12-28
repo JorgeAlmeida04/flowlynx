@@ -2844,6 +2844,13 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.getBooleanExtra(com.flowlynx.browser.media.FlowlynxMediaService.EXTRA_FOCUS_ACTIVE_MEDIA, false)) {
+            intent.removeExtra(com.flowlynx.browser.media.FlowlynxMediaService.EXTRA_FOCUS_ACTIVE_MEDIA)
+            if (browserActionsReady() && coordinator.focusActiveMediaTab()) {
+                attachActiveSession()
+                refreshToolbar()
+            }
+        }
         claimAndClearExternalDelivery(intent)?.let(coordinator::retainExternalDelivery)
         dispatchPendingExternalDeliveries()
     }
@@ -3257,7 +3264,13 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
     override fun onStop() {
         // A translucent permission dialog only pauses the Activity; backgrounding interrupts it.
-        if (::coordinator.isInitialized) coordinator.setPermissionUiActive(this, false)
+        if (::coordinator.isInitialized) {
+            coordinator.setPermissionUiActive(this, false)
+            coordinator.onAppMovedToBackground(
+                isInPictureInPicture = isInPictureInPictureMode,
+                isChangingConfigurations = isChangingConfigurations,
+            )
+        }
         if (::coordinator.isInitialized && !isChangingConfigurations) coordinator.onUiBackgrounded(this)
         if (!isChangingConfigurations) {
             com.flowlynx.browser.settings.AppIconManager.applyPending(applicationContext)
@@ -7516,7 +7529,14 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             try {
                 coordinator.runtime.webExtensionController.list().accept(
                     { value ->
-                        if (!cont.isCompleted) cont.resume(value ?: emptyList())
+                        if (!cont.isCompleted) {
+                            val userVisible = (value ?: emptyList()).filterNot { ext ->
+                                com.flowlynx.browser.media.MediaPlaybackPolicy.isInternalExtensionId(
+                                    runCatching { ext.id }.getOrNull(),
+                                )
+                            }
+                            cont.resume(userVisible)
+                        }
                     },
                     { _ ->
                         if (!cont.isCompleted) cont.resume(null)

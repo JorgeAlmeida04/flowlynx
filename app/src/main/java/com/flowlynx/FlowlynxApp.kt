@@ -4,12 +4,15 @@ import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import com.flowlynx.browser.NavigationRouter
+import com.flowlynx.browser.media.FlowlynxMediaService
+import com.flowlynx.browser.media.MediaPlaybackPolicy
 import com.flowlynx.browser.recovery.AndroidKeystoreCrypto
 import com.flowlynx.browser.recovery.RecoveryQuality
 import com.flowlynx.browser.recovery.RecoveryStorage
@@ -56,6 +59,8 @@ import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.MediaSession
 import java.io.File
@@ -97,7 +102,26 @@ class FlowlynxApp : Application() {
         fun onContextMenuRequested(request: WebContextMenuRequest) {}
         /** Web file download triggered by GeckoView's external response delegate. */
         fun onDownloadRequested(request: com.flowlynx.browser.downloads.WebDownloadRequest) {}
+        /** Live RAM-only media playback state (for Auto-PiP and Active-Media chip). */
+        fun onActiveMediaStateChanged(snapshot: MediaPlaybackPolicy.MediaSnapshot?) {}
     }
+
+    sealed interface MediaControlCommand {
+        data object Play : MediaControlCommand
+        data object Pause : MediaControlCommand
+        data object Stop : MediaControlCommand
+        data object NextTrack : MediaControlCommand
+        data object PreviousTrack : MediaControlCommand
+        data object SeekForward : MediaControlCommand
+        data object SeekBackward : MediaControlCommand
+        data class SeekTo(val positionMs: Long) : MediaControlCommand
+    }
+
+    data class MediaServiceState(
+        val snapshot: MediaPlaybackPolicy.MediaSnapshot?,
+        val artwork: Bitmap?,
+        val backgroundPlayEnabled: Boolean,
+    )
 
     data class WebContextMenuRequest(
         val tabId: UUID,
@@ -127,6 +151,9 @@ class FlowlynxApp : Application() {
         ).also {
             runtimeInitialized = true
             it.warmUp()
+            Handler(Looper.getMainLooper()).post {
+                syncPageVisibilityExtension()
+            }
         }
     }
 
@@ -417,6 +444,46 @@ class FlowlynxApp : Application() {
      */
     @Volatile var desktopSiteDefault: Boolean = AppPreferences.DEFAULT_DESKTOP_SITE
         private set
+    @Volatile var backgroundPlayEnabled: Boolean = AppPreferences.DEFAULT_BACKGROUND_PLAY_ENABLED
+        private set
+    @Volatile var autoPipEnabled: Boolean = AppPreferences.DEFAULT_AUTO_PIP_ENABLED
+        private set
+    @Volatile var activeMediaSnapshot: MediaPlaybackPolicy.MediaSnapshot? = null
+        private set
+    private var activeMediaArtwork: Bitmap? = null
+    private var activeMediaArtworkTabId: UUID? = null
+    private var pausedByTransientAudioFocus: Boolean = false
+    private var attachedMediaService: FlowlynxMediaService? = null
+    private var pageVisibilityExtension: WebExtension? = null
+    private var pageVisibilityPort: WebExtension.Port? = null
+    private var pageVisibilitySyncInFlight: Boolean = false
+
+    private data class CachedMediaMetadata(
+        val title: String?,
+        val artist: String?,
+        val album: String?,
+    )
+
+    private data class CachedMediaPosition(
+        val durationMs: Long,
+        val positionMs: Long,
+        val playbackRate: Float,
+    )
+
+    private data class CachedVideoGeometry(
+        val isFullscreen: Boolean,
+        val width: Int,
+        val height: Int,
+    )
+
+    private val tabMediaMetadata: MutableMap<UUID, CachedMediaMetadata> =
+        Collections.synchronizedMap(mutableMapOf())
+    private val tabMediaPosition: MutableMap<UUID, CachedMediaPosition> =
+        Collections.synchronizedMap(mutableMapOf())
+    private val tabMediaFeatures: MutableMap<UUID, Long> =
+        Collections.synchronizedMap(mutableMapOf())
+    private val tabMediaVideoGeometry: MutableMap<UUID, CachedVideoGeometry> =
+        Collections.synchronizedMap(mutableMapOf())
     private var activeSeq: Long = 0L
     /**
      * Back/Forward availability from the navigation delegate
@@ -673,10 +740,12 @@ class FlowlynxApp : Application() {
         if (tab.pendingDelete || tab.pendingDismiss) return
         if (tab.generation != callbackGeneration) return
         audioMediaSessions[tabId] = media
+        pausedByTransientAudioFocus = false
         val current = audioPinTabId
         if (current == tabId && audioPinGeneration == tab.generation) {
             ensureAudioWakeLock()
             enforceBackgroundInactive(tab)
+            publishActiveMediaSnapshot(ownerWorkspace, tab, MediaPlaybackPolicy.PlaybackState.PLAYING)
             return
         }
         if (!tabCoordinator.shouldAcquireAudioPin(
@@ -688,6 +757,7 @@ class FlowlynxApp : Application() {
                 pendingDelete = tab.pendingDelete,
             )
         ) {
+            publishActiveMediaSnapshot(ownerWorkspace, tab, MediaPlaybackPolicy.PlaybackState.PLAYING)
             return
         }
         // Preempt: pause the prior stream and release its pin/wake-lock
@@ -700,6 +770,10 @@ class FlowlynxApp : Application() {
                 audioPinGeneration = -1L
                 audioMediaSessions.remove(prior)
             }
+            if (activeMediaArtworkTabId == prior) {
+                activeMediaArtwork = null
+                activeMediaArtworkTabId = null
+            }
             releaseAudioWakeLockIfUnpinned()
         }
         // Failed pause still leaves at most one pin: the new verified stream wins.
@@ -707,12 +781,17 @@ class FlowlynxApp : Application() {
         audioPinGeneration = tab.generation
         ensureAudioWakeLock()
         enforceBackgroundInactive(tab)
+        publishActiveMediaSnapshot(ownerWorkspace, tab, MediaPlaybackPolicy.PlaybackState.PLAYING)
     }
 
-    /** Pause/end/stop/deactivate/close/error clears ownership and releases pin/wake-lock. */
-    private fun handleAudioPlaybackEnded(tabId: UUID, eventGeneration: Long) {
-        val pinned = audioPinTabId ?: return
-        if (!tabCoordinator.shouldClearAudioPin(
+    /**
+     * Media pause: releases wake-lock/pin immediately, while retaining the
+     * verified MediaSession handle and paused notification when Background Play
+     * is enabled so lock-screen, notification, and Bluetooth Play can resume.
+     */
+    private fun handleAudioPaused(tabId: UUID, eventGeneration: Long) {
+        val pinned = audioPinTabId
+        if (pinned != null && tabCoordinator.shouldClearAudioPin(
                 currentPinId = pinned,
                 eventTabId = tabId,
                 pinGeneration = audioPinGeneration,
@@ -720,12 +799,511 @@ class FlowlynxApp : Application() {
                 isEndSignal = true,
             )
         ) {
+            audioPinTabId = null
+            audioPinGeneration = -1L
+            releaseAudioWakeLockIfUnpinned()
+        }
+        val (ownerWorkspace, tab) = findTabById(tabId) ?: run {
+            if (activeMediaSnapshot?.tabId == tabId) clearActiveMediaSnapshot()
             return
         }
-        audioPinTabId = null
-        audioPinGeneration = -1L
-        audioMediaSessions.remove(tabId)
-        releaseAudioWakeLockIfUnpinned()
+        if (tab.generation != eventGeneration || tab.pendingDelete || tab.pendingDismiss) {
+            if (activeMediaSnapshot?.tabId == tabId) clearActiveMediaSnapshot()
+            return
+        }
+        if (MediaPlaybackPolicy.shouldRetainSessionOnPause(backgroundPlayEnabled)) {
+            if (activeMediaSnapshot?.tabId == tabId) {
+                publishActiveMediaSnapshot(ownerWorkspace, tab, MediaPlaybackPolicy.PlaybackState.PAUSED)
+            }
+        } else {
+            audioMediaSessions.remove(tabId)
+            if (activeMediaSnapshot?.tabId == tabId) {
+                clearActiveMediaSnapshot()
+            }
+        }
+    }
+
+    /** Stop/deactivate/close/error clears ownership and releases pin/wake-lock/service. */
+    private fun handleAudioPlaybackEnded(tabId: UUID, eventGeneration: Long) {
+        val pinned = audioPinTabId
+        if (pinned != null && tabCoordinator.shouldClearAudioPin(
+                currentPinId = pinned,
+                eventTabId = tabId,
+                pinGeneration = audioPinGeneration,
+                eventGeneration = eventGeneration,
+                isEndSignal = true,
+            )
+        ) {
+            audioPinTabId = null
+            audioPinGeneration = -1L
+            releaseAudioWakeLockIfUnpinned()
+        }
+        val (_, tab) = findTabById(tabId) ?: (null to null)
+        if (tab == null || tab.generation == eventGeneration) {
+            audioMediaSessions.remove(tabId)
+            clearCachedMediaStateForTab(tabId)
+            if (activeMediaSnapshot?.tabId == tabId) {
+                clearActiveMediaSnapshot()
+            }
+        }
+    }
+
+    private fun handleMediaMetadataUpdated(tabId: UUID, eventGeneration: Long, meta: MediaSession.Metadata) {
+        val (ownerWorkspace, tab) = findTabById(tabId) ?: return
+        if (tabCoordinator.isWorkspaceFenced(ownerWorkspace.id.toString())) return
+        if (tab.pendingDelete || tab.pendingDismiss || tab.generation != eventGeneration) return
+        val isPrivate = ownerWorkspace.isPrivate || tab.isPrivate
+        if (isPrivate) {
+            // Strict Private Tab redaction: never cache raw metadata or fetch artwork.
+            tabMediaMetadata.remove(tabId)
+            if (activeMediaArtworkTabId == tabId) {
+                activeMediaArtwork = null
+                activeMediaArtworkTabId = null
+            }
+            if (activeMediaSnapshot?.tabId == tabId) {
+                publishActiveMediaSnapshot(ownerWorkspace, tab, activeMediaSnapshot!!.state)
+            }
+            return
+        }
+        tabMediaMetadata[tabId] = CachedMediaMetadata(
+            title = meta.title,
+            artist = meta.artist,
+            album = meta.album,
+        )
+        if (activeMediaArtworkTabId == tabId) {
+            activeMediaArtwork = null
+            activeMediaArtworkTabId = null
+        }
+        val artworkRef = meta.artwork
+        if (artworkRef != null) {
+            try {
+                artworkRef.getBitmap(MediaPlaybackPolicy.MAX_ARTWORK_SIZE_PX).accept(
+                    { bmp ->
+                        val (liveWs, liveTab) = findTabById(tabId) ?: return@accept
+                        if (liveWs.isPrivate || liveTab.isPrivate ||
+                            liveTab.pendingDelete || liveTab.pendingDismiss ||
+                            liveTab.generation != eventGeneration
+                        ) {
+                            return@accept
+                        }
+                        if (bmp != null && !bmp.isRecycled && activeMediaSnapshot?.tabId == tabId) {
+                            activeMediaArtwork = bmp
+                            activeMediaArtworkTabId = tabId
+                            syncMediaService()
+                        }
+                    },
+                    { _ -> },
+                )
+            } catch (_: Exception) {
+            }
+        }
+        if (activeMediaSnapshot?.tabId == tabId) {
+            publishActiveMediaSnapshot(ownerWorkspace, tab, activeMediaSnapshot!!.state)
+        }
+    }
+
+    private fun handleMediaPositionUpdated(tabId: UUID, eventGeneration: Long, state: MediaSession.PositionState) {
+        val (ownerWorkspace, tab) = findTabById(tabId) ?: return
+        if (tabCoordinator.isWorkspaceFenced(ownerWorkspace.id.toString())) return
+        if (tab.pendingDelete || tab.pendingDismiss || tab.generation != eventGeneration) return
+        tabMediaPosition[tabId] = CachedMediaPosition(
+            durationMs = MediaPlaybackPolicy.sanitizeTimeSecondsToMs(state.duration),
+            positionMs = MediaPlaybackPolicy.sanitizeTimeSecondsToMs(state.position),
+            playbackRate = MediaPlaybackPolicy.sanitizePlaybackRate(state.playbackRate),
+        )
+        if (activeMediaSnapshot?.tabId == tabId) {
+            publishActiveMediaSnapshot(ownerWorkspace, tab, activeMediaSnapshot!!.state)
+        }
+    }
+
+    private fun handleMediaFeaturesUpdated(tabId: UUID, eventGeneration: Long, features: Long) {
+        val (ownerWorkspace, tab) = findTabById(tabId) ?: return
+        if (tabCoordinator.isWorkspaceFenced(ownerWorkspace.id.toString())) return
+        if (tab.pendingDelete || tab.pendingDismiss || tab.generation != eventGeneration) return
+        tabMediaFeatures[tabId] = features
+        if (activeMediaSnapshot?.tabId == tabId) {
+            publishActiveMediaSnapshot(ownerWorkspace, tab, activeMediaSnapshot!!.state)
+        }
+    }
+
+    private fun handleMediaFullscreenUpdated(
+        tabId: UUID,
+        eventGeneration: Long,
+        enabled: Boolean,
+        elementMeta: MediaSession.ElementMetadata?,
+    ) {
+        val (ownerWorkspace, tab) = findTabById(tabId) ?: return
+        if (tabCoordinator.isWorkspaceFenced(ownerWorkspace.id.toString())) return
+        if (tab.pendingDelete || tab.pendingDismiss || tab.generation != eventGeneration) return
+        tabMediaVideoGeometry[tabId] = CachedVideoGeometry(
+            isFullscreen = enabled,
+            width = elementMeta?.width?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt() ?: 0,
+            height = elementMeta?.height?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt() ?: 0,
+        )
+        if (activeMediaSnapshot?.tabId == tabId) {
+            publishActiveMediaSnapshot(ownerWorkspace, tab, activeMediaSnapshot!!.state)
+        }
+    }
+
+    private fun publishActiveMediaSnapshot(
+        workspace: Workspace,
+        tab: Tab,
+        state: MediaPlaybackPolicy.PlaybackState,
+    ) {
+        val isPrivate = workspace.isPrivate || tab.isPrivate
+        val meta = if (isPrivate) null else tabMediaMetadata[tab.id]
+        val pos = tabMediaPosition[tab.id]
+        val features = tabMediaFeatures[tab.id] ?: 0L
+        val geom = tabMediaVideoGeometry[tab.id]
+        if (isPrivate && activeMediaArtworkTabId == tab.id) {
+            activeMediaArtwork = null
+            activeMediaArtworkTabId = null
+        }
+        activeMediaSnapshot = MediaPlaybackPolicy.MediaSnapshot(
+            tabId = tab.id,
+            workspaceId = workspace.id,
+            generation = tab.generation,
+            isPrivate = isPrivate,
+            state = state,
+            rawTitle = meta?.title,
+            rawArtist = meta?.artist,
+            rawAlbum = meta?.album,
+            fallbackPageTitle = if (isPrivate) null else tab.title,
+            durationMs = pos?.durationMs ?: 0L,
+            positionMs = pos?.positionMs ?: 0L,
+            playbackRate = pos?.playbackRate ?: 1f,
+            supportedFeatures = features,
+            isFullscreen = geom?.isFullscreen ?: tab.isFullscreen,
+            videoWidth = geom?.width ?: 0,
+            videoHeight = geom?.height ?: 0,
+        )
+        syncMediaService()
+    }
+
+    private fun clearCachedMediaStateForTab(tabId: UUID) {
+        tabMediaMetadata.remove(tabId)
+        tabMediaPosition.remove(tabId)
+        tabMediaFeatures.remove(tabId)
+        tabMediaVideoGeometry.remove(tabId)
+        if (activeMediaArtworkTabId == tabId) {
+            activeMediaArtwork = null
+            activeMediaArtworkTabId = null
+        }
+    }
+
+    private fun clearActiveMediaSnapshot() {
+        pausedByTransientAudioFocus = false
+        activeMediaSnapshot = null
+        activeMediaArtwork = null
+        activeMediaArtworkTabId = null
+        syncMediaService()
+    }
+
+    fun currentMediaServiceState(): MediaServiceState {
+        val snap = activeMediaSnapshot
+        val art = if (snap != null && !snap.isPrivate && activeMediaArtworkTabId == snap.tabId) {
+            activeMediaArtwork
+        } else {
+            null
+        }
+        return MediaServiceState(
+            snapshot = snap,
+            artwork = art,
+            backgroundPlayEnabled = backgroundPlayEnabled,
+        )
+    }
+
+    fun attachMediaService(service: FlowlynxMediaService) {
+        attachedMediaService = service
+        service.syncFromApp()
+    }
+
+    fun detachMediaService(service: FlowlynxMediaService) {
+        if (attachedMediaService === service) {
+            attachedMediaService = null
+        }
+    }
+
+    private fun syncMediaService() {
+        val snap = activeMediaSnapshot
+        uiCallbacks?.onActiveMediaStateChanged(snap)
+        val keepAlive = MediaPlaybackPolicy.shouldKeepMediaServiceAlive(snap, backgroundPlayEnabled)
+        val service = attachedMediaService
+        if (keepAlive) {
+            if (service != null) {
+                service.syncFromApp()
+            } else {
+                FlowlynxMediaService.sync(
+                    context = this,
+                    promoteForeground = MediaPlaybackPolicy.shouldPromoteForeground(snap, backgroundPlayEnabled),
+                )
+            }
+        } else {
+            if (service != null) {
+                service.syncFromApp()
+            } else {
+                FlowlynxMediaService.stop(this)
+            }
+        }
+    }
+
+    /** Dispatch lock-screen, notification, or Bluetooth transport actions to GeckoView. */
+    fun handleMediaControlCommand(command: MediaControlCommand) {
+        requireMainThread()
+        val snap = activeMediaSnapshot ?: return
+        val (_, tab) = findTabById(snap.tabId) ?: run {
+            clearActiveMediaSnapshot()
+            return
+        }
+        if (tab.generation != snap.generation || tab.pendingDelete || tab.pendingDismiss) {
+            clearActiveMediaSnapshot()
+            return
+        }
+        val media = audioMediaSessions[snap.tabId]
+        when (command) {
+            MediaControlCommand.Play -> {
+                pausedByTransientAudioFocus = false
+                try {
+                    media?.play()
+                } catch (_: Exception) {
+                }
+            }
+            MediaControlCommand.Pause -> {
+                pausedByTransientAudioFocus = false
+                try {
+                    media?.pause()
+                } catch (_: Exception) {
+                }
+            }
+            MediaControlCommand.Stop -> {
+                pausedByTransientAudioFocus = false
+                try {
+                    media?.pause()
+                } catch (_: Exception) {
+                }
+                try {
+                    media?.stop()
+                } catch (_: Exception) {
+                }
+                if (audioPinTabId == snap.tabId) {
+                    audioPinTabId = null
+                    audioPinGeneration = -1L
+                    releaseAudioWakeLockIfUnpinned()
+                }
+                audioMediaSessions.remove(snap.tabId)
+                clearActiveMediaSnapshot()
+            }
+            MediaControlCommand.NextTrack -> try {
+                media?.nextTrack()
+            } catch (_: Exception) {
+            }
+            MediaControlCommand.PreviousTrack -> try {
+                media?.previousTrack()
+            } catch (_: Exception) {
+            }
+            MediaControlCommand.SeekForward -> try {
+                media?.seekForward()
+            } catch (_: Exception) {
+            }
+            MediaControlCommand.SeekBackward -> try {
+                media?.seekBackward()
+            } catch (_: Exception) {
+            }
+            is MediaControlCommand.SeekTo -> try {
+                media?.seekTo(command.positionMs.coerceAtLeast(0L) / 1000.0, false)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Handle Android audio focus & noisy headphone disconnect events safely. */
+    fun handleAudioFocusEvent(event: MediaPlaybackPolicy.AudioFocusEvent) {
+        requireMainThread()
+        val snap = activeMediaSnapshot ?: return
+        val isPlaying = snap.state == MediaPlaybackPolicy.PlaybackState.PLAYING
+        when (
+            MediaPlaybackPolicy.resolveAudioFocusAction(
+                event = event,
+                isCurrentlyPlaying = isPlaying,
+                pausedByTransientFocusLoss = pausedByTransientAudioFocus,
+            )
+        ) {
+            MediaPlaybackPolicy.AudioFocusAction.NONE -> Unit
+            MediaPlaybackPolicy.AudioFocusAction.PAUSE_AND_RETAIN -> {
+                pausedByTransientAudioFocus = false
+                pauseAudioForTabId(snap.tabId)
+            }
+            MediaPlaybackPolicy.AudioFocusAction.PAUSE_AND_RESUME_ON_GAIN -> {
+                pausedByTransientAudioFocus = true
+                pauseAudioForTabId(snap.tabId)
+            }
+            MediaPlaybackPolicy.AudioFocusAction.RESUME_AFTER_TRANSIENT -> {
+                pausedByTransientAudioFocus = false
+                try {
+                    audioMediaSessions[snap.tabId]?.play()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    /** Enforce Background Play OFF by pausing active playback when moving to background. */
+    fun onAppMovedToBackground(isInPictureInPicture: Boolean, isChangingConfigurations: Boolean) {
+        requireMainThread()
+        if (!MediaPlaybackPolicy.shouldPauseOnAppBackgrounded(
+                backgroundPlayEnabled = backgroundPlayEnabled,
+                isInPictureInPicture = isInPictureInPicture,
+                isChangingConfigurations = isChangingConfigurations,
+            )
+        ) {
+            return
+        }
+        val targets = buildSet {
+            audioPinTabId?.let(::add)
+            activeMediaSnapshot?.tabId?.let(::add)
+            activeTabOrNull()?.id?.let(::add)
+            synchronized(audioMediaSessions) {
+                addAll(audioMediaSessions.keys)
+            }
+        }
+        for (id in targets) {
+            pauseAudioForTabId(id)
+        }
+        // Deactivate the foreground session so Gecko natively marks the document
+        // hidden and halts any media when Background Play is OFF.
+        runCatching { activeTabOrNull()?.session?.setActive(false) }
+    }
+
+    /** Jump directly to the workspace and tab currently owning active/paused media. */
+    fun focusActiveMediaTab(): Boolean {
+        requireMainThread()
+        val targetId = activeMediaSnapshot?.tabId ?: audioPinTabId ?: return false
+        for (wsIdx in workspaces.indices) {
+            val ws = workspaces[wsIdx]
+            if (tabCoordinator.isWorkspaceFenced(ws.id.toString()) || ws.id in purgingWorkspaceIds) continue
+            val tabIdx = ws.tabs.indexOfFirst { it.id == targetId && !it.pendingDelete && !it.pendingDismiss }
+            if (tabIdx != -1) {
+                if (workspaceIndex != wsIdx) {
+                    switchToWorkspace(wsIdx)
+                }
+                if (activeWorkspace().activeTabIndex != tabIdx) {
+                    switchToTab(tabIdx)
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Install and synchronize the internal built-in Page Visibility WebExtension
+     * with the user's [backgroundPlayEnabled] preference. Hidden from user UI.
+     */
+    fun syncPageVisibilityExtension() {
+        if (!runtimeInitialized) return
+        val shouldEnable = MediaPlaybackPolicy.shouldEnablePageVisibilityExtension(backgroundPlayEnabled)
+        val controller = try {
+            runtime.webExtensionController
+        } catch (_: Exception) {
+            return
+        }
+        val existing = pageVisibilityExtension
+        if (existing != null) {
+            pushPageVisibilityEnabledState(shouldEnable)
+            return
+        }
+        if (pageVisibilitySyncInFlight) return
+        pageVisibilitySyncInFlight = true
+        try {
+            controller.ensureBuiltIn(
+                MediaPlaybackPolicy.PAGE_VISIBILITY_EXTENSION_URI,
+                MediaPlaybackPolicy.PAGE_VISIBILITY_EXTENSION_ID,
+            ).accept(
+                { ext ->
+                    pageVisibilitySyncInFlight = false
+                    if (ext != null) {
+                        pageVisibilityExtension = ext
+                        attachPageVisibilityPort(ext)
+                        try {
+                            controller.setAllowedInPrivateBrowsing(ext, true).accept(
+                                { updated ->
+                                    val target = updated ?: ext
+                                    pageVisibilityExtension = target
+                                    attachPageVisibilityPort(target)
+                                    ensurePageVisibilityEnabledAndPush(controller, target)
+                                },
+                                { _ ->
+                                    ensurePageVisibilityEnabledAndPush(controller, ext)
+                                },
+                            )
+                        } catch (_: Exception) {
+                            ensurePageVisibilityEnabledAndPush(controller, ext)
+                        }
+                    }
+                },
+                { _ ->
+                    pageVisibilitySyncInFlight = false
+                },
+            )
+        } catch (_: Exception) {
+            pageVisibilitySyncInFlight = false
+        }
+    }
+
+    private fun attachPageVisibilityPort(extension: WebExtension) {
+        try {
+            extension.setMessageDelegate(
+                object : WebExtension.MessageDelegate {
+                    override fun onConnect(port: WebExtension.Port) {
+                        pageVisibilityPort = port
+                        port.setDelegate(object : WebExtension.PortDelegate {
+                            override fun onDisconnect(disconnected: WebExtension.Port) {
+                                if (pageVisibilityPort === disconnected) {
+                                    pageVisibilityPort = null
+                                }
+                            }
+                        })
+                        pushPageVisibilityEnabledState(
+                            MediaPlaybackPolicy.shouldEnablePageVisibilityExtension(backgroundPlayEnabled),
+                        )
+                    }
+                },
+                "flowlynxPageVisibility",
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun ensurePageVisibilityEnabledAndPush(
+        controller: WebExtensionController,
+        extension: WebExtension,
+    ) {
+        try {
+            controller.enable(extension, WebExtensionController.EnableSource.APP).accept(
+                { updated ->
+                    if (updated != null) {
+                        pageVisibilityExtension = updated
+                        attachPageVisibilityPort(updated)
+                    }
+                    pushPageVisibilityEnabledState(
+                        MediaPlaybackPolicy.shouldEnablePageVisibilityExtension(backgroundPlayEnabled),
+                    )
+                },
+                { _ ->
+                    pushPageVisibilityEnabledState(
+                        MediaPlaybackPolicy.shouldEnablePageVisibilityExtension(backgroundPlayEnabled),
+                    )
+                },
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun pushPageVisibilityEnabledState(enabled: Boolean) {
+        try {
+            pageVisibilityPort?.postMessage(org.json.JSONObject().put("enabled", enabled))
+        } catch (_: Exception) {
+        }
     }
 
     /** Store the latest media session without pinning (`onActivated` is not playback). */
@@ -761,6 +1339,10 @@ class FlowlynxApp : Application() {
             audioPinGeneration = -1L
         }
         audioMediaSessions.remove(tabId)
+        clearCachedMediaStateForTab(tabId)
+        if (activeMediaSnapshot?.tabId == tabId) {
+            clearActiveMediaSnapshot()
+        }
         releaseAudioWakeLockIfUnpinned()
     }
 
@@ -1113,6 +1695,30 @@ class FlowlynxApp : Application() {
             try {
                 appPreferences?.desktopSiteDefault?.collect { value ->
                     withContext(Dispatchers.Main) { desktopSiteDefault = value }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        // v1.3.0 Background Play & Auto-PiP preferences, cached volatile on Main.
+        metadataScope.launch {
+            try {
+                appPreferences?.backgroundPlayEnabled?.collect { value ->
+                    withContext(Dispatchers.Main) {
+                        val changed = backgroundPlayEnabled != value
+                        backgroundPlayEnabled = value
+                        if (changed) {
+                            syncPageVisibilityExtension()
+                            syncMediaService()
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        metadataScope.launch {
+            try {
+                appPreferences?.autoPipEnabled?.collect { value ->
+                    withContext(Dispatchers.Main) { autoPipEnabled = value }
                 }
             } catch (_: Exception) {
             }
@@ -2279,6 +2885,39 @@ class FlowlynxApp : Application() {
                 trackAudioMediaSession(id, creationGeneration, media)
             }
 
+            override fun onMetadata(sess: GeckoSession, media: MediaSession, meta: MediaSession.Metadata) {
+                val id = ownerId ?: findTab(sess).let { (workspace, index) ->
+                    if (workspace != null && index != -1) workspace.tabs[index].id else return
+                }
+                handleMediaMetadataUpdated(id, creationGeneration, meta)
+            }
+
+            override fun onFeatures(sess: GeckoSession, media: MediaSession, features: Long) {
+                val id = ownerId ?: findTab(sess).let { (workspace, index) ->
+                    if (workspace != null && index != -1) workspace.tabs[index].id else return
+                }
+                handleMediaFeaturesUpdated(id, creationGeneration, features)
+            }
+
+            override fun onPositionState(sess: GeckoSession, media: MediaSession, state: MediaSession.PositionState) {
+                val id = ownerId ?: findTab(sess).let { (workspace, index) ->
+                    if (workspace != null && index != -1) workspace.tabs[index].id else return
+                }
+                handleMediaPositionUpdated(id, creationGeneration, state)
+            }
+
+            override fun onFullscreen(
+                sess: GeckoSession,
+                media: MediaSession,
+                enabled: Boolean,
+                meta: MediaSession.ElementMetadata?,
+            ) {
+                val id = ownerId ?: findTab(sess).let { (workspace, index) ->
+                    if (workspace != null && index != -1) workspace.tabs[index].id else return
+                }
+                handleMediaFullscreenUpdated(id, creationGeneration, enabled, meta)
+            }
+
             override fun onPlay(sess: GeckoSession, media: MediaSession) {
                 val id = ownerId ?: findTab(sess).let { (workspace, index) ->
                     if (workspace != null && index != -1) workspace.tabs[index].id else return
@@ -2290,7 +2929,7 @@ class FlowlynxApp : Application() {
                 val id = ownerId ?: findTab(sess).let { (workspace, index) ->
                     if (workspace != null && index != -1) workspace.tabs[index].id else return
                 }
-                handleAudioPlaybackEnded(id, creationGeneration)
+                handleAudioPaused(id, creationGeneration)
             }
 
             override fun onStop(sess: GeckoSession, media: MediaSession) {
