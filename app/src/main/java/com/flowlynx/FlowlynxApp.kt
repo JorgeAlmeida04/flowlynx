@@ -205,8 +205,11 @@ class FlowlynxApp : Application() {
         }
     }
 
+    @Volatile var isActivityInPictureInPicture: Boolean = false
+
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (isActivityInPictureInPicture || activeTabOrNull()?.isFullscreen == true) return
         notifyRuntimeConfigurationChanged(newConfig)
         notifyRuntimeOrientationChanged(newConfig.orientation)
     }
