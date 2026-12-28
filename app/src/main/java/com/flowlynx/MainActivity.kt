@@ -373,7 +373,15 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     ): BrowserSurfaceSheet = BrowserSurfaceSheet(
         theme = theme,
         private = isPrivate,
-        onDismissed = onDismissed,
+        onDismissed = {
+            onDismissed()
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed) {
+                    updatePictureInPictureParams()
+                    refreshActiveMediaChip()
+                }
+            }
+        },
         fullHeight = fullHeight,
         themeMode = composeThemeMode,
         extraExpressiveRadii = composeExtraExpressiveRadii,
@@ -1721,7 +1729,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     private fun syncFullscreenPresentation(forceFullscreen: Boolean? = null) {
         val activeFullscreen = forceFullscreen
             ?: (::coordinator.isInitialized && coordinator.isActiveTabFullscreen())
-        val presentation = com.flowlynx.browser.toolbar.FullscreenPolicy.resolvePresentation(activeFullscreen)
+        val effectiveFullscreen = com.flowlynx.browser.media.PipPolicy.shouldHideBrowserChrome(
+            isInPictureInPicture = isInPictureInPictureMode,
+            isContentFullscreen = activeFullscreen,
+        )
+        val presentation = com.flowlynx.browser.toolbar.FullscreenPolicy.resolvePresentation(effectiveFullscreen)
         contentFullscreen = presentation.active
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
@@ -2051,6 +2063,170 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
 
     private var isDefaultBrowserState by mutableStateOf(false)
+    private var wasInPictureInPictureMode: Boolean = false
+    private var pipActionReceiverRegistered: Boolean = false
+    private var activeMediaChipView: ComposeView? = null
+    private var activeMediaChipModelState by mutableStateOf<com.flowlynx.browser.media.ActiveMediaChipPolicy.ChipModel?>(null)
+
+    private val pipActionReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            if (intent?.action != ACTION_PIP_TOGGLE_PLAY_PAUSE || !::coordinator.isInitialized) return
+            val isPlaying = coordinator.activeMediaSnapshot?.state ==
+                com.flowlynx.browser.media.MediaPlaybackPolicy.PlaybackState.PLAYING
+            coordinator.handleMediaControlCommand(
+                if (isPlaying) FlowlynxApp.MediaControlCommand.Pause else FlowlynxApp.MediaControlCommand.Play,
+            )
+            updatePictureInPictureParams()
+        }
+    }
+
+    private fun registerPipActionReceiver() {
+        if (pipActionReceiverRegistered) return
+        try {
+            androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                pipActionReceiver,
+                android.content.IntentFilter(ACTION_PIP_TOGGLE_PLAY_PAUSE),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            pipActionReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterPipActionReceiver() {
+        if (!pipActionReceiverRegistered) return
+        try {
+            unregisterReceiver(pipActionReceiver)
+        } catch (_: Exception) {
+        } finally {
+            pipActionReceiverRegistered = false
+        }
+    }
+
+    private fun isForegroundTabActivelyPlayingMedia(): Boolean {
+        if (!::coordinator.isInitialized) return false
+        val snap = coordinator.activeMediaSnapshot ?: return false
+        val activeTabId = coordinator.activeTabOrNull()?.id ?: return false
+        return snap.tabId == activeTabId &&
+            snap.state == com.flowlynx.browser.media.MediaPlaybackPolicy.PlaybackState.PLAYING
+    }
+
+    private fun buildPictureInPictureParams(autoEnter: Boolean): android.app.PictureInPictureParams {
+        val snap = if (::coordinator.isInitialized) coordinator.activeMediaSnapshot else null
+        val isPlaying = snap?.state == com.flowlynx.browser.media.MediaPlaybackPolicy.PlaybackState.PLAYING
+        val aspect = com.flowlynx.browser.media.PipPolicy.resolveAspectRatio(
+            videoWidth = snap?.videoWidth ?: 0,
+            videoHeight = snap?.videoHeight ?: 0,
+        )
+        val toggleIntent = android.app.PendingIntent.getBroadcast(
+            this,
+            1320,
+            Intent(ACTION_PIP_TOGGLE_PLAY_PAUSE).setPackage(packageName),
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        val actionTitle = getString(if (isPlaying) R.string.media_action_pause else R.string.media_action_play)
+        val actionIcon = android.graphics.drawable.Icon.createWithResource(
+            this,
+            if (isPlaying) R.drawable.ic_media_pause else R.drawable.ic_media_play,
+        )
+        val toggleAction = android.app.RemoteAction(actionIcon, actionTitle, actionTitle, toggleIntent)
+        val builder = android.app.PictureInPictureParams.Builder()
+            .setAspectRatio(android.util.Rational(aspect.numerator, aspect.denominator))
+            .setActions(listOf(toggleAction))
+        if (::geckoView.isInitialized) {
+            val rect = android.graphics.Rect()
+            if (geckoView.getGlobalVisibleRect(rect) && !rect.isEmpty) {
+                builder.setSourceRectHint(rect)
+            }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    private fun updatePictureInPictureParams() {
+        if (isFinishing || isDestroyed || !::coordinator.isInitialized) return
+        val arm = com.flowlynx.browser.media.PipPolicy.shouldArmAutoPip(
+            autoPipEnabled = coordinator.autoPipEnabled,
+            isTabFullscreen = coordinator.isActiveTabFullscreen(),
+            isMediaPlaying = isForegroundTabActivelyPlayingMedia(),
+            isOverviewVisible = tabOverviewOverlay?.isVisible == true,
+            hasBlockingSheet = visibleSheet() != null,
+            isFastSetupVisible = fastSetupCompose != null,
+        )
+        runCatching {
+            setPictureInPictureParams(buildPictureInPictureParams(autoEnter = arm))
+        }
+    }
+
+    private fun refreshActiveMediaChip() {
+        if (isFinishing || isDestroyed || !::coordinator.isInitialized || !coordinator.isStartupReady) {
+            activeMediaChipModelState = null
+            activeMediaChipView?.visibility = View.GONE
+            return
+        }
+        val snap = coordinator.activeMediaSnapshot
+        val visibleIds = buildSet {
+            coordinator.activeTabOrNull()?.id?.let(::add)
+            resolveCurrentSplitLayout()?.visibleTabIds?.forEach(::add)
+        }
+        val activeWorkspace = runCatching { coordinator.activeWorkspace() }.getOrNull()
+        val mediaWorkspaceName = snap?.let { s ->
+            coordinator.workspaces.firstOrNull { it.id == s.workspaceId }?.name
+        }
+        val suppressed = isInPictureInPictureMode ||
+            contentFullscreen ||
+            tabOverviewOverlay?.isVisible == true ||
+            visibleSheet() != null ||
+            fastSetupCompose != null ||
+            urlEditorExpanded
+        val nextModel = com.flowlynx.browser.media.ActiveMediaChipPolicy.resolveChip(
+            snapshot = snap,
+            visibleTabIds = visibleIds,
+            activeWorkspaceId = activeWorkspace?.id,
+            mediaWorkspaceName = mediaWorkspaceName,
+            isSuppressed = suppressed,
+        )
+        activeMediaChipModelState = nextModel
+        if (nextModel != null) {
+            ensureActiveMediaChipView().visibility = View.VISIBLE
+        } else {
+            activeMediaChipView?.visibility = View.GONE
+        }
+    }
+
+    private fun ensureActiveMediaChipView(): ComposeView {
+        activeMediaChipView?.let { return it }
+        val root = findViewById<android.widget.FrameLayout>(R.id.root_horizontal)
+        val view = ComposeView(this).apply {
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+            setBrowserContent {
+                com.flowlynx.browser.media.ActiveMediaChipOverlay(
+                    model = activeMediaChipModelState,
+                    onJumpToTab = {
+                        if (browserActionsReady() && coordinator.focusActiveMediaTab()) {
+                            attachActiveSession()
+                            refreshToolbar()
+                        }
+                    },
+                    onPauseMedia = {
+                        if (::coordinator.isInitialized) {
+                            coordinator.handleMediaControlCommand(FlowlynxApp.MediaControlCommand.Pause)
+                        }
+                    },
+                )
+            }
+        }
+        root.addView(view)
+        activeMediaChipView = view
+        return view
+    }
 
     private val defaultBrowserRoleLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -2096,6 +2272,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         // enters saved instance state, even when private UI recreation clears the Bundle.
         private var permissionResultRouting: Bundle? = null
         private var permissionResultRoutingOwner: FlowlynxApp.OsPermissionHandoff? = null
+        private const val ACTION_PIP_TOGGLE_PLAY_PAUSE = "com.flowlynx.media.PIP_TOGGLE_PLAY_PAUSE"
     }
 
     private var ownedOsPermissionHandoff: FlowlynxApp.OsPermissionHandoff? = null
@@ -2340,6 +2517,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         lastAppliedOrientation = resources.configuration.orientation
         lastDisplayRotation = currentDisplayRotation()
         registerDisplayRotationListener()
+        registerPipActionReceiver()
         // Claimed deliveries outlive any individual Activity waiter.
         if (savedInstanceState == null) {
             claimAndClearExternalDelivery(intent)?.let(coordinator::retainExternalDelivery)
@@ -3111,7 +3289,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         if (::toolbarFragment.isInitialized) {
             toolbarFragment.listener = this
-            toolbarFragment.onExpandedChanged = { urlEditorExpanded = it }
+            toolbarFragment.onExpandedChanged = {
+                urlEditorExpanded = it
+                refreshActiveMediaChip()
+            }
             urlEditorExpanded = toolbarFragment.isUrlExpanded()
         }
         if (browserActionsReady()) {
@@ -3123,14 +3304,88 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         applyAdaptiveLayout()
         syncFullscreenPresentation()
         refreshDefaultBrowserState()
+        updatePictureInPictureParams()
+        refreshActiveMediaChip()
         if (::coordinator.isInitialized) coordinator.maybeRecoverFromMemoryPressure()
         if (browserActionsReady() && coordinator.pendingDismissCount() > 0) showUndoSnackbar()
         dispatchPendingExternalDeliveries()
         maybeScheduleOverviewPrewarm(600L)
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!::coordinator.isInitialized || isInPictureInPictureMode || isFinishing || isDestroyed) return
+        if (com.flowlynx.browser.media.PipPolicy.shouldEnterPipOnUserLeaveHint(
+                apiLevel = android.os.Build.VERSION.SDK_INT,
+                autoPipEnabled = coordinator.autoPipEnabled,
+                isTabFullscreen = coordinator.isActiveTabFullscreen(),
+                isMediaPlaying = isForegroundTabActivelyPlayingMedia(),
+                isOverviewVisible = tabOverviewOverlay?.isVisible == true,
+                hasBlockingSheet = visibleSheet() != null,
+                isFastSetupVisible = fastSetupCompose != null,
+            )
+        ) {
+            runCatching {
+                enterPictureInPictureMode(buildPictureInPictureParams(autoEnter = false))
+            }
+        }
+    }
+
+    @androidx.annotation.OptIn(org.mozilla.geckoview.ExperimentalGeckoViewApi::class)
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: android.content.res.Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (::coordinator.isInitialized) {
+            coordinator.isActivityInPictureInPicture = isInPictureInPictureMode
+        }
+        if (isInPictureInPictureMode) {
+            wasInPictureInPictureMode = true
+            // Cancel any queued orientation resync so requestNewSurface() never runs inside PiP.
+            findViewById<View>(R.id.main_column)?.let { col ->
+                orientationSyncRunnable?.let(col::removeCallbacks)
+            }
+            orientationSyncRunnable = null
+            if (::geckoView.isInitialized) {
+                runCatching { geckoView.session?.sessionPictureInPicture?.setKeepActive(true) }
+            }
+            dismissContextMenu()
+            dismissVisibleSheet()
+            tabOverviewOverlay?.dismissImmediate()
+            syncFullscreenPresentation()
+            refreshActiveMediaChip()
+        } else {
+            if (::geckoView.isInitialized) {
+                runCatching { geckoView.session?.sessionPictureInPicture?.setKeepActive(false) }
+            }
+            val shouldPause = com.flowlynx.browser.media.PipPolicy.shouldPauseOnPipExit(
+                isNowInPip = false,
+                wasInPip = wasInPictureInPictureMode,
+                isLifecycleAtLeastStarted = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED),
+                isChangingConfigurations = isChangingConfigurations,
+            )
+            wasInPictureInPictureMode = false
+            if (shouldPause && ::coordinator.isInitialized) {
+                coordinator.handleMediaControlCommand(FlowlynxApp.MediaControlCommand.Pause)
+            }
+            lastAppliedOrientation = newConfig.orientation
+            lastDisplayRotation = currentDisplayRotation()
+            syncFullscreenPresentation()
+            updatePictureInPictureParams()
+            refreshActiveMediaChip()
+        }
+    }
+
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (isInPictureInPictureMode) {
+            // Do not notify Gecko of portrait/tiny-window config changes while in PiP;
+            // otherwise mobile YouTube exits fullscreen and pauses playback.
+            syncFullscreenPresentation()
+            refreshActiveMediaChip()
+            return
+        }
         val previousOrientation = lastAppliedOrientation
         val orientationChanged = com.flowlynx.browser.toolbar.FullscreenPolicy.shouldRefreshSurfaceOnOrientationChange(
             previousOrientation = previousOrientation,
@@ -3160,7 +3415,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             override fun onDisplayAdded(displayId: Int) = Unit
             override fun onDisplayRemoved(displayId: Int) = Unit
             override fun onDisplayChanged(displayId: Int) {
-                if (isFinishing || isDestroyed) return
+                if (isFinishing || isDestroyed || isInPictureInPictureMode) return
                 val currentDisplayId = runCatching { display?.displayId }.getOrNull()
                 if (currentDisplayId != null && currentDisplayId != displayId) return
                 val rotation = currentDisplayRotation()
@@ -3228,7 +3483,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         orientationSyncRunnable?.let(mainCol::removeCallbacks)
         val task = Runnable {
             orientationSyncRunnable = null
-            if (isFinishing || isDestroyed) return@Runnable
+            if (isFinishing || isDestroyed || isInPictureInPictureMode) return@Runnable
             if (::coordinator.isInitialized) {
                 coordinator.notifyRuntimeOrientationChanged(targetOrientation)
             }
@@ -3257,7 +3512,13 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         // Android permission UI intentionally pauses us. Other UI loss cancels native consent.
         if (::coordinator.isInitialized && coordinator.osPermissionHandoff == null) {
             coordinator.setPermissionUiActive(this, false)
-            if (!isChangingConfigurations) coordinator.onUiBackgrounded(this)
+            if (!com.flowlynx.browser.media.PipPolicy.shouldSkipBackgroundWorkOnPause(
+                    isInPictureInPicture = isInPictureInPictureMode,
+                    isChangingConfigurations = isChangingConfigurations,
+                )
+            ) {
+                coordinator.onUiBackgrounded(this)
+            }
         }
         super.onPause()
     }
@@ -3282,6 +3543,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
     override fun onDestroy() {
         unregisterDisplayRotationListener()
+        unregisterPipActionReceiver()
         detachRuntimeOrientationDelegate()
         findViewById<View>(R.id.main_column)?.let { col ->
             orientationSyncRunnable?.let(col::removeCallbacks)
@@ -3365,6 +3627,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         contextMenuOverlayView?.disposeComposition()
         contextMenuOverlayView = null
         activeContextMenu = null
+        activeMediaChipView?.disposeComposition()
+        activeMediaChipView = null
+        activeMediaChipModelState = null
         tabOverviewOverlay?.dismissImmediate()
         tabOverviewOverlay?.disposeComposition()
         tabOverviewOverlay = null
@@ -3959,6 +4224,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             workspace.name,
         )
         toolbarFragment.updateNavigationEnabled(coordinator.canGoBack, coordinator.canGoForward)
+        updatePictureInPictureParams()
+        refreshActiveMediaChip()
         refreshRecoveryUi()
         applyAdaptiveLayout()
     }
@@ -4604,7 +4871,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 dismissContextMenu()
                 dismissVisibleSheet()
                 tabOverviewOverlay?.dismissImmediate()
-            } else if (com.flowlynx.browser.toolbar.FullscreenPolicy.shouldUnlockOrientationOnFullscreenExit(
+            } else if (!isInPictureInPictureMode &&
+                com.flowlynx.browser.toolbar.FullscreenPolicy.shouldUnlockOrientationOnFullscreenExit(
                     exitingFullscreen = true,
                     orientationLockedByContent = orientationLockedByContent,
                 )
@@ -4614,6 +4882,16 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 scheduleGeckoViewportResync(resources.configuration.orientation)
             }
             syncFullscreenPresentation(forceFullscreen = fullScreen)
+            updatePictureInPictureParams()
+            refreshActiveMediaChip()
+        }
+    }
+
+    override fun onActiveMediaStateChanged(snapshot: com.flowlynx.browser.media.MediaPlaybackPolicy.MediaSnapshot?) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            updatePictureInPictureParams()
+            refreshActiveMediaChip()
         }
     }
 
@@ -8606,6 +8884,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 applyAdaptiveLayout()
                 setTabOverviewAccessibilityModal(false)
                 updateSecureFlag()
+                updatePictureInPictureParams()
+                refreshActiveMediaChip()
             },
         )
         overlay.view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES

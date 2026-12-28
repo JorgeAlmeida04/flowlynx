@@ -323,4 +323,5 @@
     <string name="media_action_stop">Stop</string>
     <string name="media_action_next">Next</string>
     <string name="media_action_previous">Previous</string>
+    <string name="media_chip_jump_cd">Jump to playing tab: %1$s</string>
 </resources>
