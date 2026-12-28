@@ -314,4 +314,13 @@
     <string name="fast_setup_tab_manager_subtitle">Choose your large-screen tab layout.</string>
     <string name="fast_setup_tab_card_view_summary">Full-screen visual tab overview</string>
     <string name="fast_setup_tab_zen_sidebar_summary">Docked resizable side panel beside pages</string>
+
+    <!-- v1.3.0 Background media playback -->
+    <string name="media_notification_channel_name">Media playback</string>
+    <string name="media_notification_channel_description">Lock-screen and notification controls for active video and audio playback.</string>
+    <string name="media_action_play">Play</string>
+    <string name="media_action_pause">Pause</string>
+    <string name="media_action_stop">Stop</string>
+    <string name="media_action_next">Next</string>
+    <string name="media_action_previous">Previous</string>
 </resources>

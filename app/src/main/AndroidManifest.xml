@@ -4,6 +4,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Spec 6.3 workspace-scoped origin permissions: camera, microphone,
         geolocation, and push go through the platform runtime flow before an
         Allow resolves. Flowlynx uses no Play Services analytics or telemetry
@@ -44,6 +46,11 @@
                 <data android:scheme="https" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".browser.media.FlowlynxMediaService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <!-- Remove unused androidx.startup initializers that otherwise run synchronous
              Binder IPC and class loading before Application.onCreate() on every cold start. -->
