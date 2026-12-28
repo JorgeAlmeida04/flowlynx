@@ -12,6 +12,7 @@ object FlowlynxIcons {
     val ArrowForward: ImageVector get() = FlowlynxIconVectors.ArrowForward
     val ArrowUpward: ImageVector get() = FlowlynxIconVectors.ArrowUpward
     val Add: ImageVector get() = FlowlynxIconVectors.Add
+    val AutoAwesome: ImageVector get() = FlowlynxIconVectors.AutoAwesome
     val BubbleChart: ImageVector get() = FlowlynxIconVectors.BubbleChart
     val Check: ImageVector get() = FlowlynxIconVectors.Check
     val Checklist: ImageVector get() = FlowlynxIconVectors.Checklist
@@ -37,6 +38,7 @@ object FlowlynxIcons {
     val LightMode: ImageVector get() = FlowlynxIconVectors.LightMode
     val Lock: ImageVector get() = FlowlynxIconVectors.Lock
     val MoreVert: ImageVector get() = FlowlynxIconVectors.MoreVert
+    val MusicNote: ImageVector get() = FlowlynxIconVectors.MusicNote
     val OpenInNew: ImageVector get() = FlowlynxIconVectors.OpenInNew
     val Palette: ImageVector get() = FlowlynxIconVectors.Palette
     val PushPin: ImageVector get() = FlowlynxIconVectors.PushPin

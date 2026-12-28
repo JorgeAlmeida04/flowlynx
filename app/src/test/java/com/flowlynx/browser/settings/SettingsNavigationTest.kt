@@ -15,16 +15,31 @@ class SettingsNavigationTest {
             SettingsRoute.Appearance,
             SettingsRoute.NavigationControls,
             SettingsRoute.SearchAndLinks,
+            SettingsRoute.MediaAndPlayback,
             SettingsRoute.TabsAndWorkspaces,
             SettingsRoute.ClearBrowsingData,
+            SettingsRoute.About(expandWhatsNew = false, openedFromUpgradePill = false),
         )
         for (hub in hubs) {
             assertEquals(1, SettingsNavigation.depth(hub))
             assertFalse("Category hub $hub should not be root", SettingsNavigation.isRoot(hub))
+            assertFalse(SettingsNavigation.isDirectCloseOnBack(hub))
             assertEquals("Back from $hub must return to Root", SettingsRoute.Root, SettingsNavigation.pop(hub))
             assertTrue("Root -> $hub is forward", SettingsNavigation.isForward(SettingsRoute.Root, hub))
             assertFalse("$hub -> Root is backward", SettingsNavigation.isForward(hub, SettingsRoute.Root))
         }
+    }
+
+    @Test
+    fun popFromDeepLinkedAbout_closesSettingsDirectlyToPage() {
+        val deepLinkedAbout = SettingsRoute.About(
+            expandWhatsNew = true,
+            openedFromUpgradePill = true,
+        )
+        assertEquals(1, SettingsNavigation.depth(deepLinkedAbout))
+        assertFalse(SettingsNavigation.isRoot(deepLinkedAbout))
+        assertTrue(SettingsNavigation.isDirectCloseOnBack(deepLinkedAbout))
+        assertNull(SettingsNavigation.pop(deepLinkedAbout))
     }
 
     @Test
@@ -63,6 +78,7 @@ class SettingsNavigationTest {
     fun popFromRoot_returnsNullToCloseSettings() {
         assertEquals(0, SettingsNavigation.depth(SettingsRoute.Root))
         assertTrue(SettingsNavigation.isRoot(SettingsRoute.Root))
+        assertTrue(SettingsNavigation.isDirectCloseOnBack(SettingsRoute.Root))
         assertNull(SettingsNavigation.pop(SettingsRoute.Root))
     }
 }

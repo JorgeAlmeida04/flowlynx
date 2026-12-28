@@ -2063,6 +2063,54 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
 
     private var isDefaultBrowserState by mutableStateOf(false)
+    /** RAM-only active Settings route so returning from external Activities preserves exact sub-page. */
+    private var activeSettingsRouteState: SettingsRoute? = null
+    private var restoreSettingsRouteOnResume: SettingsRoute? = null
+    private var suppressSettingsRestoreOnNextStop: Boolean = false
+    private val isPlayStoreBuild: Boolean by lazy {
+        com.flowlynx.browser.release.GitHubReleaseChecker.isPlayStoreInstall(applicationContext)
+    }
+    private var settingsUpdateStatusState by mutableStateOf<com.flowlynx.browser.settings.SettingsUpdateStatus>(
+        com.flowlynx.browser.settings.SettingsUpdateStatus.Idle,
+    )
+    private var updateCheckJob: kotlinx.coroutines.Job? = null
+
+    private fun currentAppVersionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0)?.versionName?.takeIf { it.isNotBlank() } ?: "1.0"
+    } catch (_: Exception) {
+        "1.0"
+    }
+
+    private fun triggerUpdateCheck(manual: Boolean) {
+        if (isPlayStoreBuild) return
+        if (updateCheckJob?.isActive == true) return
+        if (manual) {
+            settingsUpdateStatusState = com.flowlynx.browser.settings.SettingsUpdateStatus.Checking
+        }
+        val currentVersion = currentAppVersionName()
+        updateCheckJob = lifecycleScope.launch {
+            val result = com.flowlynx.browser.release.GitHubReleaseChecker.fetchLatestRelease(currentVersion)
+            val nowMs = System.currentTimeMillis()
+            if (::coordinator.isInitialized) {
+                runCatching { coordinator.appPreferences?.setLastUpdateCheckEpochMs(nowMs) }
+            }
+            settingsUpdateStatusState = when (result) {
+                is com.flowlynx.browser.release.UpdateCheckPolicy.UpdateCheckResult.UpToDate ->
+                    com.flowlynx.browser.settings.SettingsUpdateStatus.UpToDate(result.latestTag)
+                is com.flowlynx.browser.release.UpdateCheckPolicy.UpdateCheckResult.UpdateAvailable ->
+                    com.flowlynx.browser.settings.SettingsUpdateStatus.UpdateAvailable(
+                        latestTag = result.latestTag,
+                        releaseUrl = result.releaseUrl,
+                    )
+                com.flowlynx.browser.release.UpdateCheckPolicy.UpdateCheckResult.Failed ->
+                    if (manual) {
+                        com.flowlynx.browser.settings.SettingsUpdateStatus.Failed
+                    } else {
+                        settingsUpdateStatusState
+                    }
+            }
+        }
+    }
     private var wasInPictureInPictureMode: Boolean = false
     private var pipActionReceiverRegistered: Boolean = false
     private var activeMediaChipView: ComposeView? = null
@@ -3306,6 +3354,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         refreshDefaultBrowserState()
         updatePictureInPictureParams()
         refreshActiveMediaChip()
+        suppressSettingsRestoreOnNextStop = false
+        val pendingSettingsRoute = restoreSettingsRouteOnResume
+        if (pendingSettingsRoute != null && browserActionsReady() && visibleSheet() == null) {
+            restoreSettingsRouteOnResume = null
+            showBrowserSettings(initialRoute = pendingSettingsRoute)
+        }
         if (::coordinator.isInitialized) coordinator.maybeRecoverFromMemoryPressure()
         if (browserActionsReady() && coordinator.pendingDismissCount() > 0) showUndoSnackbar()
         dispatchPendingExternalDeliveries()
@@ -3535,6 +3589,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         if (::coordinator.isInitialized && !isChangingConfigurations) coordinator.onUiBackgrounded(this)
         if (!isChangingConfigurations) {
             com.flowlynx.browser.settings.AppIconManager.applyPending(applicationContext)
+        }
+        if (activeSettingsRouteState != null && !suppressSettingsRestoreOnNextStop && restoreSettingsRouteOnResume == null) {
+            restoreSettingsRouteOnResume = activeSettingsRouteState
         }
         removeTransientNavigation()
         dismissUndoSnackbar()
@@ -4138,6 +4195,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     /** No private ID/label/tab/pointer in saved-instance-state. */
     override fun onSaveInstanceState(outState: Bundle) {
         savingTransientState = true
+        if (activeSettingsRouteState != null && !suppressSettingsRestoreOnNextStop && restoreSettingsRouteOnResume == null) {
+            restoreSettingsRouteOnResume = activeSettingsRouteState
+        }
         removeTransientNavigation()
         super.onSaveInstanceState(outState)
         savingTransientState = false
@@ -5833,17 +5893,16 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         showSingleSheet(sheet, "BrowserSurfaceSheet", navigationToken = token, onCommitted = { refreshDrawerNavigation = update })
     }
 
-    private fun showBrowserSettings() {
+    private fun showBrowserSettings(initialRoute: SettingsRoute = SettingsRoute.Root) {
         if (!browserActionsReady()) return
         if (toolbarFragment.isExpanded()) toolbarFragment.cancelExpandedInput()
         val workspace = coordinator.activeWorkspace()
         val tabId = coordinator.activeTabOrNull()?.id
         val token = Any()
-        val appVersion = try {
-            packageManager.getPackageInfo(packageName, 0)?.versionName?.takeIf { it.isNotBlank() } ?: "1.0"
-        } catch (_: Exception) {
-            "1.0"
-        }
+        val appVersion = currentAppVersionName()
+        suppressSettingsRestoreOnNextStop = false
+        restoreSettingsRouteOnResume = null
+        activeSettingsRouteState = initialRoute
         lateinit var sheet: BrowserSurfaceSheet
         fun isSettingsActive(): Boolean =
             browserActionsReady() && !isFinishing && !isDestroyed && !savingTransientState &&
@@ -5855,17 +5914,26 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
         fun command(action: () -> Unit) {
             if (!isSettingsActive()) return
+            suppressSettingsRestoreOnNextStop = true
+            activeSettingsRouteState = null
+            restoreSettingsRouteOnResume = null
             sheet.dismissNow()
             action()
         }
 
         sheet = createSurfaceSheet(workspace.theme, workspace.isPrivate, onDismissed = {
             if (activeNavigationToken === token) activeNavigationToken = null
+            if (!savingTransientState && restoreSettingsRouteOnResume == null) {
+                activeSettingsRouteState = null
+            }
             focusHistoryInvoker()
         }) {
             val prefs = coordinator.appPreferences
             val motionEnabled = rememberOverviewMotionEnabled()
-            var route by remember { mutableStateOf<SettingsRoute>(SettingsRoute.Root) }
+            var route by remember { mutableStateOf(initialRoute) }
+            SideEffect {
+                activeSettingsRouteState = route
+            }
             val autoMorph by (prefs?.autoMorphBubble ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_AUTO_MORPH_BUBBLE))
                 .collectAsState(initial = AppPreferences.DEFAULT_AUTO_MORPH_BUBBLE)
             val magneticSnap by (prefs?.bubbleMagneticSnap ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_BUBBLE_MAGNETIC_SNAP))
@@ -5886,6 +5954,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 .collectAsState(initial = com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_VARIANT)
             val storedAppIconDark by (prefs?.appIconDark ?: kotlinx.coroutines.flow.flowOf(com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_DARK))
                 .collectAsState(initial = com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_DARK)
+            val storedBackgroundPlay by (prefs?.backgroundPlayEnabled ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_BACKGROUND_PLAY_ENABLED))
+                .collectAsState(initial = AppPreferences.DEFAULT_BACKGROUND_PLAY_ENABLED)
+            val storedAutoPip by (prefs?.autoPipEnabled ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_AUTO_PIP_ENABLED))
+                .collectAsState(initial = AppPreferences.DEFAULT_AUTO_PIP_ENABLED)
+            val storedAutoUpdateCheck by (prefs?.autoUpdateCheckEnabled ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_AUTO_UPDATE_CHECK_ENABLED))
+                .collectAsState(initial = AppPreferences.DEFAULT_AUTO_UPDATE_CHECK_ENABLED)
             var activeTabDesktop by remember(tabId) {
                 mutableStateOf(coordinator.activeTabOrNull()?.desktopSite == true)
             }
@@ -5895,13 +5969,15 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 if (parent != null) {
                     route = parent
                 } else {
+                    activeSettingsRouteState = null
+                    restoreSettingsRouteOnResume = null
                     sheet.dismiss()
                 }
             }
 
             // System back inside any Settings sub-page pops to the previous Settings screen
-            // instead of dismissing all of Settings.
-            BackHandler(enabled = !SettingsNavigation.isRoot(route)) {
+            // instead of dismissing all of Settings (except deep-linked About which closes cleanly).
+            BackHandler(enabled = !SettingsNavigation.isDirectCloseOnBack(route)) {
                 navigateBack()
             }
 
@@ -5945,17 +6021,87 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 ) { currentRoute ->
                 when (currentRoute) {
                     SettingsRoute.Root -> {
+                        val updateTag = (settingsUpdateStatusState as? com.flowlynx.browser.settings.SettingsUpdateStatus.UpdateAvailable)
+                            ?.latestTag
                         SettingsPanel(
                             isPrivate = workspace.isPrivate,
                             appVersion = appVersion,
-                            onBack = { sheet.dismiss() },
+                            onBack = {
+                                activeSettingsRouteState = null
+                                restoreSettingsRouteOnResume = null
+                                sheet.dismiss()
+                            },
                             onOpenAppearance = { route = SettingsRoute.Appearance },
                             onOpenNavigationControls = { route = SettingsRoute.NavigationControls },
                             onOpenSearchAndLinks = { route = SettingsRoute.SearchAndLinks },
+                            onOpenMediaAndPlayback = { route = SettingsRoute.MediaAndPlayback },
                             onOpenTabsAndWorkspaces = { route = SettingsRoute.TabsAndWorkspaces },
                             onOpenClearBrowsingData = {
                                 coordinator.notifyToolbarState()
                                 route = SettingsRoute.ClearBrowsingData
+                            },
+                            onOpenAbout = {
+                                route = SettingsRoute.About(
+                                    expandWhatsNew = false,
+                                    openedFromUpgradePill = false,
+                                )
+                            },
+                            updateAvailableTag = if (isPlayStoreBuild) null else updateTag,
+                        )
+                    }
+
+                    SettingsRoute.MediaAndPlayback -> {
+                        com.flowlynx.browser.settings.MediaPlaybackSettingsPage(
+                            isPrivate = workspace.isPrivate,
+                            prefsAvailable = prefs != null,
+                            backgroundPlayEnabled = storedBackgroundPlay,
+                            autoPipEnabled = storedAutoPip,
+                            onBack = { navigateBack() },
+                            onBackgroundPlayChange = { checked ->
+                                lifecycleScope.launch {
+                                    try {
+                                        prefs?.setBackgroundPlayEnabled(checked)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                            onAutoPipChange = { checked ->
+                                lifecycleScope.launch {
+                                    try {
+                                        prefs?.setAutoPipEnabled(checked)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                        )
+                    }
+
+                    is SettingsRoute.About -> {
+                        com.flowlynx.browser.settings.AboutFlowlynxSettingsPage(
+                            isPrivate = workspace.isPrivate,
+                            appVersion = appVersion,
+                            initialWhatsNewExpanded = currentRoute.expandWhatsNew,
+                            openedFromUpgradePill = currentRoute.openedFromUpgradePill,
+                            showNonPlayUpdates = !isPlayStoreBuild,
+                            prefsAvailable = prefs != null,
+                            autoUpdateCheckEnabled = storedAutoUpdateCheck,
+                            updateStatus = settingsUpdateStatusState,
+                            onBack = { navigateBack() },
+                            onOpenMediaAndPlayback = { route = SettingsRoute.MediaAndPlayback },
+                            onCheckForUpdates = { triggerUpdateCheck(manual = true) },
+                            onAutoUpdateCheckChange = { checked ->
+                                lifecycleScope.launch {
+                                    try {
+                                        prefs?.setAutoUpdateCheckEnabled(checked)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
+                                }
                             },
                             onOpenUrl = { url ->
                                 command {
@@ -6100,7 +6246,14 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             residentPoolSummary = poolSummary,
                             onBack = { navigateBack() },
                             onOpenWorkspaces = {
-                                command { openWorkspaceManager(create = false, returnToOverview = false, returnToSettings = true) }
+                                command {
+                                    openWorkspaceManager(
+                                        create = false,
+                                        returnToOverview = false,
+                                        returnToSettings = true,
+                                        returnSettingsRoute = SettingsRoute.TabsAndWorkspaces,
+                                    )
+                                }
                             },
                             onWideTabLayoutModeChange = { nextMode ->
                                 val sanitized = AppPreferences.sanitizeWideTabLayoutMode(nextMode)
@@ -9666,6 +9819,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         startEditingId: java.util.UUID? = null,
         startCreatingPrivate: Boolean = false,
         returnToSettings: Boolean = false,
+        returnSettingsRoute: SettingsRoute = SettingsRoute.Root,
     ) {
         if (!browserActionsReady()) return
         // Mixed-sheet secure retention: any private row keeps FLAG_SECURE
@@ -9692,7 +9846,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 if ((returnToOverview || returnToSettings) && !replacingNavigationSurface && !savingTransientState && !isFinishing && !isDestroyed && !supportFragmentManager.isStateSaved &&
                     lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) window.decorView.post {
                     if (sheetRequestEpoch == returnEpoch && (visibleSheet() == null || visibleSheet() === sheet) && compactModalDepth == 0) {
-                        if (returnToSettings) showBrowserSettings() else onTabsClick()
+                        if (returnToSettings) showBrowserSettings(initialRoute = returnSettingsRoute) else onTabsClick()
                     }
                 }
             },

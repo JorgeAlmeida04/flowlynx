@@ -324,4 +324,27 @@
     <string name="media_action_next">Next</string>
     <string name="media_action_previous">Previous</string>
     <string name="media_chip_jump_cd">Jump to playing tab: %1$s</string>
+
+    <!-- v1.3.0 Media & Playback + About Flowlynx settings -->
+    <string name="setting_media_playback_section">Media &amp; Playback</string>
+    <string name="setting_hub_media_summary">Background play, Auto-PiP &amp; lock-screen controls</string>
+    <string name="setting_background_play_title">Background play</string>
+    <string name="setting_background_play_summary">Keep videos and audio playing when you switch apps or lock your screen</string>
+    <string name="setting_auto_pip_title">Auto-PiP in fullscreen</string>
+    <string name="setting_auto_pip_summary">Enter Picture-in-Picture automatically when swiping home from a fullscreen video</string>
+    <string name="setting_media_privacy_note">Private Tabs are strictly redacted: lock-screen controls, notifications, and the media chip never show private video titles, channels, or thumbnails.</string>
+    <string name="setting_about_flowlynx_title">About Flowlynx</string>
+    <string name="setting_hub_about_summary">Version %1$s · What\'s new &amp; app info</string>
+    <string name="setting_whats_new_title">What\'s new</string>
+    <string name="setting_whats_new_subtitle">Offline release highlights</string>
+    <string name="setting_whats_new_media_shortcut">Open Media &amp; Playback settings</string>
+    <string name="setting_updates_section">Updates</string>
+    <string name="setting_check_updates_title">Check for updates</string>
+    <string name="setting_check_updates_idle">Checks official GitHub Releases</string>
+    <string name="setting_check_updates_checking">Checking GitHub Releases…</string>
+    <string name="setting_check_updates_uptodate">You\'re up to date (%1$s)</string>
+    <string name="setting_check_updates_available">%1$s available — tap to open GitHub Releases</string>
+    <string name="setting_check_updates_failed">Could not reach GitHub. Tap to retry.</string>
+    <string name="setting_auto_update_check_title">Automatic update checks</string>
+    <string name="setting_auto_update_check_summary">Checks GitHub Releases up to twice daily while using Flowlynx</string>
 </resources>

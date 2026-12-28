@@ -1,5 +1,6 @@
 package com.flowlynx.browser.settings
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -20,12 +21,17 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -53,6 +59,7 @@ import com.flowlynx.browser.panels.ExpressiveSectionLabel
 import com.flowlynx.browser.panels.ExpressiveSegmentedPills
 import com.flowlynx.browser.panels.ExpressiveSwitchRow
 import com.flowlynx.browser.panels.ExpressiveTonalCard
+import com.flowlynx.browser.release.ReleaseNotesPolicy
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.toolbar.CompactHandle
 import com.flowlynx.browser.toolbar.ZenSidebarPolicy
@@ -62,10 +69,10 @@ import kotlin.math.roundToInt
 /**
  * Material 3 Expressive Settings hub.
  *
- * Organizes all backed Flowlynx preferences into four clear category hubs
- * (`Appearance`, `Navigation & Controls`, `Search & Links`, `Tabs & Workspaces`),
- * a direct `Clear browsing data` row, and the `primaryContainer` `About` card.
- * Zero mockup controls or redundant wrappers.
+ * Organizes all backed Flowlynx preferences into clear category hubs
+ * (`Appearance`, `Navigation & Controls`, `Search & Links`, `Media & Playback`,
+ * `Tabs & Workspaces`), a direct `Clear browsing data` row, and the promoted
+ * `About Flowlynx` sub-page row. Zero mockup controls or redundant wrappers.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -76,9 +83,11 @@ fun SettingsPanel(
     onOpenAppearance: () -> Unit,
     onOpenNavigationControls: () -> Unit,
     onOpenSearchAndLinks: () -> Unit,
+    onOpenMediaAndPlayback: () -> Unit,
     onOpenTabsAndWorkspaces: () -> Unit,
     onOpenClearBrowsingData: () -> Unit,
-    onOpenUrl: (String) -> Unit = {},
+    onOpenAbout: () -> Unit,
+    updateAvailableTag: String? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -96,7 +105,7 @@ fun SettingsPanel(
                 backTestTag = "settings-back-button",
             )
 
-            // 4 scannable category hubs
+            // Scannable category hubs
             ExpressiveTonalCard(
                 modifier = Modifier.testTag("settings-card-hub"),
                 cornerRadius = 26.dp,
@@ -127,6 +136,14 @@ fun SettingsPanel(
                 )
                 ExpressiveCardDivider()
                 SettingsHubCategoryRow(
+                    icon = FlowlynxIcons.MusicNote,
+                    title = stringResource(R.string.setting_media_playback_section),
+                    summary = stringResource(R.string.setting_hub_media_summary),
+                    onClick = onOpenMediaAndPlayback,
+                    modifier = Modifier.testTag("settings-hub-media"),
+                )
+                ExpressiveCardDivider()
+                SettingsHubCategoryRow(
                     icon = FlowlynxIcons.FolderOpen,
                     title = stringResource(R.string.setting_tabs_memory_section),
                     summary = stringResource(R.string.setting_hub_tabs_summary),
@@ -152,62 +169,397 @@ fun SettingsPanel(
                 )
             }
 
-            // About (primaryContainer V4 hero card)
-            ExpressiveSectionLabel(stringResource(R.string.setting_about_section))
+            // Promoted About Flowlynx hub row
             ExpressiveTonalCard(
                 modifier = Modifier.testTag("settings-card-about"),
                 cornerRadius = 26.dp,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                verticalSpacing = 4.dp,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = "Flowlynx",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.weight(1f),
-                    )
-                    ExpressiveMonoBadge(
-                        text = "v${appVersion.ifBlank { "1.0" }}",
-                        highlighted = false,
-                    )
-                }
-                Text(
-                    text = "Workspace-first Android browser powered by Mozilla GeckoView.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                SettingsHubCategoryRow(
+                    icon = FlowlynxIcons.AutoAwesome,
+                    title = stringResource(R.string.setting_about_flowlynx_title),
+                    summary = if (!updateAvailableTag.isNullOrBlank()) {
+                        stringResource(R.string.setting_check_updates_available, updateAvailableTag)
+                    } else {
+                        stringResource(R.string.setting_hub_about_summary, appVersion.ifBlank { "1.0" })
+                    },
+                    onClick = onOpenAbout,
+                    modifier = Modifier.testTag("settings-hub-about"),
                 )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            }
+        }
+}
+
+sealed interface SettingsUpdateStatus {
+    data object Idle : SettingsUpdateStatus
+    data object Checking : SettingsUpdateStatus
+    data class UpToDate(val latestTag: String) : SettingsUpdateStatus
+    data class UpdateAvailable(val latestTag: String, val releaseUrl: String) : SettingsUpdateStatus
+    data object Failed : SettingsUpdateStatus
+}
+
+/** Category sub-page: Media & Playback (Background Play, Auto-PiP, privacy redaction note). */
+@Composable
+fun MediaPlaybackSettingsPage(
+    isPrivate: Boolean,
+    prefsAvailable: Boolean,
+    backgroundPlayEnabled: Boolean,
+    autoPipEnabled: Boolean,
+    onBack: () -> Unit,
+    onBackgroundPlayChange: (Boolean) -> Unit,
+    onAutoPipChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("settings-media-playback-page"),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        ExpressivePanelHeader(
+            title = stringResource(R.string.setting_media_playback_section),
+            subtitle = stringResource(R.string.setting_hub_media_summary),
+            isPrivate = isPrivate,
+            onBack = onBack,
+            backContentDescription = "Back to Settings",
+            backTestTag = "settings-back-button",
+        )
+        ExpressiveTonalCard(
+            modifier = Modifier.testTag("settings-card-media-toggles"),
+            cornerRadius = 26.dp,
+            verticalSpacing = 6.dp,
+        ) {
+            ExpressiveSwitchRow(
+                title = stringResource(R.string.setting_background_play_title),
+                summary = stringResource(R.string.setting_background_play_summary),
+                checked = backgroundPlayEnabled,
+                enabled = prefsAvailable,
+                onCheckedChange = onBackgroundPlayChange,
+                badge = if (backgroundPlayEnabled) "ON" else "OFF",
+                modifier = Modifier.testTag("settings-background-play-switch"),
+            )
+            ExpressiveCardDivider()
+            ExpressiveSwitchRow(
+                title = stringResource(R.string.setting_auto_pip_title),
+                summary = stringResource(R.string.setting_auto_pip_summary),
+                checked = autoPipEnabled,
+                enabled = prefsAvailable,
+                onCheckedChange = onAutoPipChange,
+                badge = if (autoPipEnabled) "ON" else "OFF",
+                modifier = Modifier.testTag("settings-auto-pip-switch"),
+            )
+        }
+        ExpressiveTonalCard(
+            modifier = Modifier.testTag("settings-card-media-privacy-note"),
+            cornerRadius = 24.dp,
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            verticalSpacing = 6.dp,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = FlowlynxIcons.ShieldLock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = stringResource(R.string.setting_media_privacy_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+/** Promoted About Flowlynx sub-page: crest, offline What's new dropdown, and Play-safe Updates. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AboutFlowlynxSettingsPage(
+    isPrivate: Boolean,
+    appVersion: String,
+    initialWhatsNewExpanded: Boolean,
+    openedFromUpgradePill: Boolean,
+    showNonPlayUpdates: Boolean,
+    prefsAvailable: Boolean,
+    autoUpdateCheckEnabled: Boolean,
+    updateStatus: SettingsUpdateStatus,
+    onBack: () -> Unit,
+    onOpenMediaAndPlayback: () -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onAutoUpdateCheckChange: (Boolean) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var whatsNewExpanded by remember(initialWhatsNewExpanded) {
+        mutableStateOf(initialWhatsNewExpanded)
+    }
+    val releaseEntries = remember(showNonPlayUpdates) {
+        ReleaseNotesPolicy.entries(isPlayStoreInstall = !showNonPlayUpdates)
+    }
+    val defaultIconSpec = remember { AppIconPolicy.specFor(AppIconPolicy.ICON_DEFAULT) }
+    val previewDark = isSystemInDarkTheme()
+    val crestGrad = (if (previewDark) defaultIconSpec.darkGradientArgb else defaultIconSpec.standardGradientArgb)
+        .map { Color(it) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("settings-about-page"),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        ExpressivePanelHeader(
+            title = stringResource(R.string.setting_about_flowlynx_title),
+            subtitle = "v${appVersion.ifBlank { "1.0" }}",
+            isPrivate = isPrivate,
+            onBack = onBack,
+            backContentDescription = if (openedFromUpgradePill) "Close About" else "Back to Settings",
+            backTestTag = "settings-back-button",
+        )
+
+        // Hero crest card
+        ExpressiveTonalCard(
+            modifier = Modifier.testTag("settings-about-hero"),
+            cornerRadius = 26.dp,
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            verticalSpacing = 12.dp,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(58.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Brush.linearGradient(crestGrad)),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    ExpressiveMonoBadge(text = "GeckoView", highlighted = false)
-                    ExpressiveMonoBadge(text = "M3 Expressive", highlighted = false)
-                    ExpressiveMonoBadge(text = "MIT License", highlighted = false)
+                    Image(
+                        painter = painterResource(defaultIconSpec.foregroundRes),
+                        contentDescription = "Flowlynx",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.requiredSize(82.dp),
+                    )
                 }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    AboutLinkPill(
-                        label = stringResource(R.string.setting_about_privacy),
-                        onClick = { onOpenUrl(ABOUT_PRIVACY_URL) },
-                    )
-                    AboutLinkPill(
-                        label = stringResource(R.string.setting_about_notices),
-                        onClick = { onOpenUrl(ABOUT_NOTICES_URL) },
-                    )
-                    AboutLinkPill(
-                        label = stringResource(R.string.setting_about_issues),
-                        onClick = { onOpenUrl(ABOUT_ISSUES_URL) },
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Flowlynx",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        ExpressiveMonoBadge(
+                            text = "v${appVersion.ifBlank { "1.0" }}",
+                            highlighted = false,
+                        )
+                    }
+                    Text(
+                        text = "Workspace-first Android browser powered by Mozilla GeckoView.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.9f),
                     )
                 }
             }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ExpressiveMonoBadge(text = "GeckoView", highlighted = false)
+                ExpressiveMonoBadge(text = "M3 Expressive", highlighted = false)
+                ExpressiveMonoBadge(text = "MIT License", highlighted = false)
+            }
         }
+
+        // Expandable offline What's new dropdown
+        ExpressiveTonalCard(
+            modifier = Modifier.testTag("settings-whats-new-card"),
+            cornerRadius = 26.dp,
+            verticalSpacing = 10.dp,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(role = Role.Button) { whatsNewExpanded = !whatsNewExpanded }
+                    .testTag("settings-whats-new-toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    modifier = Modifier.size(38.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = FlowlynxIcons.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.setting_whats_new_title),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = stringResource(R.string.setting_whats_new_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    imageVector = if (whatsNewExpanded) FlowlynxIcons.ExpandLess else FlowlynxIcons.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+
+            AnimatedVisibility(visible = whatsNewExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings-whats-new-content"),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    releaseEntries.forEachIndexed { idx, entry ->
+                        if (idx > 0) ExpressiveCardDivider()
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ExpressiveMonoBadge(
+                                    text = "v${entry.versionName}",
+                                    highlighted = idx == 0,
+                                )
+                                Text(
+                                    text = entry.headline,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            entry.highlights.forEach { bullet ->
+                                Text(
+                                    text = "• $bullet",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (entry.hasMediaSettingsShortcut) {
+                                FilledTonalButton(
+                                    onClick = onOpenMediaAndPlayback,
+                                    modifier = Modifier
+                                        .padding(top = 4.dp)
+                                        .testTag("settings-whats-new-media-shortcut"),
+                                ) {
+                                    Text(stringResource(R.string.setting_whats_new_media_shortcut))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Play-safe non-Play Updates card (completely hidden on Google Play Store installs)
+        if (showNonPlayUpdates) {
+            ExpressiveSectionLabel(stringResource(R.string.setting_updates_section))
+            ExpressiveTonalCard(
+                modifier = Modifier.testTag("settings-updates-card"),
+                cornerRadius = 26.dp,
+                verticalSpacing = 6.dp,
+            ) {
+                val updateSummary = when (updateStatus) {
+                    SettingsUpdateStatus.Idle -> stringResource(R.string.setting_check_updates_idle)
+                    SettingsUpdateStatus.Checking -> stringResource(R.string.setting_check_updates_checking)
+                    is SettingsUpdateStatus.UpToDate ->
+                        stringResource(R.string.setting_check_updates_uptodate, "v${appVersion.ifBlank { "1.0" }}")
+                    is SettingsUpdateStatus.UpdateAvailable ->
+                        stringResource(R.string.setting_check_updates_available, updateStatus.latestTag)
+                    SettingsUpdateStatus.Failed -> stringResource(R.string.setting_check_updates_failed)
+                }
+                val updateBadge = when (updateStatus) {
+                    SettingsUpdateStatus.Idle -> "Check"
+                    SettingsUpdateStatus.Checking -> "…"
+                    is SettingsUpdateStatus.UpToDate -> "Current"
+                    is SettingsUpdateStatus.UpdateAvailable -> updateStatus.latestTag
+                    SettingsUpdateStatus.Failed -> "Retry"
+                }
+                ExpressiveActionRow(
+                    title = stringResource(R.string.setting_check_updates_title),
+                    summary = updateSummary,
+                    valueBadge = updateBadge,
+                    enabled = updateStatus !is SettingsUpdateStatus.Checking,
+                    onClick = {
+                        if (updateStatus is SettingsUpdateStatus.UpdateAvailable) {
+                            onOpenUrl(updateStatus.releaseUrl)
+                        } else {
+                            onCheckForUpdates()
+                        }
+                    },
+                    modifier = Modifier.testTag("settings-check-updates-row"),
+                )
+                ExpressiveCardDivider()
+                ExpressiveSwitchRow(
+                    title = stringResource(R.string.setting_auto_update_check_title),
+                    summary = stringResource(R.string.setting_auto_update_check_summary),
+                    checked = autoUpdateCheckEnabled,
+                    enabled = prefsAvailable,
+                    onCheckedChange = onAutoUpdateCheckChange,
+                    badge = if (autoUpdateCheckEnabled) "ON" else "OFF",
+                    modifier = Modifier.testTag("settings-auto-update-switch"),
+                )
+            }
+        }
+
+        // Legal & repo links
+        ExpressiveTonalCard(
+            modifier = Modifier.testTag("settings-about-links"),
+            cornerRadius = 24.dp,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            verticalSpacing = 8.dp,
+        ) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AboutLinkPill(
+                    label = stringResource(R.string.setting_about_privacy),
+                    onClick = { onOpenUrl(ABOUT_PRIVACY_URL) },
+                )
+                AboutLinkPill(
+                    label = stringResource(R.string.setting_about_notices),
+                    onClick = { onOpenUrl(ABOUT_NOTICES_URL) },
+                )
+                AboutLinkPill(
+                    label = stringResource(R.string.setting_about_issues),
+                    onClick = { onOpenUrl(ABOUT_ISSUES_URL) },
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -603,7 +955,7 @@ private fun AboutLinkPill(
     Box(
         modifier = Modifier
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
@@ -611,7 +963,7 @@ private fun AboutLinkPill(
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
         )
     }
