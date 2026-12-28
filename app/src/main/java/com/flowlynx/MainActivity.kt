@@ -379,6 +379,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 if (!isFinishing && !isDestroyed) {
                     updatePictureInPictureParams()
                     refreshActiveMediaChip()
+                    refreshUpgradeBubblePill()
                 }
             }
         },
@@ -2074,6 +2075,121 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         com.flowlynx.browser.settings.SettingsUpdateStatus.Idle,
     )
     private var updateCheckJob: kotlinx.coroutines.Job? = null
+    private var autoUpdateCheckAttemptedThisSession: Boolean = false
+    private var dismissedUpdateTagThisSession: String? = null
+    private var upgradeBubblePillView: ComposeView? = null
+    private var upgradeBubblePillModelState by mutableStateOf<com.flowlynx.browser.release.UpgradeBannerPolicy.BubblePillModel?>(null)
+
+    private fun maybeScheduleAutoUpdateCheck() {
+        if (isPlayStoreBuild || autoUpdateCheckAttemptedThisSession || !::coordinator.isInitialized) return
+        val prefs = coordinator.appPreferences ?: return
+        autoUpdateCheckAttemptedThisSession = true
+        lifecycleScope.launch {
+            val snapshot = runCatching { prefs.readRawPreferencesSnapshot() }.getOrNull() ?: return@launch
+            val autoEnabled = AppPreferences.resolveAutoUpdateCheckEnabled(
+                snapshot[AppPreferences.AUTO_UPDATE_CHECK_ENABLED],
+            )
+            val lastCheckMs = AppPreferences.sanitizeEpochMs(
+                snapshot[AppPreferences.LAST_UPDATE_CHECK_EPOCH_MS],
+            )
+            val installer = com.flowlynx.browser.release.GitHubReleaseChecker.detectInstallerPackageName(applicationContext)
+            if (com.flowlynx.browser.release.UpdateCheckPolicy.shouldRunAutoUpdateCheck(
+                    installerPackageName = installer,
+                    autoCheckEnabled = autoEnabled,
+                    lastCheckEpochMs = lastCheckMs,
+                    nowEpochMs = System.currentTimeMillis(),
+                )
+            ) {
+                triggerUpdateCheck(manual = false)
+            }
+        }
+    }
+
+    private fun refreshUpgradeBubblePill() {
+        if (isFinishing || isDestroyed || !::coordinator.isInitialized || !coordinator.isStartupReady) {
+            upgradeBubblePillModelState = null
+            upgradeBubblePillView?.visibility = View.GONE
+            return
+        }
+        val avail = settingsUpdateStatusState as? com.flowlynx.browser.settings.SettingsUpdateStatus.UpdateAvailable
+        val suppressed = isInPictureInPictureMode ||
+            contentFullscreen ||
+            tabOverviewOverlay?.isVisible == true ||
+            visibleSheet() != null ||
+            fastSetupCompose != null ||
+            urlEditorExpanded ||
+            activeMediaChipModelState != null
+        val nextModel = com.flowlynx.browser.release.UpgradeBannerPolicy.resolveVisiblePill(
+            showUpgradePill = coordinator.showWhatsNewUpgradePill,
+            currentVersionName = currentAppVersionName(),
+            isPlayStoreInstall = isPlayStoreBuild,
+            isOnStartPage = emptyCanvasTitle != null,
+            availableUpdateTag = avail?.latestTag,
+            availableUpdateUrl = avail?.releaseUrl,
+            dismissedUpdateTag = dismissedUpdateTagThisSession,
+            isSuppressed = suppressed,
+        )
+        upgradeBubblePillModelState = nextModel
+        if (nextModel != null) {
+            ensureUpgradeBubblePillView().visibility = View.VISIBLE
+        } else {
+            upgradeBubblePillView?.visibility = View.GONE
+        }
+    }
+
+    private fun ensureUpgradeBubblePillView(): ComposeView {
+        upgradeBubblePillView?.let { return it }
+        val root = findViewById<android.widget.FrameLayout>(R.id.root_horizontal)
+        val view = ComposeView(this).apply {
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+            setBrowserContent {
+                com.flowlynx.browser.release.UpgradeBubblePillOverlay(
+                    model = upgradeBubblePillModelState,
+                    onTap = { pill ->
+                        when (pill) {
+                            is com.flowlynx.browser.release.UpgradeBannerPolicy.BubblePillModel.UpgradeWhatsNew -> {
+                                coordinator.dismissWhatsNewUpgradePill()
+                                refreshUpgradeBubblePill()
+                                showBrowserSettings(
+                                    initialRoute = SettingsRoute.About(
+                                        expandWhatsNew = true,
+                                        openedFromUpgradePill = true,
+                                    ),
+                                )
+                            }
+                            is com.flowlynx.browser.release.UpgradeBannerPolicy.BubblePillModel.UpdateAvailable -> {
+                                dismissedUpdateTagThisSession = pill.latestTag
+                                refreshUpgradeBubblePill()
+                                if (browserActionsReady() &&
+                                    coordinator.openUrlInNewTab(pill.releaseUrl, inBackground = false, openInPrivate = false) != null
+                                ) {
+                                    attachActiveSession()
+                                    refreshToolbar()
+                                }
+                            }
+                        }
+                    },
+                    onDismiss = { pill ->
+                        when (pill) {
+                            is com.flowlynx.browser.release.UpgradeBannerPolicy.BubblePillModel.UpgradeWhatsNew -> {
+                                coordinator.dismissWhatsNewUpgradePill()
+                            }
+                            is com.flowlynx.browser.release.UpgradeBannerPolicy.BubblePillModel.UpdateAvailable -> {
+                                dismissedUpdateTagThisSession = pill.latestTag
+                            }
+                        }
+                        refreshUpgradeBubblePill()
+                    },
+                )
+            }
+        }
+        root.addView(view)
+        upgradeBubblePillView = view
+        return view
+    }
 
     private fun currentAppVersionName(): String = try {
         packageManager.getPackageInfo(packageName, 0)?.versionName?.takeIf { it.isNotBlank() } ?: "1.0"
@@ -2109,6 +2225,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                         settingsUpdateStatusState
                     }
             }
+            refreshUpgradeBubblePill()
         }
     }
     private var wasInPictureInPictureMode: Boolean = false
@@ -2975,6 +3092,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     extraExpressiveRadii = composeExtraExpressiveRadii,
                     initialWorkspaceTheme = initialTheme,
                     wideTabSettingState = wideState,
+                    showNonPlayUpdates = !isPlayStoreBuild,
                     isSettingUp = fastSetupSettingUp,
                     onSkip = {
                         completeFastSetup(com.flowlynx.browser.onboarding.FastSetupPolicy.defaultSelections())
@@ -3032,6 +3150,26 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Exception) {
+                }
+                try {
+                    prefs?.setBackgroundPlayEnabled(selections.backgroundPlayEnabled)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+                try {
+                    prefs?.setAutoPipEnabled(selections.autoPipEnabled)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+                if (!isPlayStoreBuild) {
+                    try {
+                        prefs?.setAutoUpdateCheckEnabled(selections.autoUpdateCheckEnabled)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
                 }
                 if (selections.enableUblock) {
                     try {
@@ -3340,6 +3478,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             toolbarFragment.onExpandedChanged = {
                 urlEditorExpanded = it
                 refreshActiveMediaChip()
+                refreshUpgradeBubblePill()
             }
             urlEditorExpanded = toolbarFragment.isUrlExpanded()
         }
@@ -3354,6 +3493,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         refreshDefaultBrowserState()
         updatePictureInPictureParams()
         refreshActiveMediaChip()
+        refreshUpgradeBubblePill()
+        maybeScheduleAutoUpdateCheck()
         suppressSettingsRestoreOnNextStop = false
         val pendingSettingsRoute = restoreSettingsRouteOnResume
         if (pendingSettingsRoute != null && browserActionsReady() && visibleSheet() == null) {
@@ -3409,6 +3550,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             tabOverviewOverlay?.dismissImmediate()
             syncFullscreenPresentation()
             refreshActiveMediaChip()
+            refreshUpgradeBubblePill()
         } else {
             if (::geckoView.isInitialized) {
                 runCatching { geckoView.session?.sessionPictureInPicture?.setKeepActive(false) }
@@ -3428,6 +3570,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             syncFullscreenPresentation()
             updatePictureInPictureParams()
             refreshActiveMediaChip()
+            refreshUpgradeBubblePill()
         }
     }
 
@@ -3438,6 +3581,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             // otherwise mobile YouTube exits fullscreen and pauses playback.
             syncFullscreenPresentation()
             refreshActiveMediaChip()
+            refreshUpgradeBubblePill()
             return
         }
         val previousOrientation = lastAppliedOrientation
@@ -3687,6 +3831,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         activeMediaChipView?.disposeComposition()
         activeMediaChipView = null
         activeMediaChipModelState = null
+        upgradeBubblePillView?.disposeComposition()
+        upgradeBubblePillView = null
+        upgradeBubblePillModelState = null
         tabOverviewOverlay?.dismissImmediate()
         tabOverviewOverlay?.disposeComposition()
         tabOverviewOverlay = null
@@ -4286,6 +4433,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         toolbarFragment.updateNavigationEnabled(coordinator.canGoBack, coordinator.canGoForward)
         updatePictureInPictureParams()
         refreshActiveMediaChip()
+        refreshUpgradeBubblePill()
         refreshRecoveryUi()
         applyAdaptiveLayout()
     }
@@ -9039,6 +9187,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 updateSecureFlag()
                 updatePictureInPictureParams()
                 refreshActiveMediaChip()
+                refreshUpgradeBubblePill()
             },
         )
         overlay.view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES

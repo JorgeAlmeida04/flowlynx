@@ -89,6 +89,7 @@ fun FastSetupOverlay(
     extraExpressiveRadii: Boolean,
     initialWorkspaceTheme: String,
     wideTabSettingState: ZenSidebarPolicy.WideTabSettingState,
+    showNonPlayUpdates: Boolean,
     isSettingUp: Boolean,
     onSkip: () -> Unit,
     onFinish: (FastSetupPolicy.SetupSelections) -> Unit,
@@ -220,15 +221,32 @@ fun FastSetupOverlay(
                                         },
                                     )
 
-                                    FastSetupPolicy.Step.QUICK_SETUP -> QuickSetupStepContent(
+                                    FastSetupPolicy.Step.SEARCH_AND_UPDATES -> SearchAndUpdatesStepContent(
                                         selectedSearchUrl = selections.searchEngineUrl,
-                                        ublockEnabled = selections.enableUblock,
+                                        showNonPlayUpdates = showNonPlayUpdates,
+                                        autoUpdateCheckEnabled = selections.autoUpdateCheckEnabled,
                                         enabled = !isSettingUp,
                                         onSelectSearch = { nextSearch ->
                                             selections = selections.copy(searchEngineUrl = nextSearch)
                                         },
+                                        onAutoUpdateCheckChange = { nextAuto ->
+                                            selections = selections.copy(autoUpdateCheckEnabled = nextAuto)
+                                        },
+                                    )
+
+                                    FastSetupPolicy.Step.MEDIA_YOUTUBE -> MediaYouTubeStepContent(
+                                        ublockEnabled = selections.enableUblock,
+                                        backgroundPlayEnabled = selections.backgroundPlayEnabled,
+                                        autoPipEnabled = selections.autoPipEnabled,
+                                        enabled = !isSettingUp,
                                         onUblockChange = { nextUblock ->
                                             selections = selections.copy(enableUblock = nextUblock)
+                                        },
+                                        onBackgroundPlayChange = { nextBg ->
+                                            selections = selections.copy(backgroundPlayEnabled = nextBg)
+                                        },
+                                        onAutoPipChange = { nextPip ->
+                                            selections = selections.copy(autoPipEnabled = nextPip)
                                         },
                                     )
 
@@ -297,6 +315,31 @@ fun FastSetupOverlay(
                         }
                     }
                 }
+                if (isSettingUp) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("fast-setup-finishing-overlay"),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            FlowlynxAnimatedCrest(
+                                size = 96.dp,
+                                spinningFast = true,
+                            )
+                            Text(
+                                text = stringResource(R.string.fast_setup_setting_up),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -317,17 +360,31 @@ private fun WelcomeStepContent(
         null
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = stringResource(R.string.fast_setup_welcome_title),
-            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.onSurface,
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        FlowlynxAnimatedCrest(
+            size = 72.dp,
+            spinningFast = false,
+            modifier = Modifier.testTag("fast-setup-animated-crest"),
         )
-        Text(
-            text = stringResource(R.string.fast_setup_welcome_subtitle),
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.fast_setup_welcome_title),
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = stringResource(R.string.fast_setup_welcome_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 
     // Ultra-brief 2-feature overview: Floating Bubble + Workspaces
@@ -433,12 +490,13 @@ private fun WelcomeStepContent(
 }
 
 @Composable
-private fun QuickSetupStepContent(
+private fun SearchAndUpdatesStepContent(
     selectedSearchUrl: String,
-    ublockEnabled: Boolean,
+    showNonPlayUpdates: Boolean,
+    autoUpdateCheckEnabled: Boolean,
     enabled: Boolean,
     onSelectSearch: (String) -> Unit,
-    onUblockChange: (Boolean) -> Unit,
+    onAutoUpdateCheckChange: (Boolean) -> Unit,
 ) {
     val searchOptions = listOf(
         Triple(AppPreferences.SEARCH_DUCKDUCKGO, "DuckDuckGo", stringResource(R.string.fast_setup_search_ddg_note)),
@@ -448,12 +506,16 @@ private fun QuickSetupStepContent(
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            text = stringResource(R.string.fast_setup_essentials_title),
+            text = stringResource(
+                if (showNonPlayUpdates) R.string.fast_setup_search_updates_title else R.string.fast_setup_search_title,
+            ),
             style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
             color = MaterialTheme.colorScheme.onSurface,
         )
         Text(
-            text = stringResource(R.string.fast_setup_essentials_subtitle),
+            text = stringResource(
+                if (showNonPlayUpdates) R.string.fast_setup_search_updates_subtitle else R.string.fast_setup_search_only_subtitle,
+            ),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -536,11 +598,54 @@ private fun QuickSetupStepContent(
         }
     }
 
-    // uBlock Origin card with Extensions puzzle-icon cue
+    // Play-safe non-Play automatic update checks toggle (completely hidden on Play Store)
+    if (showNonPlayUpdates) {
+        ExpressiveTonalCard(
+            modifier = Modifier.testTag("fast-setup-updates-card"),
+            cornerRadius = 26.dp,
+            verticalSpacing = 8.dp,
+        ) {
+            ExpressiveSwitchRow(
+                title = stringResource(R.string.setting_auto_update_check_title),
+                summary = stringResource(R.string.setting_auto_update_check_summary),
+                checked = autoUpdateCheckEnabled,
+                enabled = enabled,
+                onCheckedChange = onAutoUpdateCheckChange,
+                badge = if (autoUpdateCheckEnabled) "ON" else "OFF",
+                modifier = Modifier.testTag("fast-setup-auto-update-switch"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MediaYouTubeStepContent(
+    ublockEnabled: Boolean,
+    backgroundPlayEnabled: Boolean,
+    autoPipEnabled: Boolean,
+    enabled: Boolean,
+    onUblockChange: (Boolean) -> Unit,
+    onBackgroundPlayChange: (Boolean) -> Unit,
+    onAutoPipChange: (Boolean) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = stringResource(R.string.fast_setup_media_title),
+            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = stringResource(R.string.fast_setup_media_subtitle),
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    // Ad-Free YouTube & Media Powerhouse trio
     ExpressiveTonalCard(
-        modifier = Modifier.testTag("fast-setup-ublock-card"),
+        modifier = Modifier.testTag("fast-setup-media-card"),
         cornerRadius = 26.dp,
-        verticalSpacing = 10.dp,
+        verticalSpacing = 8.dp,
     ) {
         ExpressiveSwitchRow(
             title = stringResource(R.string.fast_setup_ublock_title),
@@ -550,6 +655,26 @@ private fun QuickSetupStepContent(
             onCheckedChange = onUblockChange,
             badge = if (ublockEnabled) "ON" else "OFF",
             modifier = Modifier.testTag("fast-setup-ublock-switch"),
+        )
+        ExpressiveCardDivider()
+        ExpressiveSwitchRow(
+            title = stringResource(R.string.setting_background_play_title),
+            summary = stringResource(R.string.setting_background_play_summary),
+            checked = backgroundPlayEnabled,
+            enabled = enabled,
+            onCheckedChange = onBackgroundPlayChange,
+            badge = if (backgroundPlayEnabled) "ON" else "OFF",
+            modifier = Modifier.testTag("fast-setup-background-play-switch"),
+        )
+        ExpressiveCardDivider()
+        ExpressiveSwitchRow(
+            title = stringResource(R.string.setting_auto_pip_title),
+            summary = stringResource(R.string.setting_auto_pip_summary),
+            checked = autoPipEnabled,
+            enabled = enabled,
+            onCheckedChange = onAutoPipChange,
+            badge = if (autoPipEnabled) "ON" else "OFF",
+            modifier = Modifier.testTag("fast-setup-auto-pip-switch"),
         )
         ExpressiveCardDivider()
         Row(

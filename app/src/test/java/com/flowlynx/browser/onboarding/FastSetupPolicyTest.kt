@@ -56,18 +56,29 @@ class FastSetupPolicyTest {
     }
 
     @Test
-    fun stepsForDevice_skipsTabManagerOnlyOnSlabPhones() {
+    fun stepsForDevice_usesReorganizedThreeAndFourStepFlow() {
         val phoneSteps = FastSetupPolicy.stepsForDevice(
             ZenSidebarPolicy.WideTabSettingState.DISABLED_SLAB_PHONE,
         )
         assertEquals(
-            listOf(FastSetupPolicy.Step.WELCOME, FastSetupPolicy.Step.QUICK_SETUP),
+            listOf(
+                FastSetupPolicy.Step.WELCOME,
+                FastSetupPolicy.Step.SEARCH_AND_UPDATES,
+                FastSetupPolicy.Step.MEDIA_YOUTUBE,
+            ),
             phoneSteps,
         )
         assertNull(FastSetupPolicy.previousStep(phoneSteps, FastSetupPolicy.Step.WELCOME))
-        assertEquals(FastSetupPolicy.Step.QUICK_SETUP, FastSetupPolicy.nextStep(phoneSteps, FastSetupPolicy.Step.WELCOME))
-        assertTrue(FastSetupPolicy.isLastStep(phoneSteps, FastSetupPolicy.Step.QUICK_SETUP))
-        assertNull(FastSetupPolicy.nextStep(phoneSteps, FastSetupPolicy.Step.QUICK_SETUP))
+        assertEquals(
+            FastSetupPolicy.Step.SEARCH_AND_UPDATES,
+            FastSetupPolicy.nextStep(phoneSteps, FastSetupPolicy.Step.WELCOME),
+        )
+        assertEquals(
+            FastSetupPolicy.Step.MEDIA_YOUTUBE,
+            FastSetupPolicy.nextStep(phoneSteps, FastSetupPolicy.Step.SEARCH_AND_UPDATES),
+        )
+        assertTrue(FastSetupPolicy.isLastStep(phoneSteps, FastSetupPolicy.Step.MEDIA_YOUTUBE))
+        assertNull(FastSetupPolicy.nextStep(phoneSteps, FastSetupPolicy.Step.MEDIA_YOUTUBE))
 
         val tabletSteps = FastSetupPolicy.stepsForDevice(
             ZenSidebarPolicy.WideTabSettingState.ACTIVE_LARGE_SCREEN,
@@ -77,22 +88,32 @@ class FastSetupPolicyTest {
         )
         val expectedWide = listOf(
             FastSetupPolicy.Step.WELCOME,
-            FastSetupPolicy.Step.QUICK_SETUP,
+            FastSetupPolicy.Step.SEARCH_AND_UPDATES,
+            FastSetupPolicy.Step.MEDIA_YOUTUBE,
             FastSetupPolicy.Step.TAB_MANAGER,
         )
         assertEquals(expectedWide, tabletSteps)
         assertEquals(expectedWide, foldableSteps)
-        assertEquals(FastSetupPolicy.Step.TAB_MANAGER, FastSetupPolicy.nextStep(tabletSteps, FastSetupPolicy.Step.QUICK_SETUP))
-        assertEquals(FastSetupPolicy.Step.QUICK_SETUP, FastSetupPolicy.previousStep(tabletSteps, FastSetupPolicy.Step.TAB_MANAGER))
+        assertEquals(
+            FastSetupPolicy.Step.TAB_MANAGER,
+            FastSetupPolicy.nextStep(tabletSteps, FastSetupPolicy.Step.MEDIA_YOUTUBE),
+        )
+        assertEquals(
+            FastSetupPolicy.Step.MEDIA_YOUTUBE,
+            FastSetupPolicy.previousStep(tabletSteps, FastSetupPolicy.Step.TAB_MANAGER),
+        )
         assertTrue(FastSetupPolicy.isLastStep(tabletSteps, FastSetupPolicy.Step.TAB_MANAGER))
     }
 
     @Test
-    fun defaultSelectionsAndSettingUpTransition_honorUblockChoice() {
+    fun defaultSelectionsAndSettingUpTransition_enableMediaYouTubeTrioAndAutoUpdate() {
         val defaults = FastSetupPolicy.defaultSelections()
         assertEquals(WorkspaceTheme.INDIGO_BLOOM.key, defaults.workspaceTheme)
         assertEquals(AppPreferences.DEFAULT_SEARCH_ENGINE_URL_VALUE, defaults.searchEngineUrl)
         assertTrue(defaults.enableUblock)
+        assertTrue(defaults.backgroundPlayEnabled)
+        assertTrue(defaults.autoPipEnabled)
+        assertTrue(defaults.autoUpdateCheckEnabled)
         assertEquals(AppPreferences.DEFAULT_WIDE_TAB_LAYOUT_MODE, defaults.wideTabLayoutMode)
         assertTrue(FastSetupPolicy.shouldShowSettingUpTransition(defaults))
 
