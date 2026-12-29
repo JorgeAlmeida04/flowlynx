@@ -10,6 +10,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,8 +21,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,16 +34,20 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.flowlynx.browser.panels.ExpressivePanelEntry
-import com.flowlynx.browser.panels.ExpressivePanelHeader
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.toolbar.SafeChromeOverlay
 import com.flowlynx.browser.workspaces.WorkspaceTheme
+import com.flowlynx.ui.theme.FlowlynxIcons
 import com.flowlynx.ui.theme.Flowlynx_Theme
 import com.flowlynx.ui.theme.LocalFlowlynxRadii
+import com.flowlynx.ui.theme.OutfitFontFamily
+import com.flowlynx.ui.theme.PrivateModeBadge
 import com.flowlynx.ui.theme.resolveDarkTheme
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -163,14 +170,40 @@ class ExtensionPopupSheet(
                                         ) {}
                                     }
 
-                                    ExpressivePanelHeader(
-                                        title = popupTitle,
-                                        isPrivate = isPrivate,
-                                        onBack = { dismissAllowingStateLoss() },
-                                        backGlyph = "×",
-                                        backContentDescription = closeLabel,
-                                        backTestTag = "extension-popup-header-close",
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text(
+                                            text = popupTitle,
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontFamily = OutfitFontFamily,
+                                                fontWeight = FontWeight.ExtraBold,
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (isPrivate) {
+                                            PrivateModeBadge()
+                                        }
+                                        Surface(
+                                            onClick = { dismissAllowingStateLoss() },
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .testTag("extension-popup-header-close")
+                                                .semantics { contentDescription = closeLabel },
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            contentColor = MaterialTheme.colorScheme.onSurface,
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(FlowlynxIcons.Close, null, Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
 
                                     Surface(
                                         modifier = Modifier
