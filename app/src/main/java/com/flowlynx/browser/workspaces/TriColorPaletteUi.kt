@@ -691,10 +691,10 @@ private fun LiveMiniBrowserPreview(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Icon(
-                                imageVector = FlowlynxIcons.workspaceIcon(workspaceIconToken, isPrivate = false),
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp),
+                            com.flowlynx.ui.theme.WorkspaceGlyph(
+                                token = workspaceIconToken,
+                                isPrivate = false,
+                                size = 14.dp,
                             )
                             Text(
                                 text = workspaceName,

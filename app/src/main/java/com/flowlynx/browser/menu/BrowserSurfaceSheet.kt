@@ -803,10 +803,10 @@ fun PageScopedMenu(
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = FlowlynxIcons.workspaceIcon(workspaceEmoji, isPrivate),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
+                    com.flowlynx.ui.theme.WorkspaceGlyph(
+                        token = workspaceEmoji,
+                        isPrivate = isPrivate,
+                        size = 18.dp,
                     )
                 }
             }
