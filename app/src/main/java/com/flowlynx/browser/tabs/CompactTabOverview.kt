@@ -508,10 +508,10 @@ fun CompactTabOverview(
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = FlowlynxIcons.workspaceIcon(activeWsEmoji, isPrivate),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(21.dp),
+                                com.flowlynx.ui.theme.WorkspaceGlyph(
+                                    token = activeWsEmoji,
+                                    isPrivate = isPrivate,
+                                    size = 21.dp,
                                 )
                             }
                         }
@@ -1777,10 +1777,10 @@ fun CompactTabOverview(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                                     ) {
-                                        Icon(
-                                            imageVector = FlowlynxIcons.workspaceIcon(ws.emoji, ws.isPrivate),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
+                                        com.flowlynx.ui.theme.WorkspaceGlyph(
+                                            token = ws.emoji,
+                                            isPrivate = ws.isPrivate,
+                                            size = 16.dp,
                                         )
                                         Text(
                                             text = ws.name,

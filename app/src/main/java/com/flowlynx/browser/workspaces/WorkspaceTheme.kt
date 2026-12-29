@@ -46,7 +46,7 @@ object WorkspaceTheme {
     const val MIN_LARGE_CONTRAST: Double = 3.0
 
     /**
-     * Complete 17-role opaque Material 3 Expressive tonal surface token set.
+     * Complete opaque Material 3 Expressive tonal surface token set.
      * Every color is an opaque ARGB int (`alpha == 0xFF`) with zero blur.
      */
     data class TonalSurfaceTokens(
@@ -67,14 +67,22 @@ object WorkspaceTheme {
         val onSurface: Int,
         val onSurfaceVariant: Int,
         val outlineVariant: Int,
+        val secondary: Int = primary,
+        val onSecondary: Int = onPrimary,
+        val tertiary: Int = onTertiaryContainer,
+        val onTertiary: Int = tertiaryContainer,
     ) {
         fun allArgbValues(): List<Int> = listOf(
             primary,
             onPrimary,
             primaryContainer,
             onPrimaryContainer,
+            secondary,
+            onSecondary,
             secondaryContainer,
             onSecondaryContainer,
+            tertiary,
+            onTertiary,
             tertiaryContainer,
             onTertiaryContainer,
             surface,
@@ -88,6 +96,24 @@ object WorkspaceTheme {
             outlineVariant,
         )
     }
+
+    /** Pixel-style 3-slice swatch colors: top half (Primary), bottom-left (Secondary), bottom-right (Tertiary). */
+    data class TriSliceColors(
+        val primarySlice: Int,
+        val secondarySlice: Int,
+        val tertiarySlice: Int,
+    )
+
+    /** Backward-compatible 3-layer Material 3 custom palette spec serialized as `tri:#RRGGBB,#RRGGBB,#RRGGBB`. */
+    data class TriColorSpec(
+        val primaryHex: String,
+        val secondaryHex: String,
+        val tertiaryHex: String,
+    ) {
+        fun encode(): String = formatTriColor(primaryHex, secondaryHex, tertiaryHex)
+    }
+
+    const val TRI_COLOR_PREFIX: String = "tri:"
 
     /** Curated V4 expressive palette keyed by its uppercase light-primary `#RRGGBB`. */
     data class ExpressivePalette(
@@ -420,9 +446,74 @@ object WorkspaceTheme {
 
     fun isValidHex(raw: String?): Boolean = normalizeHex(raw) != null
 
-    /** `system` for inherited/blank, uppercase hex for valid tints, `system` fallback otherwise. */
+    /** Parse `tri:#RRGGBB,#RRGGBB,#RRGGBB` into normalized uppercase [TriColorSpec], or null. */
+    fun parseTriColor(raw: String?): TriColorSpec? {
+        val trimmed = raw?.trim().orEmpty()
+        if (!trimmed.startsWith(TRI_COLOR_PREFIX, ignoreCase = true)) return null
+        val parts = trimmed.substring(TRI_COLOR_PREFIX.length).split(",")
+        if (parts.size != 3) return null
+        val p = normalizeHex(parts[0]) ?: return null
+        val s = normalizeHex(parts[1]) ?: return null
+        val t = normalizeHex(parts[2]) ?: return null
+        return TriColorSpec(primaryHex = p, secondaryHex = s, tertiaryHex = t)
+    }
+
+    /** Format three validated `#RRGGBB` hex seeds into `tri:#RRGGBB,#RRGGBB,#RRGGBB`. */
+    fun formatTriColor(primaryHex: String, secondaryHex: String, tertiaryHex: String): String {
+        val p = normalizeHex(primaryHex) ?: SIGNATURE_LIGHT_PRIMARY_HEX
+        val s = normalizeHex(secondaryHex) ?: p
+        val t = normalizeHex(tertiaryHex) ?: p
+        return "$TRI_COLOR_PREFIX$p,$s,$t"
+    }
+
+    fun isTriColor(raw: String?): Boolean = parseTriColor(raw) != null
+
+    /** True for `system`, single `#RRGGBB`, or `tri:#RRGGBB,#RRGGBB,#RRGGBB`. */
+    fun isValidTheme(raw: String?): Boolean =
+        isSystemTheme(raw) || isValidHex(raw) || isTriColor(raw)
+
+    /**
+     * Resolve any theme token (`system`, curated preset, legacy `#RRGGBB`, or
+     * `tri:...`) into an editable 3-layer [TriColorSpec] so users can immediately
+     * customize individual Primary / Secondary / Tertiary slices in the HCT picker.
+     */
+    fun toTriColorSpec(theme: String?): TriColorSpec {
+        parseTriColor(theme)?.let { return it }
+        paletteFor(theme)?.let { palette ->
+            return TriColorSpec(
+                primaryHex = argbToHex(palette.light.primary),
+                secondaryHex = argbToHex(palette.light.secondaryContainer),
+                tertiaryHex = argbToHex(palette.light.tertiaryContainer),
+            )
+        }
+        val seedArgb = parseHexToArgb(theme) ?: parseHexToArgb(SIGNATURE_LIGHT_PRIMARY_HEX)!!
+        val harmonized = HctColorEngine.harmonizeFromSeed(seedArgb)
+        return TriColorSpec(
+            primaryHex = argbToHex(harmonized.primaryArgb),
+            secondaryHex = argbToHex(harmonized.secondaryArgb),
+            tertiaryHex = argbToHex(harmonized.tertiaryArgb),
+        )
+    }
+
+    /**
+     * Iconic Pixel-style 3-slice swatch colors for any theme token:
+     * - top half: Primary accent
+     * - bottom-left: Secondary container/accent
+     * - bottom-right: Tertiary expressive accent
+     */
+    fun swatchSlices(theme: String?, isDark: Boolean): TriSliceColors {
+        val tokens = deriveTonalTokens(theme = theme, isPrivate = false, isDark = isDark)
+        return TriSliceColors(
+            primarySlice = tokens.primary,
+            secondarySlice = if (isDark) tokens.secondaryContainer else tokens.secondaryContainer,
+            tertiarySlice = if (isDark) tokens.tertiary else tokens.tertiaryContainer,
+        )
+    }
+
+    /** `system` for inherited/blank, uppercase hex or `tri:...` for valid tints, `system` fallback otherwise. */
     fun sanitizeTheme(raw: String?): String {
         if (isSystemTheme(raw)) return THEME_SYSTEM
+        parseTriColor(raw)?.let { return it.encode() }
         return normalizeHex(raw) ?: THEME_SYSTEM
     }
 
@@ -514,6 +605,17 @@ object WorkspaceTheme {
         if (isPrivate) return OBSIDIAN_VIOLET_PRIVATE
         if (isSystemTheme(theme)) {
             return if (isDark) INDIGO_BLOOM.dark else INDIGO_BLOOM.light
+        }
+        parseTriColor(theme)?.let { tri ->
+            val p = parseHexToArgb(tri.primaryHex) ?: parseHexToArgb(SIGNATURE_LIGHT_PRIMARY_HEX)!!
+            val s = parseHexToArgb(tri.secondaryHex) ?: p
+            val t = parseHexToArgb(tri.tertiaryHex) ?: p
+            return HctColorEngine.deriveTriColorTokens(
+                primarySeedArgb = p,
+                secondarySeedArgb = s,
+                tertiarySeedArgb = t,
+                isDark = isDark,
+            )
         }
         paletteFor(theme)?.let { palette ->
             return if (isDark) palette.dark else palette.light
@@ -666,6 +768,12 @@ object WorkspaceTheme {
      */
     fun autoFixToAccessibleTone(seedHex: String?): String {
         if (isSystemTheme(seedHex)) return THEME_SYSTEM
+        parseTriColor(seedHex)?.let { tri ->
+            val encoded = tri.encode()
+            if (passesGate(encoded, false) && passesGate(encoded, true)) return encoded
+            val fixedPrimary = autoFixToAccessibleTone(tri.primaryHex)
+            return formatTriColor(fixedPrimary, tri.secondaryHex, tri.tertiaryHex)
+        }
         val normalized = normalizeHex(seedHex)
         if (normalized != null && passesGate(normalized, false) && passesGate(normalized, true)) {
             return normalized

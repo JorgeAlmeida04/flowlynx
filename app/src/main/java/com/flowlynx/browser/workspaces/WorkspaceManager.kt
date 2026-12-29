@@ -30,41 +30,18 @@ object WorkspaceManager {
         return null
     }
 
-    /** Null means valid (empty is allowed: no emoji). Otherwise an accessible error. */
-    fun validateEmoji(raw: String?): String? {
-        val trimmed = raw?.trim().orEmpty()
-        if (trimmed.isEmpty()) return null
-        if (trimmed.any { it.isWhitespace() }) return ERROR_BAD_EMOJI
-        if (trimmed.length > 8) return ERROR_BAD_EMOJI
-        // Exactly one emoji: drop variation selectors and skin-tone
-        // modifiers (so the built-in ☠️ default validates), then require a
-        // single remaining code point. ZWJ sequences count as more than one.
-        val kept = ArrayList<Int>()
-        var i = 0
-        while (i < trimmed.length) {
-            val codePoint = Character.codePointAt(trimmed, i)
-            if (codePoint != 0xFE0E && codePoint != 0xFE0F &&
-                codePoint !in 0x1F3FB..0x1F3FF
-            ) {
-                kept.add(codePoint)
-            }
-            i += Character.charCount(codePoint)
-        }
-        if (kept.size != 1) return ERROR_BAD_EMOJI
-        // A lone ASCII letter/digit is a label, not an emoji.
-        val only = kept[0]
-        if (only < 0x80 && only.toChar().isLetterOrDigit()) return ERROR_BAD_EMOJI
-        return null
-    }
+    /** Null means valid (empty, registered built-in `vec:*`, or a single emoji). */
+    fun validateEmoji(raw: String?): String? =
+        if (WorkspaceIconPolicy.isValidIconToken(raw)) null else ERROR_BAD_EMOJI
 
     /** First error for the pair, or null when both validate. */
     fun validateWorkspaceInput(name: String?, emoji: String?): String? =
         validateName(name) ?: validateEmoji(emoji)
 
-    /** Null means a valid theme (`system` inherited or `#RRGGBB` tint). Otherwise an accessible error. */
+    /** Null means a valid theme (`system`, `#RRGGBB`, or `tri:#RRGGBB,#RRGGBB,#RRGGBB`). */
     fun validateTheme(raw: String?): String? {
-        if (WorkspaceTheme.isSystemTheme(raw)) return null
-        return if (WorkspaceTheme.isValidHex(raw)) null else ERROR_BAD_THEME
+        if (WorkspaceTheme.isValidTheme(raw)) return null
+        return ERROR_BAD_THEME
     }
 
     /** Full editor validation: name + emoji + theme. Nothing saves on error. */
@@ -82,6 +59,7 @@ object WorkspaceManager {
     fun themeStatusLabel(theme: String?, isDark: Boolean): String {
         val identity = when {
             WorkspaceTheme.isSystemTheme(theme) -> "System theme"
+            WorkspaceTheme.isTriColor(theme) -> "Custom 3-color palette"
             WorkspaceTheme.presetLabel(theme) != null ->
                 "${WorkspaceTheme.presetLabel(theme)} (${WorkspaceTheme.sanitizeTheme(theme)})"
             else -> "Custom tint ${WorkspaceTheme.sanitizeTheme(theme)}"
@@ -262,7 +240,7 @@ object WorkspaceManager {
      */
     fun sheetRowLabel(data: SheetRowData): String {
         val selected = if (data.isSelected) "selected" else "not selected"
-        val emoji = data.emoji.ifEmpty { "•" }
+        val emoji = WorkspaceIconPolicy.textBadgeForToken(data.emoji)
         val name = data.name.ifEmpty { "Untitled" }
         val type = if (data.isPrivate) PRIVATE_BADGE else STANDARD_BADGE
         val lock = if (data.isPrivate) "\uD83D\uDD12 " else ""

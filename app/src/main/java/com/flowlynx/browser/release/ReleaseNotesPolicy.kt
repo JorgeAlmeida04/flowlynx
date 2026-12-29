@@ -7,8 +7,8 @@ package com.flowlynx.browser.release
  */
 object ReleaseNotesPolicy {
 
-    const val LATEST_VERSION_NAME = "1.3.0"
-    const val LATEST_VERSION_CODE = 4
+    const val LATEST_VERSION_NAME = "1.4.0"
+    const val LATEST_VERSION_CODE = 5
 
     data class ReleaseEntry(
         val versionName: String,
@@ -19,6 +19,23 @@ object ReleaseNotesPolicy {
     )
 
     fun entries(isPlayStoreInstall: Boolean): List<ReleaseEntry> = listOf(
+        ReleaseEntry(
+            versionName = "1.4.0",
+            versionCode = 5,
+            headline = "Material 3 Expressive Personalization & JSON Backup",
+            highlights = buildList {
+                add("Pixel-style 3-slice Material 3 palettes with independent Primary, Secondary, and Tertiary customization")
+                add("Interactive 3-Color HCT Studio with perceptual Hue and Chroma sliders, Auto-harmonize, and live Light/Dark mini-browser preview")
+                add("Expanded 22 categorized Material vector workspace icons plus lightweight custom emoji workspace icons")
+                add("Privacy-safe versioned JSON Backup & Restore in Settings with Import Preview and Merge vs. Replace (zero private data or history exported)")
+                add("New 3-option Fullscreen orientation control (Follow device rotation for Brave-style vertical fullscreen, Always landscape, or Stay portrait)")
+                add("Fixed PiP play/pause and post-PiP playback controls, kept webpage popups like YouTube quality sheets open behind the 3-dot menu, and fixed tab previews and suspended tab recovery")
+                if (!isPlayStoreInstall) {
+                    add("Automatic GitHub update checks stay optional in About (toggle off anytime)")
+                }
+            },
+            hasMediaSettingsShortcut = true,
+        ),
         ReleaseEntry(
             versionName = "1.3.0",
             versionCode = 4,

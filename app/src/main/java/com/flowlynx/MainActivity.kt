@@ -130,6 +130,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     isSplitMode = isSplitModeActive(),
                     isEmptySurface = emptyCanvasTitle != null,
                     modalOpen = activeContextMenu != null ||
+                        pageMenuVisible ||
                         visibleSheet() != null ||
                         tabOverviewOverlay?.isVisible == true ||
                         compactModalDepth > 0 ||
@@ -277,10 +278,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         frag.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
         emptyRecoveryCard?.let(frag::hostRecoveryCard)
         frag.modalActive = {
-            activeContextMenu != null || visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || !hasWindowFocus() || supportFragmentManager.isStateSaved
+            activeContextMenu != null || pageMenuVisible || visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || !hasWindowFocus() || supportFragmentManager.isStateSaved
         }
         frag.editorBlocked = {
-            activeContextMenu != null || visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || supportFragmentManager.isStateSaved
+            activeContextMenu != null || pageMenuVisible || visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || supportFragmentManager.isStateSaved
         }
         frag.onHandlePosition = { side, height ->
             lifecycleScope.launch {
@@ -386,6 +387,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         fullHeight = fullHeight,
         themeMode = composeThemeMode,
         extraExpressiveRadii = composeExtraExpressiveRadii,
+        themeProvider = { composeWorkspaceTheme },
         themeModeProvider = { composeThemeMode },
         extraExpressiveRadiiProvider = { composeExtraExpressiveRadii },
         content = content,
@@ -393,6 +395,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
     private var contentFullscreen: Boolean = false
     private var lastAppliedOrientation: Int = android.content.res.Configuration.ORIENTATION_UNDEFINED
+    private var orientationBeforePip: Int = android.content.res.Configuration.ORIENTATION_UNDEFINED
     private var lastDisplayRotation: Int = -1
     private var orientationLockedByContent: Boolean = false
     private var orientationSyncRunnable: Runnable? = null
@@ -935,6 +938,88 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         contextMenuOverlayView?.visibility = View.GONE
     }
 
+    private var pageMenuOverlayView: ComposeView? = null
+    private var pageMenuVisible by mutableStateOf(false)
+    private var pageMenuContentState by mutableStateOf<(@androidx.compose.runtime.Composable () -> Unit)?>(null)
+    private var pageMenuOnDismissed: (() -> Unit)? = null
+
+    private fun ensurePageMenuOverlay() {
+        if (pageMenuOverlayView != null) return
+        val root = findViewById<android.widget.FrameLayout>(R.id.root_horizontal) ?: return
+        pageMenuOverlayView = ComposeView(this).apply {
+            visibility = View.GONE
+            isSaveEnabled = false
+            isSaveFromParentEnabled = false
+            // Never steal Android Window or View focus from GeckoView so active
+            // webpage popups (e.g., YouTube quality menus) stay open behind the drawer.
+            isFocusable = com.flowlynx.browser.menu.ScopedMenus.shouldStealWindowFocusForPageMenu()
+            isFocusableInTouchMode = com.flowlynx.browser.menu.ScopedMenus.shouldStealWindowFocusForPageMenu()
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setBrowserContent {
+                val motionEnabled = com.flowlynx.browser.tabs.rememberOverviewMotionEnabled()
+                com.flowlynx.browser.menu.PageMenuOverlay(
+                    visible = pageMenuVisible,
+                    motionEnabled = motionEnabled,
+                    onDismiss = { dismissPageMenuOverlay() },
+                ) {
+                    pageMenuContentState?.invoke()
+                }
+            }
+        }.also {
+            root.addView(it, android.widget.FrameLayout.LayoutParams(-1, -1))
+        }
+    }
+
+    private fun showInWindowPageMenu(
+        onDismissed: () -> Unit,
+        content: @androidx.compose.runtime.Composable () -> Unit,
+    ) {
+        if (!browserActionsReady() || isFinishing || isDestroyed) return
+        dismissContextMenu()
+        visibleSheet()?.let { runCatching { it.dismissNow() } }
+        ensurePageMenuOverlay()
+        pageMenuOnDismissed = onDismissed
+        pageMenuContentState = content
+        pageMenuVisible = true
+        pageMenuOverlayView?.visibility = View.VISIBLE
+        pageMenuOverlayView?.bringToFront()
+        updatePictureInPictureParams()
+        refreshActiveMediaChip()
+        refreshUpgradeBubblePill()
+    }
+
+    private fun dismissPageMenuOverlay(invokeDismissed: Boolean = true) {
+        if (!pageMenuVisible && pageMenuOverlayView?.visibility != View.VISIBLE) return
+        val callback = pageMenuOnDismissed
+        pageMenuOnDismissed = null
+        pageMenuVisible = false
+        pageMenuOverlayView?.postDelayed({
+            if (!pageMenuVisible) {
+                pageMenuContentState = null
+                pageMenuOverlayView?.visibility = View.GONE
+            }
+        }, 180L)
+        if (invokeDismissed) callback?.invoke()
+        updatePictureInPictureParams()
+        refreshActiveMediaChip()
+        refreshUpgradeBubblePill()
+    }
+
+    private fun dismissPageMenuOverlayImmediate(invokeDismissed: Boolean = true) {
+        val wasVisible = pageMenuVisible || pageMenuOverlayView?.visibility == View.VISIBLE
+        val callback = pageMenuOnDismissed
+        pageMenuOnDismissed = null
+        pageMenuVisible = false
+        pageMenuContentState = null
+        pageMenuOverlayView?.visibility = View.GONE
+        if (wasVisible && invokeDismissed) callback?.invoke()
+        if (wasVisible) {
+            updatePictureInPictureParams()
+            refreshActiveMediaChip()
+            refreshUpgradeBubblePill()
+        }
+    }
+
     private fun ensureContextMenuOverlay() {
         if (contextMenuOverlayView != null) return
         val root = findViewById<android.widget.FrameLayout>(R.id.root_horizontal) ?: return
@@ -1220,6 +1305,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 when {
                     activeContextMenu != null -> {
                         dismissContextMenu()
+                        true
+                    }
+                    pageMenuVisible -> {
+                        dismissPageMenuOverlay()
                         true
                     }
                     zenSidebarUrlExpanded -> {
@@ -2063,6 +2152,106 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             onXpiPicked(uri)
         }
 
+    private var backupExportOptionsState by mutableStateOf(
+        com.flowlynx.browser.storage.BackupCodec.ExportOptions(),
+    )
+    private var backupPendingImportState by mutableStateOf<com.flowlynx.browser.storage.BackupCodec.ParseResult.Success?>(null)
+    private var backupStatusMessageState by mutableStateOf<String?>(null)
+    private var backupErrorMessageState by mutableStateOf<String?>(null)
+
+    private val backupExportLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+            if (uri == null || !::coordinator.isInitialized) return@registerForActivityResult
+            val options = backupExportOptionsState
+            lifecycleScope.launch {
+                val result = runCatching {
+                    val prefs = coordinator.appPreferences
+                    val settings = if (options.includeSettings && prefs != null) {
+                        val raw = prefs.readRawPreferencesSnapshot()
+                        com.flowlynx.browser.storage.BackupCodec.BackupSettings(
+                            themeMode = AppPreferences.resolveThemeMode(raw[AppPreferences.THEME_MODE]),
+                            extraExpressiveRadii = AppPreferences.resolveExtraExpressiveRadii(raw[AppPreferences.EXTRA_EXPRESSIVE_RADII]),
+                            searchEngineUrl = AppPreferences.resolveSearchTemplate(raw[AppPreferences.DEFAULT_SEARCH_ENGINE_URL]),
+                            desktopSiteDefault = AppPreferences.resolveDesktopSiteDefault(raw[AppPreferences.DESKTOP_SITE_DEFAULT]),
+                            wideTabLayoutMode = AppPreferences.resolveWideTabLayoutMode(raw[AppPreferences.WIDE_TAB_LAYOUT_MODE]),
+                            sideRailPosition = AppPreferences.sanitizeSideRailPosition(raw[AppPreferences.SIDE_RAIL_POSITION]),
+                            backgroundPlayEnabled = AppPreferences.resolveBackgroundPlayEnabled(raw[AppPreferences.BACKGROUND_PLAY_ENABLED]),
+                            autoPipEnabled = AppPreferences.resolveAutoPipEnabled(raw[AppPreferences.AUTO_PIP_ENABLED]),
+                            fullscreenOrientationMode = AppPreferences.resolveFullscreenOrientationMode(raw[AppPreferences.FULLSCREEN_ORIENTATION_MODE]),
+                            maxActiveSessions = raw[AppPreferences.MAX_ACTIVE_SESSIONS] ?: AppPreferences.DEFAULT_MAX_ACTIVE_SESSIONS,
+                            autoMorphBubble = AppPreferences.resolveAutoMorphBubble(raw[AppPreferences.AUTO_MORPH_BUBBLE]),
+                            bubbleMagneticSnap = AppPreferences.resolveBubbleMagneticSnap(raw[AppPreferences.BUBBLE_MAGNETIC_SNAP]),
+                        )
+                    } else {
+                        null
+                    }
+                    val doc = coordinator.buildBackupDocument(
+                        appVersion = currentAppVersionName(),
+                        options = options,
+                        settings = settings,
+                    )
+                    val encoded = com.flowlynx.browser.storage.BackupCodec.encode(doc)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(encoded.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } ?: error("Could not open export destination.")
+                    }
+                    com.flowlynx.browser.storage.BackupCodec.preview(doc)
+                }
+                result.onSuccess { preview ->
+                    backupErrorMessageState = null
+                    backupStatusMessageState = "Exported backup (${preview.summaryLine()})."
+                }.onFailure {
+                    backupStatusMessageState = null
+                    backupErrorMessageState = "Could not save backup file. Try another folder."
+                }
+            }
+        }
+
+    private val backupImportLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            if (uri == null) return@registerForActivityResult
+            lifecycleScope.launch {
+                val parsed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                            val buffer = java.io.ByteArrayOutputStream()
+                            val chunk = ByteArray(8192)
+                            var total = 0
+                            while (true) {
+                                val read = input.read(chunk)
+                                if (read <= 0) break
+                                total += read
+                                if (total > com.flowlynx.browser.storage.BackupCodec.MAX_BACKUP_BYTES + 1) {
+                                    return@use null
+                                }
+                                buffer.write(chunk, 0, read)
+                            }
+                            buffer.toByteArray()
+                        } ?: return@withContext com.flowlynx.browser.storage.BackupCodec.ParseResult.Error(
+                            "Could not read backup file (or file exceeds 2 MB).",
+                        )
+                        com.flowlynx.browser.storage.BackupCodec.decode(bytes.toString(Charsets.UTF_8))
+                    } catch (_: Exception) {
+                        com.flowlynx.browser.storage.BackupCodec.ParseResult.Error("Could not read selected file.")
+                    }
+                }
+                when (parsed) {
+                    is com.flowlynx.browser.storage.BackupCodec.ParseResult.Success -> {
+                        backupPendingImportState = parsed
+                        backupErrorMessageState = null
+                        backupStatusMessageState = null
+                    }
+                    is com.flowlynx.browser.storage.BackupCodec.ParseResult.Error -> {
+                        backupPendingImportState = null
+                        backupStatusMessageState = null
+                        backupErrorMessageState = parsed.message
+                    }
+                }
+            }
+        }
+
     private var isDefaultBrowserState by mutableStateOf(false)
     /** RAM-only active Settings route so returning from external Activities preserves exact sub-page. */
     private var activeSettingsRouteState: SettingsRoute? = null
@@ -2241,7 +2430,6 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             coordinator.handleMediaControlCommand(
                 if (isPlaying) FlowlynxApp.MediaControlCommand.Pause else FlowlynxApp.MediaControlCommand.Play,
             )
-            updatePictureInPictureParams()
         }
     }
 
@@ -2280,29 +2468,49 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     private fun buildPictureInPictureParams(autoEnter: Boolean): android.app.PictureInPictureParams {
         val snap = if (::coordinator.isInitialized) coordinator.activeMediaSnapshot else null
         val isPlaying = snap?.state == com.flowlynx.browser.media.MediaPlaybackPolicy.PlaybackState.PLAYING
+        val hasPlatformMediaSession = ::coordinator.isInitialized &&
+            com.flowlynx.browser.media.MediaPlaybackPolicy.shouldKeepMediaServiceAlive(
+                snap,
+                coordinator.backgroundPlayEnabled,
+            )
         val aspect = com.flowlynx.browser.media.PipPolicy.resolveAspectRatio(
             videoWidth = snap?.videoWidth ?: 0,
             videoHeight = snap?.videoHeight ?: 0,
         )
-        val toggleIntent = android.app.PendingIntent.getBroadcast(
-            this,
-            1320,
-            Intent(ACTION_PIP_TOGGLE_PLAY_PAUSE).setPackage(packageName),
-            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
-        )
-        val actionTitle = getString(if (isPlaying) R.string.media_action_pause else R.string.media_action_play)
-        val actionIcon = android.graphics.drawable.Icon.createWithResource(
-            this,
-            if (isPlaying) R.drawable.ic_media_pause else R.drawable.ic_media_play,
-        )
-        val toggleAction = android.app.RemoteAction(actionIcon, actionTitle, actionTitle, toggleIntent)
+        val actions = if (com.flowlynx.browser.media.PipPolicy.shouldAttachManualPipActions(hasPlatformMediaSession)) {
+            val toggleIntent = android.app.PendingIntent.getBroadcast(
+                this,
+                1320,
+                Intent(ACTION_PIP_TOGGLE_PLAY_PAUSE).setPackage(packageName),
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+            )
+            val actionTitle = getString(if (isPlaying) R.string.media_action_pause else R.string.media_action_play)
+            val actionIcon = android.graphics.drawable.Icon.createWithResource(
+                this,
+                if (isPlaying) R.drawable.ic_media_pause else R.drawable.ic_media_play,
+            )
+            listOf(android.app.RemoteAction(actionIcon, actionTitle, actionTitle, toggleIntent))
+        } else {
+            emptyList()
+        }
         val builder = android.app.PictureInPictureParams.Builder()
             .setAspectRatio(android.util.Rational(aspect.numerator, aspect.denominator))
-            .setActions(listOf(toggleAction))
+            .setActions(actions)
         if (::geckoView.isInitialized) {
             val rect = android.graphics.Rect()
             if (geckoView.getGlobalVisibleRect(rect) && !rect.isEmpty) {
-                builder.setSourceRectHint(rect)
+                val centered = com.flowlynx.browser.media.PipPolicy.computeCenteredSourceRect(
+                    container = com.flowlynx.browser.media.PipPolicy.RectBounds(
+                        rect.left,
+                        rect.top,
+                        rect.right,
+                        rect.bottom,
+                    ),
+                    aspect = aspect,
+                )
+                builder.setSourceRectHint(
+                    android.graphics.Rect(centered.left, centered.top, centered.right, centered.bottom),
+                )
             }
         }
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
@@ -2319,7 +2527,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             isTabFullscreen = coordinator.isActiveTabFullscreen(),
             isMediaPlaying = isForegroundTabActivelyPlayingMedia(),
             isOverviewVisible = tabOverviewOverlay?.isVisible == true,
-            hasBlockingSheet = visibleSheet() != null,
+            hasBlockingSheet = visibleSheet() != null || pageMenuVisible,
             isFastSetupVisible = fastSetupCompose != null,
         )
         runCatching {
@@ -2910,10 +3118,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            androidx.compose.material3.Icon(
-                                                imageVector = com.flowlynx.ui.theme.FlowlynxIcons.workspaceIcon(wsEmoji, isPrivate = false),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(14.dp),
+                                            com.flowlynx.ui.theme.WorkspaceGlyph(
+                                                token = wsEmoji,
+                                                isPrivate = false,
+                                                size = 14.dp,
                                             )
                                             Text(
                                                 text = wsName,
@@ -3533,10 +3741,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (::coordinator.isInitialized) {
-            coordinator.isActivityInPictureInPicture = isInPictureInPictureMode
+            coordinator.updateActivityPictureInPictureState(isInPictureInPictureMode)
         }
         if (isInPictureInPictureMode) {
             wasInPictureInPictureMode = true
+            orientationBeforePip = lastAppliedOrientation
             // Cancel any queued orientation resync so requestNewSurface() never runs inside PiP.
             findViewById<View>(R.id.main_column)?.let { col ->
                 orientationSyncRunnable?.let(col::removeCallbacks)
@@ -3546,6 +3755,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 runCatching { geckoView.session?.sessionPictureInPicture?.setKeepActive(true) }
             }
             dismissContextMenu()
+            dismissPageMenuOverlayImmediate()
             dismissVisibleSheet()
             tabOverviewOverlay?.dismissImmediate()
             syncFullscreenPresentation()
@@ -3573,6 +3783,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 wasInPip = wasInPictureInPictureMode,
                 isLifecycleAtLeastStarted = atLeastStarted,
             )
+            val prevOrientation = orientationBeforePip
+            orientationBeforePip = android.content.res.Configuration.ORIENTATION_UNDEFINED
             wasInPictureInPictureMode = false
             if (shouldPause && ::coordinator.isInitialized) {
                 coordinator.handleMediaControlCommand(FlowlynxApp.MediaControlCommand.Pause)
@@ -3588,10 +3800,25 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             if (shouldResyncViewport) {
                 if (::coordinator.isInitialized) {
                     coordinator.notifyRuntimeConfigurationChanged(newConfig)
-                    coordinator.notifyRuntimeOrientationChanged(newConfig.orientation)
                 }
                 applyAdaptiveLayout()
-                scheduleGeckoViewportResync(newConfig.orientation)
+                if (com.flowlynx.browser.media.PipPolicy.shouldRequestNewSurfaceOnPipExit(
+                        orientationBeforePip = prevOrientation,
+                        restoredOrientation = newConfig.orientation,
+                    )
+                ) {
+                    if (::coordinator.isInitialized) {
+                        coordinator.notifyRuntimeOrientationChanged(newConfig.orientation)
+                    }
+                    scheduleGeckoViewportResync(newConfig.orientation)
+                } else {
+                    findViewById<View>(R.id.main_column)?.let { mainCol ->
+                        androidx.core.view.ViewCompat.requestApplyInsets(mainCol)
+                    }
+                    if (::geckoView.isInitialized && geckoView.isAttachedToWindow) {
+                        geckoView.requestLayout()
+                    }
+                }
             }
             syncFullscreenPresentation()
             updatePictureInPictureParams()
@@ -3872,6 +4099,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         contextMenuOverlayView?.disposeComposition()
         contextMenuOverlayView = null
         activeContextMenu = null
+        pageMenuOverlayView?.disposeComposition()
+        pageMenuOverlayView = null
+        pageMenuVisible = false
+        pageMenuContentState = null
+        pageMenuOnDismissed = null
         activeMediaChipView?.disposeComposition()
         activeMediaChipView = null
         activeMediaChipModelState = null
@@ -3884,7 +4116,16 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         super.onDestroy()
     }
 
+    private var attachSessionGeneration: Long = 0L
+
+    private fun currentSurfaceArgb(): Int = com.flowlynx.ui.theme.surfaceColorForTheme(
+        composeWorkspaceTheme,
+        composeWorkspacePrivate,
+        isResolvedDarkUi(composeThemeMode),
+    )
+
     private fun attachSession(session: GeckoSession?) {
+        val targetGen = ++attachSessionGeneration
         // FLAG_SECURE precedes the first private frame: enable before attach
         // when the active workspace is private, retain while any private
         // content/preview is visible.
@@ -3916,6 +4157,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             } catch (_: Exception) {
             }
             try {
+                geckoView.coverUntilFirstPaint(currentSurfaceArgb())
+            } catch (_: Exception) {
+            }
+            try {
                 geckoView.releaseSession()
             } catch (_: Exception) {
             }
@@ -3936,6 +4181,45 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             pullToRefreshHost?.cancelActiveDrag()
             toolbarFragment.resetPageScroll()
         }
+        fun completeAttach(outgoing: GeckoSession?) {
+            if (attachSessionGeneration != targetGen || isFinishing || isDestroyed) return
+            if (outgoing != null && outgoing !== session) {
+                try {
+                    outgoing.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
+                    outgoing.setActive(false)
+                } catch (_: Exception) {
+                }
+                try {
+                    geckoView.coverUntilFirstPaint(currentSurfaceArgb())
+                } catch (_: Exception) {
+                }
+                try {
+                    geckoView.releaseSession()
+                } catch (_: Exception) {
+                }
+            }
+            try {
+                if (geckoView.session !== session) {
+                    geckoView.coverUntilFirstPaint(currentSurfaceArgb())
+                    geckoView.setSession(session)
+                }
+            } catch (_: Exception) {
+                try {
+                    geckoView.releaseSession()
+                } catch (_: Exception) {
+                }
+                try {
+                    geckoView.setSession(session)
+                } catch (_: Exception) {
+                    return
+                }
+            }
+            try {
+                session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+                session.setActive(true)
+            } catch (_: Exception) {
+            }
+        }
         if (current != null && current !== session) {
             val outgoingTab = findTabBySession(current)
             if (com.flowlynx.browser.toolbar.FullscreenPolicy.shouldExitFullscreenOnTabChange(
@@ -3949,40 +4233,40 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 } catch (_: Exception) {
                 }
             }
-            // Spec 4.3: capture the deactivating foreground tab's RAM-only
-            // preview before its pixels leave the view (best-effort; a miss
-            // renders the domain-plus-fallback icon instead).
-            capturePreviewForSession(current)
-            try {
-                current.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
-                current.setActive(false)
-            } catch (_: Exception) {
-            }
-            try {
-                geckoView.releaseSession()
-            } catch (_: Exception) {
-            }
-        }
-        try {
-            if (geckoView.session !== session) {
-                geckoView.setSession(session)
-            }
-        } catch (_: Exception) {
-            try {
-                geckoView.releaseSession()
-            } catch (_: Exception) {
-            }
-            try {
-                geckoView.setSession(session)
-            } catch (_: Exception) {
+            val eligible = outgoingTab != null &&
+                !outgoingTab.pendingDelete &&
+                !outgoingTab.pendingDismiss &&
+                outgoingTab.previewDocumentReady &&
+                TabPreviewCache.isEligibleForCapture(
+                    geckoView.width,
+                    geckoView.height,
+                    true,
+                    TabPreviewCache.isCaptureEnabled,
+                )
+            if (previewCaptureResult == null &&
+                TabPreviewCache.shouldDeferReleaseForCapture(isCaptureEligible = eligible, sameSession = false)
+            ) {
+                val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+                val timeout = Runnable {
+                    if (finished.compareAndSet(false, true)) {
+                        completeAttach(current)
+                    }
+                }
+                geckoView.postDelayed(timeout, TabPreviewCache.CAPTURE_BEFORE_RELEASE_TIMEOUT_MS)
+                capturePreviewForSession(current) {
+                    geckoView.removeCallbacks(timeout)
+                    if (finished.compareAndSet(false, true)) {
+                        runOnUiThread { completeAttach(current) }
+                    }
+                }
                 return
             }
+            // Spec 4.3: synchronous/test path captures best-effort and releases immediately.
+            capturePreviewForSession(current)
+            completeAttach(current)
+            return
         }
-        try {
-            session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
-            session.setActive(true)
-        } catch (_: Exception) {
-        }
+        completeAttach(null)
     }
 
     /**
@@ -4183,6 +4467,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 dismissContextMenu()
                 return
             }
+            if (pageMenuVisible) {
+                dismissPageMenuOverlay()
+                return
+            }
             val editorExpanded = try {
                 toolbarFragment.isExpanded() || zenSidebarUrlExpanded
             } catch (_: Exception) {
@@ -4364,6 +4652,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     private fun removeTransientNavigation() {
         supersedeSheetRequests()
         showOverviewBackdrop(false)
+        dismissPageMenuOverlayImmediate()
         tabOverviewOverlay?.dismissImmediate()
         val wasSaving = savingTransientState
         savingTransientState = true
@@ -5969,13 +6258,13 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
     /**
      * CAP-6 Browser bar `⋮` menu (`PageScopedMenu`): strictly page-scoped backed
-     * actions in `BrowserSurfaceSheet` (4-up quick grid, 18dp panel rows, and
-     * inline Desktop Site toggle; omits overview actions, Downloads, Reader, Zoom).
+     * actions hosted inside an in-window non-focus-stealing Compose overlay so
+     * opening the menu never fires `window.blur` into GeckoView or dismisses
+     * active in-page popups (e.g., YouTube quality picker).
      */
     private fun showOverflowMenu() {
         if (!browserActionsReady()) return
         if (toolbarFragment.isExpanded()) toolbarFragment.cancelExpandedInput()
-        toolbarFragment.revealControls()
         val workspace = coordinator.activeWorkspace()
         val ownerTabId = coordinator.activeTabOrNull()?.id
         val token = Any()
@@ -5989,23 +6278,25 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         var historyCount by mutableIntStateOf(activeTabHistoryCount())
         var extensionCount by mutableIntStateOf(cachedExtensionCount)
         var suppressRevealOnDismiss = false
-        lateinit var sheet: BrowserSurfaceSheet
         fun current() = browserActionsReady() && !isFinishing && !isDestroyed && !savingTransientState &&
             !supportFragmentManager.isStateSaved && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
             activeNavigationToken === token &&
-            visibleSheet() === sheet && sheet.dialog?.isShowing == true &&
+            pageMenuVisible &&
             coordinator.activeWorkspace().id == workspace.id && coordinator.activeTabOrNull()?.id == ownerTabId
         fun command(action: () -> Unit) {
             if (!current()) return
-            sheet.dismissNow()
+            dismissPageMenuOverlayImmediate()
             action()
         }
         lateinit var update: () -> Unit
-        sheet = createSurfaceSheet(workspace.theme, workspace.isPrivate, onDismissed = {
-            if (refreshDrawerNavigation === update) refreshDrawerNavigation = null
-            if (activeNavigationToken === token) activeNavigationToken = null
-            if (!suppressRevealOnDismiss) focusHistoryInvoker()
-        }, fullHeight = false) {
+        activeNavigationToken = token
+        showInWindowPageMenu(
+            onDismissed = {
+                if (refreshDrawerNavigation === update) refreshDrawerNavigation = null
+                if (activeNavigationToken === token) activeNavigationToken = null
+                if (!suppressRevealOnDismiss) focusHistoryInvoker()
+            },
+        ) {
             val hasActiveTab = ownerTabId != null
             val hasSafeUrl = hasActiveTab && SafeNavigationUrl.produce(address) != null
             com.flowlynx.browser.menu.PageScopedMenu(
@@ -6024,7 +6315,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 onCollapseToBubble = {
                     if (current() && canCollapseToBubble) {
                         suppressRevealOnDismiss = true
-                        sheet.dismissNow()
+                        dismissPageMenuOverlayImmediate()
                         if (activeNavigationToken === token) activeNavigationToken = null
                         toolbarFragment.collapseToBubble()
                     }
@@ -6044,7 +6335,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             isPinned = coordinator.activeTabOrNull()?.isSharedPinned == true
                             refreshToolbar()
                         }
-                        sheet.dismissNow()
+                        dismissPageMenuOverlay()
                     }
                 },
                 onCopyUrl = {
@@ -6073,7 +6364,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                         }
                     }
                 },
-                onCloseMenu = { sheet.dismiss() },
+                onCloseMenu = { dismissPageMenuOverlay() },
             )
         }
         update = {
@@ -6088,7 +6379,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 extensionCount = cachedExtensionCount
             }
         }
-        showSingleSheet(sheet, "BrowserSurfaceSheet", navigationToken = token, onCommitted = { refreshDrawerNavigation = update })
+        refreshDrawerNavigation = update
     }
 
     private fun showBrowserSettings(initialRoute: SettingsRoute = SettingsRoute.Root) {
@@ -6238,6 +6529,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             onOpenSearchAndLinks = { route = SettingsRoute.SearchAndLinks },
                             onOpenMediaAndPlayback = { route = SettingsRoute.MediaAndPlayback },
                             onOpenTabsAndWorkspaces = { route = SettingsRoute.TabsAndWorkspaces },
+                            onOpenBackupAndRestore = {
+                                backupErrorMessageState = null
+                                backupStatusMessageState = null
+                                route = SettingsRoute.BackupAndRestore
+                            },
                             onOpenClearBrowsingData = {
                                 coordinator.notifyToolbarState()
                                 route = SettingsRoute.ClearBrowsingData
@@ -6249,6 +6545,76 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                 )
                             },
                             updateAvailableTag = if (isPlayStoreBuild) null else updateTag,
+                        )
+                    }
+
+                    SettingsRoute.BackupAndRestore -> {
+                        com.flowlynx.browser.settings.BackupRestoreSettingsPage(
+                            isPrivate = workspace.isPrivate,
+                            exportOptions = backupExportOptionsState,
+                            pendingImport = backupPendingImportState,
+                            statusMessage = backupStatusMessageState,
+                            errorMessage = backupErrorMessageState,
+                            onBack = { navigateBack() },
+                            onExportOptionsChange = { backupExportOptionsState = it },
+                            onExportClick = {
+                                backupErrorMessageState = null
+                                backupStatusMessageState = null
+                                runCatching {
+                                    backupExportLauncher.launch("flowlynx-backup-v${currentAppVersionName()}.json")
+                                }
+                            },
+                            onChooseImportFileClick = {
+                                backupErrorMessageState = null
+                                backupStatusMessageState = null
+                                runCatching {
+                                    backupImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                }
+                            },
+                            onCancelImport = {
+                                backupPendingImportState = null
+                                backupErrorMessageState = null
+                            },
+                            onConfirmImport = { importMode ->
+                                val pending = backupPendingImportState ?: return@BackupRestoreSettingsPage
+                                val doc = pending.document
+                                val outcome = coordinator.applyBackupDocument(doc, importMode)
+                                doc.settings?.let { importedSettings ->
+                                    composeThemeMode = importedSettings.themeMode
+                                    composeExtraExpressiveRadii = importedSettings.extraExpressiveRadii
+                                    coordinator.cacheAppearance(importedSettings.themeMode, importedSettings.extraExpressiveRadii)
+                                    toolbarFragment.updateAppearance(importedSettings.themeMode, importedSettings.extraExpressiveRadii)
+                                    syncSystemBarAppearance()
+                                    lifecycleScope.launch {
+                                        prefs?.let { p ->
+                                            runCatching { p.setThemeMode(importedSettings.themeMode) }
+                                            runCatching { p.setExtraExpressiveRadii(importedSettings.extraExpressiveRadii) }
+                                            runCatching { p.setDefaultSearchEngineUrl(importedSettings.searchEngineUrl) }
+                                            runCatching { p.setDesktopSiteDefault(importedSettings.desktopSiteDefault) }
+                                            runCatching { p.setWideTabLayoutMode(importedSettings.wideTabLayoutMode) }
+                                            importedSettings.sideRailPosition?.let { pos ->
+                                                runCatching { p.setSideRailPosition(pos) }
+                                            }
+                                            runCatching { p.setBackgroundPlayEnabled(importedSettings.backgroundPlayEnabled) }
+                                            runCatching { p.setAutoPipEnabled(importedSettings.autoPipEnabled) }
+                                            runCatching { p.setFullscreenOrientationMode(importedSettings.fullscreenOrientationMode) }
+                                            runCatching { p.setMaxActiveSessions(importedSettings.maxActiveSessions) }
+                                            runCatching { p.setAutoMorphBubble(importedSettings.autoMorphBubble) }
+                                            runCatching { p.setBubbleMagneticSnap(importedSettings.bubbleMagneticSnap) }
+                                        }
+                                    }
+                                }
+                                attachActiveSession()
+                                refreshToolbar()
+                                backupPendingImportState = null
+                                backupErrorMessageState = null
+                                val parts = buildList {
+                                    if (outcome.workspacesImported > 0) add("${outcome.workspacesImported} workspaces")
+                                    if (outcome.tabsImported > 0) add("${outcome.tabsImported} tabs")
+                                    if (outcome.settingsApplied) add("settings")
+                                }.joinToString(", ")
+                                backupStatusMessageState = "Restored ${parts.ifEmpty { "backup" }}."
+                            },
                         )
                     }
 
@@ -6328,6 +6694,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     }
 
                     SettingsRoute.Appearance -> {
+                        var liveWorkspaceTheme by remember(workspace.id) { mutableStateOf(workspace.theme) }
                         com.flowlynx.browser.settings.AppearanceSettingsPage(
                             isPrivate = workspace.isPrivate,
                             prefsAvailable = prefs != null,
@@ -6335,6 +6702,18 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             extraExpressiveRadii = composeExtraExpressiveRadii,
                             appIconVariant = storedAppIconVariant,
                             appIconDark = storedAppIconDark,
+                            activeWorkspaceName = workspace.name,
+                            activeWorkspaceIcon = workspace.emoji,
+                            activeWorkspaceTheme = liveWorkspaceTheme,
+                            onWorkspaceThemeChange = { nextTheme ->
+                                val safe = com.flowlynx.browser.workspaces.WorkspaceTheme.sanitizeTheme(nextTheme)
+                                if (!workspace.isPrivate && coordinator.workspaces.any { it.id == workspace.id }) {
+                                    coordinator.renameWorkspace(workspace.id, workspace.name, workspace.emoji, safe)
+                                    liveWorkspaceTheme = safe
+                                    updateWorkspaceChromeTheme(safe, isPrivate = false)
+                                    refreshToolbar()
+                                }
+                            },
                             onBack = { navigateBack() },
                             onThemeModeChange = mode@{ nextMode ->
                                 val activePrefs = prefs ?: return@mode
@@ -9421,8 +9800,16 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         )
         if (toolbarFragment.isExpanded()) toolbarFragment.cancelExpandedInput()
         if (!preserveScrub) abandonActiveOverviewScrub()
+        dismissPageMenuOverlayImmediate()
         visibleSheet()?.let { sheet ->
             runCatching { sheet.dismissNow() }
+        }
+        // Capture a fresh RAM-only preview of the live foreground tab right as the
+        // Tab Manager opens so active pages (e.g., YouTube) populate their card immediately.
+        if (::geckoView.isInitialized) {
+            geckoView.session?.let { liveSession ->
+                capturePreviewForSession(liveSession)
+            }
         }
         showOverviewBackdrop(false)
         invalidatePendingSheetRequests(preserveScrub = preserveScrub)

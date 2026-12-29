@@ -19,6 +19,7 @@ sealed interface SettingsRoute {
     data object SearchAndLinks : SettingsRoute
     data object MediaAndPlayback : SettingsRoute
     data object TabsAndWorkspaces : SettingsRoute
+    data object BackupAndRestore : SettingsRoute
     data object ClearBrowsingData : SettingsRoute
     data class About(
         val expandWhatsNew: Boolean = false,
@@ -49,6 +50,7 @@ object SettingsNavigation {
         SettingsRoute.SearchAndLinks,
         SettingsRoute.MediaAndPlayback,
         SettingsRoute.TabsAndWorkspaces,
+        SettingsRoute.BackupAndRestore,
         SettingsRoute.ClearBrowsingData,
         is SettingsRoute.About,
         -> 1
@@ -86,6 +88,7 @@ object SettingsNavigation {
         SettingsRoute.SearchAndLinks,
         SettingsRoute.MediaAndPlayback,
         SettingsRoute.TabsAndWorkspaces,
+        SettingsRoute.BackupAndRestore,
         SettingsRoute.ClearBrowsingData,
         -> SettingsRoute.Root
         SettingsRoute.SideRailPosition,

@@ -1342,6 +1342,18 @@ class FlowlynxApp : Application() {
         }
     }
 
+    fun updateActivityPictureInPictureState(inPip: Boolean) {
+        isActivityInPictureInPicture = inPip
+        try {
+            pageVisibilityPort?.postMessage(
+                org.json.JSONObject()
+                    .put("type", "pipState")
+                    .put("inPip", inPip),
+            )
+        } catch (_: Exception) {
+        }
+    }
+
     /** Store the latest media session without pinning (`onActivated` is not playback). */
     private fun trackAudioMediaSession(tabId: UUID, callbackGeneration: Long, media: MediaSession) {
         val (ownerWorkspace, tab) = findTabById(tabId) ?: return
@@ -5398,65 +5410,7 @@ class FlowlynxApp : Application() {
         workspace.activeTabIndex = newTabIndex
         // Nonresident tabs: prefer encrypted checkpoint restore; else safe-URL
         // reload; no safe URL -> empty card with URL input.
-        if (target.session == null) {
-            // Suspended-restore initiation budget (500 ms reference target,
-            // recorded separately from the 800 ms cold-start path).
-            val restoreStart = SystemClock.elapsedRealtime()
-            val hasCheckpoint = try {
-                checkpointFile(target.id).isFile
-            } catch (_: Exception) {
-                false
-            }
-            if ((hasCheckpoint || target.recoveryQuality == RecoveryQuality.CHECKPOINT) &&
-                !StartupRecovery.requiresLiveAddressReload(target.currentUrl)) {
-                val session = try {
-                    ensureSessionForTab(workspace, target)
-                } finally {
-                    recordSuspendedRestoreTiming(restoreStart)
-                }
-                // restoreAfterOpen (async) owns navigation; show honest loading text now.
-                if (session == null) {
-                    uiCallbacks?.onRecoveryLoading(null)
-                    uiCallbacks?.onEmptyRecoveryChanged(true)
-                } else {
-                    uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.CHECKPOINT))
-                }
-            } else {
-                val safe = com.flowlynx.browser.storage.ExternalIntentRouting.validateExternalUrl(target.currentUrl)
-                    ?: SafeNavigationUrl.revalidate(target.recoveryFallbackUrl.ifEmpty { null })
-                if (safe != null) {
-                    target.currentUrl = safe
-                    target.recoveryQuality = RecoveryQuality.RELOAD_ONLY
-                    target.recoveryFallbackUrl = SafeNavigationUrl.produce(safe).orEmpty()
-                    val session = try {
-                        ensureSessionForTab(workspace, target)
-                    } finally {
-                        recordSuspendedRestoreTiming(restoreStart)
-                    }
-                    if (session != null && (!checkpointFile(target.id).isFile ||
-                            StartupRecovery.requiresLiveAddressReload(target.currentUrl))) {
-                        try {
-                            loadRecoveryUrl(workspace, target, session, safe)
-                        } catch (_: Exception) {
-                        }
-                    }
-                    uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.RELOAD_ONLY))
-                    uiCallbacks?.onEmptyRecoveryChanged(false)
-                } else {
-                    if (target.currentUrl.isNotEmpty()) {
-                        target.currentUrl = ""
-                    }
-                    target.recoveryQuality = RecoveryQuality.NONE
-                    uiCallbacks?.onRecoveryLoading(null)
-                    uiCallbacks?.onEmptyRecoveryChanged(true)
-                }
-            }
-        } else {
-            uiCallbacks?.onEmptyRecoveryChanged(false)
-            uiCallbacks?.onRecoveryLoading(
-                currentRecoveryLoadingText(),
-            )
-        }
+        admitSuspendedForegroundTab(workspace, target)
         target.lastActiveSeq = ++activeSeq
         target.session?.let {
             try {
@@ -5468,6 +5422,77 @@ class FlowlynxApp : Application() {
         persistMetadataSnapshot()
         uiCallbacks?.onUrlChanged(target.currentUrl)
         if (target.session == null) uiCallbacks?.onFocusUrlInput()
+    }
+
+    /**
+     * Admit/recover a suspended foreground tab (`session == null`) via encrypted
+     * checkpoint restore or safe-URL reload, so neither switching to nor landing
+     * on a suspended tab after closing another tab leaves GeckoView detached on
+     * a frozen frame until manual Reload.
+     */
+    private fun admitSuspendedForegroundTab(workspace: Workspace, target: Tab) {
+        if (!tabCoordinator.shouldAdmitSuspendedForeground(
+                hasForegroundTab = true,
+                hasLiveSession = target.session != null,
+                isPendingDelete = target.pendingDelete,
+                isPendingDismiss = target.pendingDismiss,
+            )
+        ) {
+            uiCallbacks?.onEmptyRecoveryChanged(false)
+            uiCallbacks?.onRecoveryLoading(currentRecoveryLoadingText())
+            return
+        }
+        val restoreStart = SystemClock.elapsedRealtime()
+        val hasCheckpoint = try {
+            checkpointFile(target.id).isFile
+        } catch (_: Exception) {
+            false
+        }
+        if ((hasCheckpoint || target.recoveryQuality == RecoveryQuality.CHECKPOINT) &&
+            !StartupRecovery.requiresLiveAddressReload(target.currentUrl)
+        ) {
+            val session = try {
+                ensureSessionForTab(workspace, target)
+            } finally {
+                recordSuspendedRestoreTiming(restoreStart)
+            }
+            if (session == null) {
+                uiCallbacks?.onRecoveryLoading(null)
+                uiCallbacks?.onEmptyRecoveryChanged(true)
+            } else {
+                uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.CHECKPOINT))
+            }
+        } else {
+            val safe = com.flowlynx.browser.storage.ExternalIntentRouting.validateExternalUrl(target.currentUrl)
+                ?: SafeNavigationUrl.revalidate(target.recoveryFallbackUrl.ifEmpty { null })
+            if (safe != null) {
+                target.currentUrl = safe
+                target.recoveryQuality = RecoveryQuality.RELOAD_ONLY
+                target.recoveryFallbackUrl = SafeNavigationUrl.produce(safe).orEmpty()
+                val session = try {
+                    ensureSessionForTab(workspace, target)
+                } finally {
+                    recordSuspendedRestoreTiming(restoreStart)
+                }
+                if (session != null && (!checkpointFile(target.id).isFile ||
+                        StartupRecovery.requiresLiveAddressReload(target.currentUrl))
+                ) {
+                    try {
+                        loadRecoveryUrl(workspace, target, session, safe)
+                    } catch (_: Exception) {
+                    }
+                }
+                uiCallbacks?.onRecoveryLoading(loadingTextFor(RecoveryQuality.RELOAD_ONLY))
+                uiCallbacks?.onEmptyRecoveryChanged(false)
+            } else {
+                if (target.currentUrl.isNotEmpty()) {
+                    target.currentUrl = ""
+                }
+                target.recoveryQuality = RecoveryQuality.NONE
+                uiCallbacks?.onRecoveryLoading(null)
+                uiCallbacks?.onEmptyRecoveryChanged(true)
+            }
+        }
     }
 
     /**
@@ -5726,7 +5751,17 @@ class FlowlynxApp : Application() {
         }
         val survivorId = tabCoordinator.selectAfterDismiss(beforeIds, selectedId, workspace.tabs.map { it.id })
         workspace.activeTabIndex = workspace.tabs.indexOfFirst { it.id == survivorId }.coerceAtLeast(0)
-        if (survivorId != selectedId) workspace.activeTabOrNull()?.lastActiveSeq = ++activeSeq
+        val survivor = workspace.activeTabOrNull()
+        if (survivorId != selectedId) survivor?.lastActiveSeq = ++activeSeq
+        if (survivor != null && tabCoordinator.shouldAdmitSuspendedForeground(
+                hasForegroundTab = true,
+                hasLiveSession = survivor.session != null,
+                isPendingDelete = survivor.pendingDelete,
+                isPendingDismiss = survivor.pendingDismiss,
+            )
+        ) {
+            admitSuspendedForegroundTab(workspace, survivor)
+        }
         activateForeground()
         notifyToolbarState()
         persistMetadataSnapshot()
@@ -5817,6 +5852,18 @@ class FlowlynxApp : Application() {
                     }
                 }
             }
+        }
+        // Admit a suspended foreground tab if Undo landed on one before activating.
+        val activeWs = activeWorkspace()
+        val restoredActive = activeWs.activeTabOrNull()
+        if (restoredActive != null && tabCoordinator.shouldAdmitSuspendedForeground(
+                hasForegroundTab = true,
+                hasLiveSession = restoredActive.session != null,
+                isPendingDelete = restoredActive.pendingDelete,
+                isPendingDismiss = restoredActive.pendingDismiss,
+            )
+        ) {
+            admitSuspendedForegroundTab(activeWs, restoredActive)
         }
         // Deactivate-before-activate: exactly one foreground active.
         try {
@@ -7261,6 +7308,142 @@ class FlowlynxApp : Application() {
                 } + purgeAdmissionCounts.keys
             }
         }
+    }
+
+    data class BackupImportOutcome(
+        val workspacesImported: Int,
+        val tabsImported: Int,
+        val settingsApplied: Boolean,
+    )
+
+    /**
+     * Build a strictly privacy-scrubbed v1.4.0 JSON backup document from live
+     * RAM state. Private workspaces, private tabs, pending-delete/dismiss holds,
+     * and unsafe/credential-bearing URLs are unconditionally excluded.
+     */
+    fun buildBackupDocument(
+        appVersion: String,
+        options: com.flowlynx.browser.storage.BackupCodec.ExportOptions,
+        settings: com.flowlynx.browser.storage.BackupCodec.BackupSettings?,
+    ): com.flowlynx.browser.storage.BackupCodec.BackupDocument {
+        requireMainThread()
+        val sourceWorkspaces = workspaces.mapIndexed { idx, ws ->
+            com.flowlynx.browser.storage.BackupCodec.SourceWorkspace(
+                name = ws.name,
+                icon = ws.emoji,
+                theme = ws.theme,
+                sortOrder = idx,
+                isPrivate = ws.isPrivate,
+                tabs = ws.tabs.map { tab ->
+                    com.flowlynx.browser.storage.BackupCodec.SourceTab(
+                        rawUrl = tab.currentUrl.ifBlank { tab.recoveryFallbackUrl },
+                        title = tab.title,
+                        isPrivate = ws.isPrivate || tab.isPrivate,
+                        hidden = tab.pendingDelete || tab.pendingDismiss,
+                        isPinned = tab.isSharedPinned,
+                    )
+                },
+            )
+        }
+        return com.flowlynx.browser.storage.BackupCodec.buildDocument(
+            appVersion = appVersion,
+            exportedAtEpochMs = System.currentTimeMillis(),
+            sourceWorkspaces = sourceWorkspaces,
+            sourceSettings = settings,
+            options = options,
+        )
+    }
+
+    /**
+     * Apply a validated [com.flowlynx.browser.storage.BackupCodec.BackupDocument]
+     * using either [ImportMode.MERGE] (append cleanly alongside current workspaces)
+     * or [ImportMode.REPLACE] (replace standard workspaces while preserving any
+     * active RAM-only Private Workspaces). Imported tabs start suspended with
+     * `RELOAD_ONLY` so restoring many tabs never causes a session spike.
+     */
+    fun applyBackupDocument(
+        doc: com.flowlynx.browser.storage.BackupCodec.BackupDocument,
+        mode: com.flowlynx.browser.storage.BackupCodec.ImportMode,
+    ): BackupImportOutcome {
+        requireMainThread()
+        var importedWorkspaces = 0
+        var importedTabs = 0
+
+        if (doc.workspaces.isNotEmpty()) {
+            val newWorkspaces = doc.workspaces.map { bw ->
+                val tabs = bw.tabs.map { bt ->
+                    importedTabs++
+                    Tab(
+                        id = UUID.randomUUID(),
+                        session = null,
+                        title = bt.title,
+                        currentUrl = bt.url,
+                        isPrivate = false,
+                        recoveryQuality = RecoveryQuality.RELOAD_ONLY,
+                        recoveryFallbackUrl = bt.url,
+                        isSharedPinned = bt.pinned,
+                    )
+                }.toMutableList()
+                importedWorkspaces++
+                Workspace(
+                    id = UUID.randomUUID(),
+                    name = bw.name,
+                    emoji = bw.icon.ifBlank { "♥" },
+                    theme = bw.theme,
+                    isPrivate = false,
+                    tabs = tabs,
+                    activeTabIndex = 0,
+                )
+            }
+
+            if (mode == com.flowlynx.browser.storage.BackupCodec.ImportMode.REPLACE) {
+                // Close sessions on old standard workspaces cleanly; keep any active Private workspaces untouched.
+                val privateWorkspaces = workspaces.filter { it.isPrivate }
+                val oldStandard = workspaces.filterNot { it.isPrivate }
+                for (oldWs in oldStandard) {
+                    for (tab in oldWs.tabs) {
+                        pauseAndReleasePinForClosing(tab.id)
+                        dropTabPreview(tab.id)
+                        tab.session?.let { sess ->
+                            runCatching { sess.setActive(false) }
+                            runCatching { sess.close() }
+                        }
+                        tab.session = null
+                    }
+                }
+                workspaces.clear()
+                workspaces.addAll(newWorkspaces)
+                workspaces.addAll(privateWorkspaces)
+                workspaceIndex = 0
+            } else {
+                // MERGE: insert imported standard workspaces right before any trailing Private workspaces.
+                val insertAt = workspaces.indexOfFirst { it.isPrivate }.let { if (it == -1) workspaces.size else it }
+                workspaces.addAll(insertAt, newWorkspaces)
+                workspaceIndex = insertAt.coerceIn(0, (workspaces.size - 1).coerceAtLeast(0))
+            }
+
+            val activeWs = activeWorkspace()
+            val activeTab = activeWs.activeTabOrNull()
+            if (activeTab != null && tabCoordinator.shouldAdmitSuspendedForeground(
+                    hasForegroundTab = true,
+                    hasLiveSession = activeTab.session != null,
+                    isPendingDelete = activeTab.pendingDelete,
+                    isPendingDismiss = activeTab.pendingDismiss,
+                )
+            ) {
+                admitSuspendedForegroundTab(activeWs, activeTab)
+            }
+            activateForeground()
+            notifyToolbarState()
+            persistMetadataSnapshot()
+            uiCallbacks?.onUrlChanged(activeWs.activeTabOrNull()?.currentUrl ?: "")
+        }
+
+        return BackupImportOutcome(
+            workspacesImported = importedWorkspaces,
+            tabsImported = importedTabs,
+            settingsApplied = doc.settings != null,
+        )
     }
 
     fun activateForeground() {

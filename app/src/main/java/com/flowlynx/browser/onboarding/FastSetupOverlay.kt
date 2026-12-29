@@ -434,56 +434,18 @@ private fun WelcomeStepContent(
         ) {
             WorkspaceTheme.PRESETS.forEachIndexed { index, preset ->
                 val picked = WorkspaceTheme.sanitizeTheme(selectedTheme) == preset
-                val tokens = WorkspaceTheme.deriveTonalTokens(preset, isPrivate = false, isDark = darkTheme)
-                val outerColor = if (index == 0 && systemDynamicScheme != null) {
-                    systemDynamicScheme.primary
-                } else {
-                    Color(tokens.primary)
-                }
-                val innerColor = if (index == 0 && systemDynamicScheme != null) {
-                    systemDynamicScheme.primaryContainer
-                } else {
-                    Color(tokens.primaryContainer)
-                }
-                val checkColor = if (index == 0 && systemDynamicScheme != null) {
-                    systemDynamicScheme.onPrimaryContainer
-                } else {
-                    Color(tokens.onPrimaryContainer)
-                }
                 val swatchLabel = WorkspaceTheme.presetLabel(preset)
                     ?: WorkspaceTheme.PRESET_LABELS.getOrElse(index) { preset }
 
-                Surface(
+                com.flowlynx.browser.workspaces.TriColorPresetSwatch(
+                    preset = preset,
+                    label = swatchLabel,
+                    selected = picked,
+                    darkTheme = darkTheme,
                     onClick = { if (enabled) onSelectTheme(preset) },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("fast-setup-color-$preset")
-                        .semantics {
-                            contentDescription = swatchLabel
-                            selected = picked
-                        },
-                    shape = CircleShape,
-                    color = outerColor,
-                    border = if (picked) BorderStroke(3.dp, MaterialTheme.colorScheme.onSurface) else null,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .background(innerColor, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (picked) {
-                                Icon(
-                                    imageVector = FlowlynxIcons.Check,
-                                    contentDescription = null,
-                                    tint = checkColor,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                            }
-                        }
-                    }
-                }
+                    modifier = Modifier.testTag("fast-setup-color-$preset"),
+                    size = 48.dp,
+                )
             }
         }
     }
