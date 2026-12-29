@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,20 +30,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.flowlynx.browser.panels.ExpressivePanelEntry
+import androidx.compose.foundation.clickable
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.tabs.OverviewMotion
-import com.flowlynx.browser.toolbar.SafeChromeOverlay
 import com.flowlynx.browser.workspaces.WorkspaceTheme
 import com.flowlynx.ui.theme.FlowlynxIcons
 import com.flowlynx.ui.theme.Flowlynx_Theme
@@ -85,34 +89,73 @@ class ExtensionPopupSheet(
         }
     }
 
-    override fun onCreateDialog(savedInstanceState: Bundle?) = super.onCreateDialog(savedInstanceState).also { dialog ->
+    private fun syncPopupDialogWindow(win: android.view.Window?, resolvedDark: Boolean) {
+        val window = win ?: return
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        val lightBars = !isPrivate && !resolvedDark
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = lightBars
+            isAppearanceLightNavigationBars = lightBars
+        }
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+        window.decorView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        window.setDimAmount(0.42f)
+    }
+
+    override fun onCreateDialog(savedInstanceState: Bundle?): android.app.Dialog {
+        val systemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val resolvedDark = resolveDarkTheme(themeMode, systemDark)
+        val dialog = object : BottomSheetDialog(requireContext(), getTheme()) {
+            override fun onAttachedToWindow() {
+                super.onAttachedToWindow()
+                syncPopupDialogWindow(window, resolvedDark)
+                findViewById<View>(com.google.android.material.R.id.container)?.apply {
+                    fitsSystemWindows = false
+                    setPadding(0, 0, 0, 0)
+                }
+                findViewById<View>(com.google.android.material.R.id.coordinator)?.apply {
+                    fitsSystemWindows = false
+                    setPadding(0, 0, 0, 0)
+                }
+                findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
+                    background = null
+                    elevation = 0f
+                    outlineProvider = null
+                    setPadding(0, 0, 0, 0)
+                    androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(this, null)
+                }
+            }
+        }
         if (isPrivate) {
             dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        val systemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-            android.content.res.Configuration.UI_MODE_NIGHT_YES
-        val resolvedDark = resolveDarkTheme(themeMode, systemDark)
-        val lightBars = !isPrivate && !resolvedDark
-        dialog.window?.let { win ->
-            androidx.core.view.WindowCompat.getInsetsController(win, win.decorView).apply {
-                isAppearanceLightStatusBars = lightBars
-                isAppearanceLightNavigationBars = lightBars
-            }
-        }
+        syncPopupDialogWindow(dialog.window, resolvedDark)
+        return dialog
     }
 
     override fun onStart() {
         super.onStart()
-        dialog?.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
-            ?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        dialog?.findViewById<View>(com.google.android.material.R.id.container)?.fitsSystemWindows = false
+        dialog?.findViewById<View>(com.google.android.material.R.id.coordinator)?.fitsSystemWindows = false
+        dialog?.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
+            background = null
+            elevation = 0f
+            outlineProvider = null
+            setPadding(0, 0, 0, 0)
+        }
         (dialog as? BottomSheetDialog)?.behavior?.apply {
+            isDraggable = true
             state = BottomSheetBehavior.STATE_EXPANDED
             skipCollapsed = true
         }
         try {
             if (!OverviewMotion.enabled(requireContext())) {
                 dialog?.window?.setWindowAnimations(0)
+            } else {
+                dialog?.window?.setWindowAnimations(com.flowlynx.R.style.Animation_Flowlynx_Drawer)
             }
         } catch (_: Exception) {
         }
@@ -141,82 +184,89 @@ class ExtensionPopupSheet(
                     val maxHeightDp = with(LocalDensity.current) {
                         maxHeightPx.toDp().coerceAtLeast(48.dp)
                     }
-                    SafeChromeOverlay(preferRight = false, avoidIme = false) {
-                        Surface(
+                    // Wrap content height directly so design_bottom_sheet matches the drawer's exact
+                    // bounds with zero ghost outline or dead touch area above the sheet.
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentHeight()
+                            .testTag("extension-popup-sheet"),
+                        shape = RoundedCornerShape(topStart = radii.sheet, topEnd = radii.sheet),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Column(
                             modifier = Modifier
-                                .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .testTag("extension-popup-sheet"),
-                            shape = RoundedCornerShape(topStart = radii.sheet, topEnd = radii.sheet),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                .navigationBarsPadding()
+                                .nestedScroll(rememberNestedScrollInteropConnection())
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            ExpressivePanelEntry(Modifier.fillMaxWidth()) {
-                                Column(
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 24.dp)
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClick = { dismissAllowingStateLoss() },
+                                    )
+                                    .semantics { contentDescription = closeLabel },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Surface(
+                                    Modifier.size(38.dp, 4.dp),
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                ) {}
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = popupTitle,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontFamily = OutfitFontFamily,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (isPrivate) {
+                                    PrivateModeBadge()
+                                }
+                                Surface(
+                                    onClick = { dismissAllowingStateLoss() },
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        .size(36.dp)
+                                        .testTag("extension-popup-header-close")
+                                        .semantics { contentDescription = closeLabel },
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
                                 ) {
-                                    Box(
-                                        Modifier.fillMaxWidth().heightIn(min = 24.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Surface(
-                                            Modifier.size(36.dp, 4.dp),
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.outlineVariant,
-                                        ) {}
-                                    }
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Text(
-                                            text = popupTitle,
-                                            style = MaterialTheme.typography.titleMedium.copy(
-                                                fontFamily = OutfitFontFamily,
-                                                fontWeight = FontWeight.ExtraBold,
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (isPrivate) {
-                                            PrivateModeBadge()
-                                        }
-                                        Surface(
-                                            onClick = { dismissAllowingStateLoss() },
-                                            modifier = Modifier
-                                                .size(36.dp)
-                                                .testTag("extension-popup-header-close")
-                                                .semantics { contentDescription = closeLabel },
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                            contentColor = MaterialTheme.colorScheme.onSurface,
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(FlowlynxIcons.Close, null, Modifier.size(18.dp))
-                                            }
-                                        }
-                                    }
-
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(maxHeightDp)
-                                            .semantics { contentDescription = popupTitle },
-                                        shape = RoundedCornerShape(20.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    ) {
-                                        PopupHostAndroidView()
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(FlowlynxIcons.Close, null, Modifier.size(18.dp))
                                     }
                                 }
+                            }
+
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(maxHeightDp)
+                                    .semantics { contentDescription = popupTitle },
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            ) {
+                                PopupHostAndroidView()
                             }
                         }
                     }

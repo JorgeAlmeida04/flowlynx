@@ -258,4 +258,58 @@ class ScopedMenusTest {
             )
         }
     }
+
+    @Test
+    fun shouldDismissSheetDrag_handlesDistanceVelocityAndBounds() {
+        // Small slow drag springs back.
+        assertFalse(
+            ScopedMenus.shouldDismissSheetDrag(
+                dragOffsetPx = 60f,
+                velocityPxPerSec = 100f,
+                sheetHeightPx = 1200f,
+                minDismissDistancePx = 240f,
+                minDismissVelocityPxPerSec = 1400f,
+            ),
+        )
+        // Drag past distance threshold dismisses even with zero fling velocity.
+        assertTrue(
+            ScopedMenus.shouldDismissSheetDrag(
+                dragOffsetPx = 250f,
+                velocityPxPerSec = 0f,
+                sheetHeightPx = 1200f,
+                minDismissDistancePx = 240f,
+                minDismissVelocityPxPerSec = 1400f,
+            ),
+        )
+        // Fast downward fling dismisses even after short drag distance.
+        assertTrue(
+            ScopedMenus.shouldDismissSheetDrag(
+                dragOffsetPx = 30f,
+                velocityPxPerSec = 1600f,
+                sheetHeightPx = 1200f,
+                minDismissDistancePx = 240f,
+                minDismissVelocityPxPerSec = 1400f,
+            ),
+        )
+        // Fast fling with zero displacement does not falsely dismiss.
+        assertFalse(
+            ScopedMenus.shouldDismissSheetDrag(
+                dragOffsetPx = 0f,
+                velocityPxPerSec = 2000f,
+                sheetHeightPx = 1200f,
+                minDismissDistancePx = 240f,
+                minDismissVelocityPxPerSec = 1400f,
+            ),
+        )
+        // Non-finite inputs never dismiss.
+        assertFalse(
+            ScopedMenus.shouldDismissSheetDrag(
+                dragOffsetPx = Float.NaN,
+                velocityPxPerSec = 2000f,
+                sheetHeightPx = 1200f,
+                minDismissDistancePx = 240f,
+                minDismissVelocityPxPerSec = 1400f,
+            ),
+        )
+    }
 }
