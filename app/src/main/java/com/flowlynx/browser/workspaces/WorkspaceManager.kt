@@ -61,10 +61,10 @@ object WorkspaceManager {
     fun validateWorkspaceInput(name: String?, emoji: String?): String? =
         validateName(name) ?: validateEmoji(emoji)
 
-    /** Null means a valid theme (`system` inherited or `#RRGGBB` tint). Otherwise an accessible error. */
+    /** Null means a valid theme (`system`, `#RRGGBB`, or `tri:#RRGGBB,#RRGGBB,#RRGGBB`). */
     fun validateTheme(raw: String?): String? {
-        if (WorkspaceTheme.isSystemTheme(raw)) return null
-        return if (WorkspaceTheme.isValidHex(raw)) null else ERROR_BAD_THEME
+        if (WorkspaceTheme.isValidTheme(raw)) return null
+        return ERROR_BAD_THEME
     }
 
     /** Full editor validation: name + emoji + theme. Nothing saves on error. */
@@ -82,6 +82,7 @@ object WorkspaceManager {
     fun themeStatusLabel(theme: String?, isDark: Boolean): String {
         val identity = when {
             WorkspaceTheme.isSystemTheme(theme) -> "System theme"
+            WorkspaceTheme.isTriColor(theme) -> "Custom 3-color palette"
             WorkspaceTheme.presetLabel(theme) != null ->
                 "${WorkspaceTheme.presetLabel(theme)} (${WorkspaceTheme.sanitizeTheme(theme)})"
             else -> "Custom tint ${WorkspaceTheme.sanitizeTheme(theme)}"
