@@ -280,4 +280,40 @@ class BrowsingDataPurgeTest {
         assertFalse(joined.contains("?"))
         assertFalse(joined.contains("#"))
     }
+
+    @Test
+    fun clearHistory_preservesOpenTabsByDefaultAndClosesOnlyWhenOptedIn() {
+        val defaultHistory = BrowsingDataPurge.Selection(
+            categories = setOf(BrowsingDataPurge.Category.HISTORY),
+            scope = BrowsingDataPurge.Scope.ACTIVE_WORKSPACE,
+        )
+        assertFalse(defaultHistory.closeOpenTabs)
+        assertFalse(BrowsingDataPurge.shouldCloseOpenTabs(defaultHistory.closeOpenTabs))
+        assertFalse(BrowsingDataPurge.shouldClearDurableTabUrls(defaultHistory.categories, defaultHistory.closeOpenTabs))
+        assertTrue(BrowsingDataPurge.shouldClearHistoryUrls(defaultHistory.categories))
+        val defaultEffects = BrowsingDataPurge.confirmationEffects(defaultHistory, "Personal").joinToString("\n")
+        assertTrue(defaultEffects.contains("open tabs stay open", ignoreCase = true))
+        assertFalse(defaultEffects.contains("Closes open tabs", ignoreCase = true))
+
+        val closeTabsSelection = BrowsingDataPurge.Selection(
+            categories = setOf(BrowsingDataPurge.Category.HISTORY),
+            scope = BrowsingDataPurge.Scope.ACTIVE_WORKSPACE,
+            closeOpenTabs = true,
+        )
+        assertTrue(BrowsingDataPurge.shouldCloseOpenTabs(closeTabsSelection.closeOpenTabs))
+        assertTrue(BrowsingDataPurge.shouldClearDurableTabUrls(closeTabsSelection.categories, closeTabsSelection.closeOpenTabs))
+        val closeEffects = BrowsingDataPurge.confirmationEffects(closeTabsSelection, "Personal").joinToString("\n")
+        assertTrue(closeEffects.contains("Closes open tabs", ignoreCase = true))
+
+        // Close open tabs alone is also a committable purge selection.
+        val closeOnly = BrowsingDataPurge.Selection(
+            categories = emptySet(),
+            scope = BrowsingDataPurge.Scope.ACTIVE_WORKSPACE,
+            closeOpenTabs = true,
+        )
+        assertTrue(BrowsingDataPurge.isSelectionCommittable(closeOnly))
+        val bitsWithClose = BrowsingDataPurge.markerBitsFor(setOf(BrowsingDataPurge.Category.HISTORY), closeOpenTabs = true)
+        assertTrue(BrowsingDataPurge.hasCloseOpenTabsBit(bitsWithClose))
+        assertEquals(setOf(BrowsingDataPurge.Category.HISTORY), BrowsingDataPurge.categoriesFromBits(bitsWithClose))
+    }
 }

@@ -291,4 +291,16 @@ class CompactChromeTest {
         assertFalse(SnackbarSwipeDismiss.shouldDismiss(dxPx = 20f, widthPx = barWidth, velocityPxPerSec = 200f, density = density))
         assertFalse(SnackbarSwipeDismiss.shouldDismiss(dxPx = -20f, widthPx = barWidth, velocityPxPerSec = -200f, density = density))
     }
+
+    @Test fun verticalShortVideoDetectionTucksBubbleOnShortsAndLeavesNormalPagesFullSize() {
+        assertTrue(BubbleGeometry.isVerticalShortVideoUrl("https://m.youtube.com/shorts/abc123"))
+        assertTrue(BubbleGeometry.isVerticalShortVideoUrl("https://www.youtube.com/shorts/xyz789?feature=share"))
+        assertTrue(BubbleGeometry.isVerticalShortVideoUrl("https://www.instagram.com/reel/abc/"))
+        assertTrue(BubbleGeometry.isVerticalShortVideoUrl("https://www.tiktok.com/@user/video/123"))
+        assertFalse(BubbleGeometry.isVerticalShortVideoUrl("https://m.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertFalse(BubbleGeometry.isVerticalShortVideoUrl("https://example.com/"))
+        assertFalse(BubbleGeometry.isVerticalShortVideoUrl(""))
+        assertFalse(BubbleGeometry.isVerticalShortVideoUrl(null))
+        assertTrue(BubbleGeometry.SHORTS_TUCK_WIDTH_DP < BubbleGeometry.BUBBLE_SIZE_DP / 2f)
+    }
 }

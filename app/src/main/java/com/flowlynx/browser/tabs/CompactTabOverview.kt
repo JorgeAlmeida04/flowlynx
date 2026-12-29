@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.flowlynx.R
 import com.flowlynx.browser.ime.PrivateKeyboardGuard
+import com.flowlynx.browser.input.rememberFlowlynxHaptics
 import com.flowlynx.browser.history.HistoryInspector
 import com.flowlynx.browser.menu.OverviewScopedMenu
 import com.flowlynx.browser.storage.SafeNavigationUrl
@@ -139,6 +140,7 @@ fun CompactTabOverview(
 ) {
     val focus = LocalFocusManager.current
     val motionEnabled = rememberOverviewMotionEnabled()
+    val haptics = rememberFlowlynxHaptics()
     var query by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
@@ -149,12 +151,12 @@ fun CompactTabOverview(
     var searchQuery by remember { mutableStateOf("") }
     var consumedSearchRequest by remember { mutableIntStateOf(0) }
     var overviewOrigin by remember { mutableStateOf(Offset.Zero) }
+    var overviewSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     var activeDragTabId by remember { mutableStateOf<UUID?>(null) }
     var hoveredDropWorkspaceId by remember { mutableStateOf<UUID?>(null) }
     var dragProxyTab by remember { mutableStateOf<Tab?>(null) }
     var dragProxyLabel by remember { mutableStateOf("") }
-    var dragProxyOffsetInOverview by remember { mutableStateOf(Offset.Zero) }
-    var dragProxySize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    var dragProxyPointerInOverview by remember { mutableStateOf(Offset.Zero) }
     val searchFocus = remember { FocusRequester() }
 
     fun resetLocalTransient() {
@@ -361,7 +363,12 @@ fun CompactTabOverview(
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { overviewOrigin = it.positionInRoot() }) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize().onGloballyPositioned {
+            overviewOrigin = it.positionInRoot()
+            overviewSize = it.size
+        },
+    ) {
         val density = LocalDensity.current
         val neighborPartPx = with(density) { PageCardGeometry.NEIGHBOR_PART_DP.dp.toPx() }
         val neighborLiftPx = with(density) { PageCardGeometry.NEIGHBOR_LIFT_DP.dp.toPx() }
@@ -476,28 +483,11 @@ fun CompactTabOverview(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp).onSizeChanged { headerHeight = it.height },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // V4 Top Dismiss Handle
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 10.dp, bottom = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 40.dp, height = 5.dp)
-                                .background(
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                                    shape = CircleShape,
-                                ),
-                        )
-                    }
-
                     // V4 Clean 1-Line Header: Workspace Icon Box + Outfit Title + Tab Badge + Search / Menu / Close
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 4.dp, bottom = 8.dp),
+                            .padding(top = 12.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -552,7 +542,12 @@ fun CompactTabOverview(
                         ) {
                             if (isPrivate && owned.isNotEmpty()) {
                                 Surface(
-                                    onClick = { if (interactive) mutate(onCloseAll) },
+                                    onClick = {
+                                        if (interactive) {
+                                            haptics.reject()
+                                            mutate(onCloseAll)
+                                        }
+                                    },
                                     shape = CircleShape,
                                     color = MaterialTheme.colorScheme.errorContainer,
                                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -577,6 +572,7 @@ fun CompactTabOverview(
                             Surface(
                                 onClick = {
                                     if (!interactive) return@Surface
+                                    haptics.tap()
                                     if (searchOpen) closeSearch() else {
                                         searchOpen = true
                                         searchQuery = ""
@@ -602,7 +598,13 @@ fun CompactTabOverview(
                                 }
                             }
                             Surface(
-                                onClick = { if (interactive) { focus.clearFocus(force = true); more = !more } },
+                                onClick = {
+                                    if (interactive) {
+                                        haptics.tap()
+                                        focus.clearFocus(force = true)
+                                        more = !more
+                                    }
+                                },
                                 modifier = Modifier
                                     .size(36.dp)
                                     .testTag("overview-menu-button")
@@ -623,7 +625,12 @@ fun CompactTabOverview(
                                 }
                             }
                             Surface(
-                                onClick = { if (interactive) onDismissOverview() },
+                                onClick = {
+                                    if (interactive) {
+                                        haptics.tap()
+                                        onDismissOverview()
+                                    }
+                                },
                                 modifier = Modifier
                                     .size(36.dp)
                                     .testTag("overview-close-button")
@@ -998,7 +1005,6 @@ fun CompactTabOverview(
                             var isDraggingVertical by remember(tab.id) { mutableStateOf(false) }
                             var closingInFlight by remember(tab.id) { mutableStateOf(false) }
                             var cardRootOrigin by remember(tab.id) { mutableStateOf(Offset.Zero) }
-                            var cardLayoutSize by remember(tab.id) { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
                             var settleJob by remember(tab.id) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
                             val cardScope = rememberCoroutineScope()
                             LaunchedEffect(interactive, selecting) {
@@ -1016,7 +1022,6 @@ fun CompactTabOverview(
                                     .zIndex(if (isDraggingVertical) 10f else 0f)
                                     .onGloballyPositioned {
                                         cardRootOrigin = it.positionInRoot()
-                                        cardLayoutSize = it.size
                                     }
                                     .pointerInput(tab.id, cardHeightPx, dropSlopPx, density.density) {
                                         awaitEachGesture {
@@ -1090,10 +1095,9 @@ fun CompactTabOverview(
                                                     if (lockedVertical && activeDragTabId == tab.id) {
                                                         if (totalDy > 0f) {
                                                             val pointerRoot = cardRootOrigin + change.position
+                                                            dragProxyPointerInOverview = pointerRoot - overviewOrigin
                                                             dragProxyTab = tab
                                                             dragProxyLabel = label
-                                                            dragProxyOffsetInOverview = (cardRootOrigin - overviewOrigin) + Offset(totalDx, totalDy)
-                                                            dragProxySize = cardLayoutSize
                                                             val visibleKeys = selectorState.layoutInfo.visibleItemsInfo
                                                                 .mapNotNull { (it.key as? UUID)?.toString() }
                                                                 .toSet()
@@ -1138,6 +1142,7 @@ fun CompactTabOverview(
                                                     val heroActive = currentHeroProgress() < 0.99f
                                                     when {
                                                         releasedNormally && currentInteractive && totalDy > 0f && dropTargetId != null && !currentSelecting && !heroActive -> {
+                                                            haptics.confirm()
                                                             dragOffsetYPx = 0f
                                                             mutate { currentOnDirectMove(tab.id, dropTargetId) }
                                                         }
@@ -1147,6 +1152,7 @@ fun CompactTabOverview(
                                                             selecting = currentSelecting,
                                                             heroActive = heroActive,
                                                         ) -> {
+                                                            haptics.reject()
                                                             if (!currentMotion) {
                                                                 mutate { currentOnClose(tab.id) }
                                                                 dragOffsetYPx = 0f
@@ -1171,7 +1177,9 @@ fun CompactTabOverview(
                                                             }
                                                         }
                                                         else -> {
-                                                            if (!currentMotion) {
+                                                            // Downward drags used the floating pill while the card stayed parked at 0f;
+                                                            // reset immediately so the card doesn't flash-jump down on release.
+                                                            if (!currentMotion || totalDy >= 0f) {
                                                                 dragOffsetYPx = 0f
                                                             } else {
                                                                 val startY = dragOffsetYPx
@@ -1375,7 +1383,10 @@ fun CompactTabOverview(
                                                         }
                                                     }
                                                     Surface(
-                                                        onClick = { mutate { onClose(tab.id) } },
+                                                        onClick = {
+                                                            haptics.reject()
+                                                            mutate { onClose(tab.id) }
+                                                        },
                                                         modifier = Modifier
                                                             .size(32.dp)
                                                             .testTag("tab-close-${tab.id}")
@@ -1435,6 +1446,7 @@ fun CompactTabOverview(
                                                 clip = true
                                             }.background(MaterialTheme.colorScheme.surfaceContainerLowest)
                                                 .testTag("tab-preview-${tab.id}").clickable {
+                                                    haptics.tap()
                                                     if (selecting) selection = if (tab.id in currentSelection) selection - tab.id else selection + tab.id else onSelect(tab.id)
                                                 }.semantics {
                                                     contentDescription = TabsSheet.cardContentDescription(label, status, owned.indexOf(tab) + 1, owned.size, highlighted)
@@ -1762,12 +1774,18 @@ fun CompactTabOverview(
                                                 onClickLabel = "Switch workspace",
                                                 onLongClickLabel = "Edit workspace",
                                                 onClick = {
+                                                    haptics.confirm()
                                                     rememberSelectorPosition()
                                                     triggerWash(ws.id.toString())
                                                     resetLocalTransient()
                                                     onWorkspace(ws.id)
                                                 },
-                                                onLongClick = { if (interactive) onEditWorkspace(ws.id) },
+                                                onLongClick = {
+                                                    if (interactive) {
+                                                        haptics.longPress()
+                                                        onEditWorkspace(ws.id)
+                                                    }
+                                                },
                                             )
                                             .semantics {
                                                 contentDescription = a11y
@@ -1865,7 +1883,12 @@ fun CompactTabOverview(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Surface(
-                            onClick = { if (interactive) onManage(true) },
+                            onClick = {
+                                if (interactive) {
+                                    haptics.tap()
+                                    onManage(true)
+                                }
+                            },
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.secondaryContainer,
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -1891,7 +1914,10 @@ fun CompactTabOverview(
                             }
                         }
                         Surface(
-                            onClick = onNew,
+                            onClick = {
+                                haptics.confirm()
+                                onNew()
+                            },
                             shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -1938,60 +1964,74 @@ fun CompactTabOverview(
                 .testTag("workspace-dock-wash"),
         )
 
-        // Unclipped root-level compositor drag proxy so downward-dragged cards travel smoothly over the dock.
+        // Compact floating drag-to-workspace pill centered directly under the user's pointer.
         dragProxyTab?.let { proxyTab ->
             val proxyBitmap = if (!proxyTab.isPrivate || secure) TabPreviewCache.get(proxyTab.id) else null
-            val proxyW = with(density) { dragProxySize.width.toDp() }.coerceAtLeast(180.dp)
-            val proxyH = with(density) { dragProxySize.height.toDp() }.coerceAtLeast(180.dp)
-            Card(
+            val edgeMarginPx = with(density) { 8.dp.toPx() }
+            Surface(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .size(proxyW, proxyH)
+                    .widthIn(min = 168.dp, max = 232.dp)
+                    .height(52.dp)
                     .graphicsLayer {
-                        translationX = dragProxyOffsetInOverview.x
-                        translationY = dragProxyOffsetInOverview.y
-                        scaleX = TabCardMotion.DRAG_DOWN_SCALE
-                        scaleY = TabCardMotion.DRAG_DOWN_SCALE
-                        shadowElevation = 12.dp.toPx()
+                        val (tx, ty) = TabCardMotion.dragProxyTopLeft(
+                            pointerXPx = dragProxyPointerInOverview.x,
+                            pointerYPx = dragProxyPointerInOverview.y,
+                            proxyWidthPx = size.width,
+                            proxyHeightPx = size.height,
+                            containerWidthPx = overviewSize.width.toFloat(),
+                            containerHeightPx = overviewSize.height.toFloat(),
+                            edgeMarginPx = edgeMarginPx,
+                        )
+                        translationX = tx
+                        translationY = ty
+                        shadowElevation = 10.dp.toPx()
                     }
                     .testTag("tab-drag-proxy-${proxyTab.id}"),
-                shape = RoundedCornerShape(LocalFlowlynxRadii.current.card),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
             ) {
-                Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = dragProxyLabel,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .graphicsLayer {
-                                shape = previewClipShape
-                                clip = true
-                            },
-                        contentAlignment = Alignment.Center,
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        modifier = Modifier.size(34.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     ) {
-                        if (proxyBitmap != null && !proxyBitmap.isRecycled) {
-                            Image(
-                                bitmap = proxyBitmap.asImageBitmap(),
-                                contentDescription = null,
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop,
-                                alignment = Alignment.TopCenter,
-                            )
-                        } else {
-                            Icon(
-                                painterResource(R.drawable.ic_site),
-                                contentDescription = null,
-                                modifier = Modifier.size(32.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        Box(contentAlignment = Alignment.Center) {
+                            if (proxyBitmap != null && !proxyBitmap.isRecycled) {
+                                Image(
+                                    bitmap = proxyBitmap.asImageBitmap(),
+                                    contentDescription = null,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop,
+                                    alignment = Alignment.TopCenter,
+                                )
+                            } else {
+                                Icon(
+                                    painterResource(R.drawable.ic_site),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
                         }
                     }
+                    Text(
+                        text = dragProxyLabel.ifBlank { "Moving tab" },
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }

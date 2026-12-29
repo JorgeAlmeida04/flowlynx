@@ -5,6 +5,7 @@ import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -12,6 +13,9 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.selection.toggleable
@@ -24,10 +28,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
 import androidx.compose.ui.platform.testTag
@@ -39,8 +49,11 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import com.flowlynx.browser.input.rememberFlowlynxHaptics
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.tabs.TabsSheet
@@ -71,6 +84,37 @@ object ScopedMenus {
      */
     fun shouldUseInWindowPageMenu(): Boolean = true
     fun shouldStealWindowFocusForPageMenu(): Boolean = false
+
+    /**
+     * Pure-JVM dismiss decision for dragging the in-window `PageMenuOverlay`
+     * downward. Dismisses on a downward fling past [minDismissVelocityPxPerSec]
+     * or once dragged past the smaller of [minDismissDistancePx] and 28% of the
+     * drawer height.
+     */
+    fun shouldDismissSheetDrag(
+        dragOffsetPx: Float,
+        velocityPxPerSec: Float,
+        sheetHeightPx: Float,
+        minDismissDistancePx: Float,
+        minDismissVelocityPxPerSec: Float,
+    ): Boolean {
+        if (!dragOffsetPx.isFinite()) return false
+        val offset = dragOffsetPx.coerceAtLeast(0f)
+        val velocity = if (velocityPxPerSec.isFinite()) velocityPxPerSec else 0f
+        if (velocity >= minDismissVelocityPxPerSec.coerceAtLeast(1f) && offset > 0f) {
+            return true
+        }
+        val proportionalThreshold = if (sheetHeightPx.isFinite() && sheetHeightPx > 0f) {
+            sheetHeightPx * 0.28f
+        } else {
+            minDismissDistancePx
+        }
+        val distanceThreshold = minOf(
+            minDismissDistancePx.coerceAtLeast(1f),
+            proportionalThreshold.coerceAtLeast(1f),
+        )
+        return offset >= distanceThreshold
+    }
 
     enum class PageQuickActionId {
         NEW_TAB,
@@ -338,6 +382,7 @@ class BrowserSurfaceSheet(
     private val private: Boolean,
     private val onDismissed: () -> Unit,
     private val fullHeight: Boolean = true,
+    private val scrollable: Boolean = true,
     private val themeMode: String = AppPreferences.DEFAULT_THEME_MODE,
     private val extraExpressiveRadii: Boolean = AppPreferences.DEFAULT_EXTRA_EXPRESSIVE_RADII,
     private val themeProvider: (() -> String)? = null,
@@ -433,14 +478,20 @@ class BrowserSurfaceSheet(
                             color = MaterialTheme.colorScheme.surface,
                         ) {
                             SafeChromeOverlay(preferRight = false, avoidIme = false) {
-                                Column(
-                                    Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    content()
+                                if (scrollable) {
+                                    Column(
+                                        Modifier
+                                            .fillMaxSize()
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        content()
+                                    }
+                                } else {
+                                    Box(Modifier.fillMaxSize()) {
+                                        content()
+                                    }
                                 }
                             }
                         }
@@ -547,8 +598,102 @@ fun PageMenuOverlay(
     content: @Composable () -> Unit,
 ) {
     val radii = LocalFlowlynxRadii.current
+    val density = LocalDensity.current
     val scrimInteraction = remember { MutableInteractionSource() }
     val sheetInteraction = remember { MutableInteractionSource() }
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val currentMotion by rememberUpdatedState(motionEnabled)
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    var sheetHeightPx by remember { mutableFloatStateOf(0f) }
+    var handleDragging by remember { mutableStateOf(false) }
+    var settleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val dismissDistancePx = with(density) { 96.dp.toPx() }
+    val dismissVelocityPx = with(density) { 700.dp.toPx() }
+
+    LaunchedEffect(visible) {
+        if (visible) {
+            settleJob?.cancel()
+            dragOffsetPx = 0f
+            handleDragging = false
+            scrollState.scrollTo(0)
+        }
+    }
+
+    fun settleOrDismiss(velocityY: Float) {
+        settleJob?.cancel()
+        if (ScopedMenus.shouldDismissSheetDrag(
+                dragOffsetPx = dragOffsetPx,
+                velocityPxPerSec = velocityY,
+                sheetHeightPx = sheetHeightPx,
+                minDismissDistancePx = dismissDistancePx,
+                minDismissVelocityPxPerSec = dismissVelocityPx,
+            )
+        ) {
+            currentOnDismiss()
+        } else if (!currentMotion) {
+            dragOffsetPx = 0f
+        } else {
+            val start = dragOffsetPx
+            if (start > 0f) {
+                settleJob = scope.launch {
+                    animate(
+                        initialValue = start,
+                        targetValue = 0f,
+                        animationSpec = OverviewMotion.snappySpring(),
+                    ) { value, _ -> dragOffsetPx = value }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(scrollState.isScrollInProgress, handleDragging, visible) {
+        if (visible && !scrollState.isScrollInProgress && !handleDragging && dragOffsetPx > 0f) {
+            settleOrDismiss(0f)
+        }
+    }
+
+    val nestedScrollConnection = remember(dismissDistancePx, dismissVelocityPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && dragOffsetPx > 0f && available.y < 0f) {
+                    settleJob?.cancel()
+                    val next = (dragOffsetPx + available.y).coerceAtLeast(0f)
+                    val consumedY = next - dragOffsetPx
+                    dragOffsetPx = next
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    settleJob?.cancel()
+                    dragOffsetPx = (dragOffsetPx + available.y).coerceAtLeast(0f)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (dragOffsetPx > 0f) {
+                    settleOrDismiss(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    val handleDragState = rememberDraggableState { delta ->
+        settleJob?.cancel()
+        dragOffsetPx = (dragOffsetPx + delta).coerceAtLeast(0f)
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -556,10 +701,11 @@ fun PageMenuOverlay(
         enter = if (motionEnabled) fadeIn() else fadeIn(androidx.compose.animation.core.tween(0)),
         exit = if (motionEnabled) fadeOut() else fadeOut(androidx.compose.animation.core.tween(0)),
     ) {
+        val dragFraction = if (sheetHeightPx > 0f) (dragOffsetPx / sheetHeightPx).coerceIn(0f, 1f) else 0f
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.42f))
+                .background(Color.Black.copy(alpha = 0.42f * (1f - dragFraction * 0.65f)))
                 .clickable(
                     interactionSource = scrimInteraction,
                     indication = null,
@@ -574,6 +720,9 @@ fun PageMenuOverlay(
                     .fillMaxWidth()
                     .widthIn(max = 540.dp)
                     .wrapContentHeight()
+                    .onSizeChanged { sheetHeightPx = it.height.toFloat() }
+                    .nestedScroll(nestedScrollConnection)
+                    .graphicsLayer { translationY = dragOffsetPx }
                     .animateEnterExit(
                         enter = if (motionEnabled) slideInVertically { it / 3 } else slideInVertically(
                             androidx.compose.animation.core.tween(0),
@@ -594,20 +743,32 @@ fun PageMenuOverlay(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .navigationBarsPadding(),
                 ) {
+                    // Dedicated drag handle strip above the scroll area so dragging downward
+                    // from the top handle always pulls the drawer smoothly.
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .draggable(
+                                state = handleDragState,
+                                orientation = Orientation.Vertical,
+                                onDragStarted = {
+                                    settleJob?.cancel()
+                                    handleDragging = true
+                                },
+                                onDragStopped = { velocity ->
+                                    handleDragging = false
+                                    settleOrDismiss(velocity)
+                                },
+                            )
                             .clickable(
                                 role = Role.Button,
                                 onClick = onDismiss,
                             )
+                            .testTag("page-menu-drag-handle")
                             .semantics { contentDescription = "Dismiss panel" }
-                            .padding(vertical = 4.dp),
+                            .padding(top = 12.dp, bottom = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Surface(
@@ -616,7 +777,15 @@ fun PageMenuOverlay(
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
                         ) {}
                     }
-                    content()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(scrollState)
+                            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        content()
+                    }
                 }
             }
         }
@@ -640,6 +809,7 @@ fun ScopedMenuPanelRow(
     onClick: () -> Unit,
 ) {
     val radii = LocalFlowlynxRadii.current
+    val haptics = rememberFlowlynxHaptics()
     val containerColor = when {
         destructive -> MaterialTheme.colorScheme.errorContainer
         highlighted -> MaterialTheme.colorScheme.primaryContainer
@@ -667,7 +837,10 @@ fun ScopedMenuPanelRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button) {
+                if (destructive) haptics.reject() else haptics.tap()
+                onClick()
+            }
             .semantics { contentDescription = contentDescriptionText },
         shape = RoundedCornerShape(radii.actionRow),
         color = containerColor,
@@ -774,8 +947,11 @@ fun PageScopedMenu(
     onCloseMenu: () -> Unit = {},
     canReload: Boolean = hasActiveTab && hasSafeUrl,
     canCollapseToBubble: Boolean = hasActiveTab,
+    pageZoomFactor: Float = AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR,
+    onPageZoomChange: (Float) -> Unit = {},
 ) {
     val radii = LocalFlowlynxRadii.current
+    val haptics = rememberFlowlynxHaptics()
     val model = remember(
         hasActiveTab, hasSafeUrl, isPrivate, isPinned, isDesktopSite, historyCount, extensionCount, canReload, canCollapseToBubble,
     ) {
@@ -825,7 +1001,10 @@ fun PageScopedMenu(
             )
             if (isPrivate) PrivateModeBadge()
             Surface(
-                onClick = onCloseMenu,
+                onClick = {
+                    haptics.tap()
+                    onCloseMenu()
+                },
                 modifier = Modifier
                     .size(36.dp)
                     .testTag("page-menu-close")
@@ -882,12 +1061,30 @@ fun PageScopedMenu(
                                 .testTag("page-quick-${item.id.name.lowercase()}")
                                 .clickable(enabled = item.enabled, role = Role.Button) {
                                     when (item.id) {
-                                        ScopedMenus.PageQuickActionId.NEW_TAB -> onNewTab()
-                                        ScopedMenus.PageQuickActionId.PRIVATE -> onNewPrivateTab()
-                                        ScopedMenus.PageQuickActionId.BUBBLE -> onCollapseToBubble()
-                                        ScopedMenus.PageQuickActionId.RELOAD -> onReload()
-                                        ScopedMenus.PageQuickActionId.PIN -> onTogglePin()
-                                        ScopedMenus.PageQuickActionId.COPY_URL -> onCopyUrl()
+                                        ScopedMenus.PageQuickActionId.NEW_TAB -> {
+                                            haptics.confirm()
+                                            onNewTab()
+                                        }
+                                        ScopedMenus.PageQuickActionId.PRIVATE -> {
+                                            haptics.tap()
+                                            onNewPrivateTab()
+                                        }
+                                        ScopedMenus.PageQuickActionId.BUBBLE -> {
+                                            haptics.tap()
+                                            onCollapseToBubble()
+                                        }
+                                        ScopedMenus.PageQuickActionId.RELOAD -> {
+                                            haptics.tap()
+                                            onReload()
+                                        }
+                                        ScopedMenus.PageQuickActionId.PIN -> {
+                                            haptics.confirm()
+                                            onTogglePin()
+                                        }
+                                        ScopedMenus.PageQuickActionId.COPY_URL -> {
+                                            haptics.confirm()
+                                            onCopyUrl()
+                                        }
                                     }
                                 }
                                 .semantics { contentDescription = item.contentDescription },
@@ -970,7 +1167,10 @@ fun PageScopedMenu(
                     value = model.desktopSiteChecked,
                     enabled = model.desktopSiteEnabled,
                     role = Role.Switch,
-                    onValueChange = onToggleDesktopSite,
+                    onValueChange = { next ->
+                        haptics.toggle(next)
+                        onToggleDesktopSite(next)
+                    },
                 )
                 .semantics {
                     contentDescription = "Desktop site"
@@ -1033,6 +1233,108 @@ fun PageScopedMenu(
                 )
             }
         }
+
+        // Tactile Global Text Scale (Zoom) row: - / 100% (tap to reset) / +
+        val zoomSanitized = AppPreferences.sanitizePageZoomFactor(pageZoomFactor)
+        val zoomLabel = AppPreferences.formatPageZoomPercent(zoomSanitized)
+        val canZoomOut = zoomSanitized > AppPreferences.MIN_PAGE_ZOOM_FACTOR + 0.001f
+        val canZoomIn = zoomSanitized < AppPreferences.MAX_PAGE_ZOOM_FACTOR - 0.001f
+        val isDefaultZoom = kotlin.math.abs(zoomSanitized - AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR) < 0.001f
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 50.dp)
+                .testTag("page-zoom-row"),
+            shape = RoundedCornerShape(radii.actionRow),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Text zoom",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Surface(
+                    onClick = {
+                        if (canZoomOut) {
+                            haptics.tick()
+                            onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, -1))
+                        }
+                    },
+                    enabled = canZoomOut,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .testTag("page-zoom-minus")
+                        .semantics { contentDescription = "Decrease text zoom" },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = if (canZoomOut) 1f else 0.38f),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("−", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                    }
+                }
+                Surface(
+                    onClick = {
+                        haptics.tick()
+                        onPageZoomChange(AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR)
+                    },
+                    enabled = !isDefaultZoom,
+                    modifier = Modifier
+                        .height(34.dp)
+                        .testTag("page-zoom-reset")
+                        .semantics { contentDescription = "Reset text zoom to 100%" },
+                    shape = CircleShape,
+                    color = if (isDefaultZoom) {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    },
+                    contentColor = if (isDefaultZoom) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    },
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = zoomLabel,
+                            style = FlowlynxMonoStyle.copy(fontWeight = FontWeight.ExtraBold),
+                        )
+                    }
+                }
+                Surface(
+                    onClick = {
+                        if (canZoomIn) {
+                            haptics.tick()
+                            onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, +1))
+                        }
+                    },
+                    enabled = canZoomIn,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .testTag("page-zoom-plus")
+                        .semantics { contentDescription = "Increase text zoom" },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = if (canZoomIn) 1f else 0.38f),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("+", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1060,6 +1362,7 @@ fun OverviewScopedMenu(
     hasPendingPrivateHolds: Boolean = false,
 ) {
     val radii = LocalFlowlynxRadii.current
+    val haptics = rememberFlowlynxHaptics()
     val model = remember(
         workspaceName, isPrivate, tabCount, filterActive, historyCount, extensionCount, hasPendingPrivateHolds,
     ) {

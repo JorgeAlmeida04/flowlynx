@@ -79,6 +79,31 @@ class PageLoadMotionTest {
                 modalOpen = true,
             ),
         )
+        // Extension/internal pages (non-reloadable) and inner-scrollable containers never hijack scroll-up.
+        assertFalse(
+            PullToRefreshPolicy.isEligible(
+                scrollY = 0,
+                hasSession = true,
+                isFullscreen = false,
+                isSplitMode = false,
+                isEmptySurface = false,
+                modalOpen = false,
+                isReloadableUrl = false,
+                canContentScrollUp = false,
+            ),
+        )
+        assertFalse(
+            PullToRefreshPolicy.isEligible(
+                scrollY = 0,
+                hasSession = true,
+                isFullscreen = false,
+                isSplitMode = false,
+                isEmptySurface = false,
+                modalOpen = false,
+                isReloadableUrl = true,
+                canContentScrollUp = true,
+            ),
+        )
     }
 
     @Test

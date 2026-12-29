@@ -117,6 +117,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import com.flowlynx.R
 import com.flowlynx.browser.ime.PrivateKeyboardGuard
+import com.flowlynx.browser.input.FlowlynxHaptics
+import com.flowlynx.browser.input.rememberFlowlynxHaptics
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
@@ -531,8 +533,8 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                                     scrubSteps = nextSteps
                                     val preview = cb.onPillScrubPreview(nextSteps)
                                     scrubPreviewText = preview?.takeIf { it.isNotBlank() } ?: liveDomainText.value
-                                    if (DockGestures.shouldPlayHaptic(hostView.isHapticFeedbackEnabled)) {
-                                        hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    if (DockGestures.shouldPlayHaptic(FlowlynxHaptics.shouldPerform(viewEnabled = hostView.isHapticFeedbackEnabled))) {
+                                        FlowlynxHaptics.tick(hostView)
                                     }
                                 }
                                 primary.consume()
@@ -767,7 +769,10 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                                         .clickable(
                                             enabled = actionsEnabled,
                                             role = Role.Button,
-                                            onClick = callbacks.onSecurityClick,
+                                            onClick = {
+                                                FlowlynxHaptics.tap(hostView)
+                                                callbacks.onSecurityClick()
+                                            },
                                         )
                                         .semantics {
                                             contentDescription = lockDesc
@@ -807,7 +812,10 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                                         .clickable(
                                             enabled = actionsEnabled,
                                             role = Role.Button,
-                                            onClick = callbacks.onUrlPillClick,
+                                            onClick = {
+                                                FlowlynxHaptics.tap(hostView)
+                                                callbacks.onUrlPillClick()
+                                            },
                                         )
                                         .semantics {
                                             contentDescription = collapsedUrlDesc
@@ -1029,8 +1037,8 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
                         railTabSwipeOffsetX = (lastDx * 0.28f).coerceIn(-maxVisualShiftPx, maxVisualShiftPx)
                         if (!hapticFired && abs(lastDx) >= commitThresholdPx) {
                             hapticFired = true
-                            if (DockGestures.shouldPlayHaptic(hostView.isHapticFeedbackEnabled)) {
-                                hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            if (DockGestures.shouldPlayHaptic(FlowlynxHaptics.shouldPerform(viewEnabled = hostView.isHapticFeedbackEnabled))) {
+                                FlowlynxHaptics.tick(hostView)
                             }
                         }
                     }
@@ -1546,6 +1554,7 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
     dragging: Boolean,
     isLoading: Boolean = false,
     loadProgress: Int = 0,
+    tuckedForVerticalVideo: Boolean = false,
     onDragStart: () -> Unit,
     onDragDelta: (Float, Float) -> Unit,
     onDragEnd: (cancelled: Boolean) -> Unit,
@@ -1575,23 +1584,50 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
     )
     val arrowDegrees = if (motionEnabled) animatedArrowDegrees else targetArrowDegrees
 
+    val isTuckedEdgeHandle = tuckedForVerticalVideo && visible && !dragging
+    val isRightHalf = bubblePos.xPx + bubbleSizePx / 2f >= paneWidthPx / 2f
+    val targetWidthDp = if (isTuckedEdgeHandle) BubbleGeometry.SHORTS_TUCK_WIDTH_DP else BubbleGeometry.BUBBLE_SIZE_DP
+    val targetHeightDp = if (isTuckedEdgeHandle) BubbleGeometry.SHORTS_TUCK_HEIGHT_DP else BubbleGeometry.BUBBLE_SIZE_DP
+    val animatedWidthDp by animateFloatAsState(
+        targetValue = targetWidthDp,
+        animationSpec = spatialSpring,
+        label = "bubble-tuck-width",
+    )
+    val animatedHeightDp by animateFloatAsState(
+        targetValue = targetHeightDp,
+        animationSpec = spatialSpring,
+        label = "bubble-tuck-height",
+    )
+    val effectiveWidthDp = if (motionEnabled) animatedWidthDp else targetWidthDp
+    val effectiveHeightDp = if (motionEnabled) animatedHeightDp else targetHeightDp
+    val effectiveWidthPx = with(density) { effectiveWidthDp.dp.toPx() }
+    val tuckedTranslationX = if (isTuckedEdgeHandle) {
+        if (isRightHalf) (paneWidthPx - effectiveWidthPx).coerceAtLeast(0f) else 0f
+    } else {
+        bubblePos.xPx
+    }
+
     val animatedDragScale by animateFloatAsState(
         targetValue = if (dragging) BubbleGeometry.BUBBLE_DRAG_SCALE else 1f,
         animationSpec = spatialSpring,
         label = "bubble-drag-scale",
     )
     val animatedSurfaceAlpha by animateFloatAsState(
-        targetValue = if (dragging) BubbleGeometry.BUBBLE_DRAG_ALPHA else BubbleGeometry.BUBBLE_IDLE_ALPHA,
+        targetValue = when {
+            dragging -> BubbleGeometry.BUBBLE_DRAG_ALPHA
+            isTuckedEdgeHandle -> BubbleGeometry.SHORTS_TUCK_ALPHA
+            else -> BubbleGeometry.BUBBLE_IDLE_ALPHA
+        },
         animationSpec = spatialSpring,
         label = "bubble-surface-alpha",
     )
     val dragScale = if (motionEnabled) animatedDragScale else if (dragging) BubbleGeometry.BUBBLE_DRAG_SCALE else 1f
     val surfaceAlpha = if (motionEnabled) {
         animatedSurfaceAlpha
-    } else if (dragging) {
-        BubbleGeometry.BUBBLE_DRAG_ALPHA
-    } else {
-        BubbleGeometry.BUBBLE_IDLE_ALPHA
+    } else when {
+        dragging -> BubbleGeometry.BUBBLE_DRAG_ALPHA
+        isTuckedEdgeHandle -> BubbleGeometry.SHORTS_TUCK_ALPHA
+        else -> BubbleGeometry.BUBBLE_IDLE_ALPHA
     }
     val morphScale = lerp(BubbleGeometry.BUBBLE_INITIAL_SCALE, 1f, morphProgress).coerceAtLeast(0.05f)
     val inv = 1f - morphProgress
@@ -1625,9 +1661,13 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
     val latestOnDragDelta = rememberUpdatedState(onDragDelta)
     val latestOnDragEnd = rememberUpdatedState(onDragEnd)
     val latestOnExpand = rememberUpdatedState(onExpand)
+    val bubbleHaptics = rememberFlowlynxHaptics()
     val interactiveModifier = if (visible) {
         Modifier
-            .clickable(role = Role.Button, onClick = { latestOnExpand.value() })
+            .clickable(role = Role.Button, onClick = {
+                bubbleHaptics.tap()
+                latestOnExpand.value()
+            })
             .pointerInput(wide, magneticSnap, paneWidthPx, paneHeightPx, edgeInsetPx) {
                 var dragActive = false
                 fun finishDrag(cancelled: Boolean) {
@@ -1659,13 +1699,13 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
         modifier = Modifier
             .align(AbsoluteAlignment.TopLeft)
             .graphicsLayer {
-                translationX = bubblePos.xPx - morphVector.dxPx * 0.25f * inv
+                translationX = tuckedTranslationX - morphVector.dxPx * 0.25f * inv
                 translationY = bubblePos.yPx - morphVector.dyPx * 0.25f * inv
                 scaleX = morphScale * dragScale
                 scaleY = morphScale * dragScale
                 alpha = morphProgress.coerceIn(0f, 1f) * surfaceAlpha
             }
-            .size(BubbleGeometry.BUBBLE_SIZE_DP.dp)
+            .size(width = effectiveWidthDp.dp, height = effectiveHeightDp.dp)
             .testTag(ChromeTestTags.BUBBLE)
             .then(exclusionModifier)
             .semantics {
@@ -1695,13 +1735,31 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
                 )
             }
             .then(interactiveModifier),
-        shape = RoundedCornerShape(radii.bubble),
+        shape = if (isTuckedEdgeHandle) {
+            if (isRightHalf) {
+                RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 0.dp, bottomEnd = 0.dp)
+            } else {
+                RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = 12.dp, bottomEnd = 12.dp)
+            }
+        } else {
+            RoundedCornerShape(radii.bubble)
+        },
         color = MaterialTheme.colorScheme.primary.copy(alpha = BubbleGeometry.BUBBLE_CONTAINER_ALPHA),
         contentColor = MaterialTheme.colorScheme.onPrimary,
         border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f)),
         shadowElevation = 0.dp,
     ) {
         Box(contentAlignment = Alignment.Center) {
+            if (isTuckedEdgeHandle) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 4.dp, height = 22.dp)
+                        .background(
+                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f),
+                            shape = CircleShape,
+                        ),
+                )
+            } else {
             if (PageLoadProgressPolicy.shouldShowIndicator(isLoading, loadProgress)) {
                 val bubbleProgress by animateFloatAsState(
                     targetValue = PageLoadProgressPolicy.normalizeProgress(isLoading, loadProgress),
@@ -1741,6 +1799,7 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
                     .size(26.dp)
                     .graphicsLayer { rotationZ = arrowDegrees },
             )
+            }
         }
     }
 }
@@ -1798,6 +1857,7 @@ private fun HistoryNavButton(
 ) {
     // Spec 3.4 tap/long-press split: long-press stays reachable even when
     // the tap direction is disabled; taps gate on [canGo] and dim visually.
+    val haptics = rememberFlowlynxHaptics()
     Box(
         modifier = modifier
             .testTag(tag)
@@ -1806,8 +1866,16 @@ private fun HistoryNavButton(
             .alpha(if (canGo) 1f else NavigationDockConfig.NAV_DISABLED_ALPHA)
             .combinedClickable(
                 enabled = enabled,
-                onClick = { if (canGo) onClick() },
-                onLongClick = onLongPress,
+                onClick = {
+                    if (canGo) {
+                        haptics.tap()
+                        onClick()
+                    }
+                },
+                onLongClick = {
+                    haptics.longPress()
+                    onLongPress()
+                },
             )
             .semantics {
                 contentDescription = description
@@ -1848,6 +1916,7 @@ private fun TabsCountButton(
     onNextWorkspace: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptics = rememberFlowlynxHaptics()
     Box(
         modifier = modifier
             .testTag(tag)
@@ -1855,8 +1924,14 @@ private fun TabsCountButton(
             .focusable()
             .combinedClickable(
                 enabled = enabled,
-                onClick = onClick,
-                onLongClick = onLongPress,
+                onClick = {
+                    haptics.tap()
+                    onClick()
+                },
+                onLongClick = {
+                    haptics.longPress()
+                    onLongPress()
+                },
             )
             .semantics {
                 contentDescription = badgeDesc
@@ -1912,6 +1987,7 @@ private fun ChromeIconTarget(
     focusRequester: FocusRequester? = null,
     icon: @Composable () -> Unit,
 ) {
+    val haptics = rememberFlowlynxHaptics()
     Box(
         modifier = modifier
             .testTag(tag)
@@ -1919,7 +1995,10 @@ private fun ChromeIconTarget(
             .clickable(
                 enabled = enabled,
                 role = Role.Button,
-                onClick = onClick,
+                onClick = {
+                    haptics.tap()
+                    onClick()
+                },
             )
             .semantics {
                 this.contentDescription = contentDescription

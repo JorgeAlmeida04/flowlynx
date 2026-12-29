@@ -36,9 +36,13 @@ object PullToRefreshPolicy {
         isSplitMode: Boolean,
         isEmptySurface: Boolean,
         modalOpen: Boolean,
+        isReloadableUrl: Boolean = true,
+        canContentScrollUp: Boolean = false,
     ): Boolean =
         scrollY <= 0 &&
             hasSession &&
+            isReloadableUrl &&
+            !canContentScrollUp &&
             !isFullscreen &&
             !isSplitMode &&
             !isEmptySurface &&
@@ -155,7 +159,7 @@ internal class PullToRefreshHost(
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        if (refreshing || !canPull()) {
+        if (refreshing) {
             if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
                 activePointerId = MotionEvent.INVALID_POINTER_ID
                 dragging = false
@@ -178,8 +182,8 @@ internal class PullToRefreshHost(
                 return false
             }
             MotionEvent.ACTION_MOVE -> {
-                if (ev.pointerCount > 1) {
-                    cancelActiveDrag()
+                if (ev.pointerCount > 1 || !canPull()) {
+                    if (dragging) cancelActiveDrag()
                     return false
                 }
                 val idx = ev.findPointerIndex(activePointerId)
@@ -257,9 +261,7 @@ internal class PullToRefreshHost(
         val ready = progress >= 1f
         if (ready && !crossedThreshold) {
             crossedThreshold = true
-            if (isHapticFeedbackEnabled) {
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            }
+            com.flowlynx.browser.input.FlowlynxHaptics.tick(this)
         } else if (!ready && crossedThreshold) {
             crossedThreshold = false
         }

@@ -104,12 +104,48 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     private lateinit var geckoView: GeckoView
     private var pullToRefreshHost: com.flowlynx.browser.toolbar.PullToRefreshHost? = null
     private var activePageScrollY: Int = 0
+    private var geckoTouchCanScrollUp: Boolean = false
+    private var geckoTouchGeneration: Long = 0L
     private var startupStatusDelayRunnable: Runnable? = null
 
     private fun ensureGeckoView(): GeckoView {
         if (::geckoView.isInitialized) return geckoView
         val mainCol = findViewById<android.widget.LinearLayout>(R.id.main_column)
-        val view = GeckoView(this).apply {
+        val view = object : GeckoView(this) {
+            override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+                val action = event.actionMasked
+                if (session == null) return false
+                if (action == android.view.MotionEvent.ACTION_DOWN) {
+                    val gen = ++geckoTouchGeneration
+                    // Fail-safe until Gecko confirms the hit-tested scroll container is at top.
+                    geckoTouchCanScrollUp = true
+                    onTouchEventForDetailResult(event).accept(
+                        { detail ->
+                            if (gen == geckoTouchGeneration) {
+                                val canScrollTop = detail == null ||
+                                    (detail.scrollableDirections() and org.mozilla.geckoview.PanZoomController.SCROLLABLE_FLAG_TOP) != 0 ||
+                                    detail.handledResult() == org.mozilla.geckoview.PanZoomController.INPUT_RESULT_HANDLED_CONTENT
+                                geckoTouchCanScrollUp = canScrollTop
+                                if (canScrollTop) {
+                                    pullToRefreshHost?.cancelActiveDrag()
+                                }
+                            }
+                        },
+                        { _ ->
+                            if (gen == geckoTouchGeneration) {
+                                geckoTouchCanScrollUp = true
+                            }
+                        },
+                    )
+                    return true
+                }
+                if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) {
+                    geckoTouchGeneration++
+                    geckoTouchCanScrollUp = false
+                }
+                return super.onTouchEvent(event)
+            }
+        }.apply {
             id = R.id.my_geckoview
             val darkUi = isResolvedDarkUi(composeThemeMode)
             val surfaceArgb = com.flowlynx.ui.theme.surfaceColorForTheme(
@@ -123,6 +159,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         val ptrHost = com.flowlynx.browser.toolbar.PullToRefreshHost(
             context = this,
             canPull = {
+                val activeUrl = runCatching { coordinator.activeTabOrNull()?.currentUrl }.getOrNull()
                 com.flowlynx.browser.toolbar.PullToRefreshPolicy.isEligible(
                     scrollY = activePageScrollY,
                     hasSession = ::geckoView.isInitialized && geckoView.session != null,
@@ -135,6 +172,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                         tabOverviewOverlay?.isVisible == true ||
                         compactModalDepth > 0 ||
                         (::toolbarFragment.isInitialized && toolbarFragment.isExpanded()),
+                    isReloadableUrl = SafeNavigationUrl.produce(activeUrl) != null,
+                    canContentScrollUp = geckoTouchCanScrollUp,
                 )
             },
             onTriggerReload = {
@@ -370,6 +409,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         isPrivate: Boolean,
         onDismissed: () -> Unit,
         fullHeight: Boolean = true,
+        scrollable: Boolean = true,
         content: @androidx.compose.runtime.Composable () -> Unit,
     ): BrowserSurfaceSheet = BrowserSurfaceSheet(
         theme = theme,
@@ -385,6 +425,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             }
         },
         fullHeight = fullHeight,
+        scrollable = scrollable,
         themeMode = composeThemeMode,
         extraExpressiveRadii = composeExtraExpressiveRadii,
         themeProvider = { composeWorkspaceTheme },
@@ -2143,6 +2184,36 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         ): GeckoResult<GeckoSession>? = onPopupRequested(extension, action)
     }
 
+    private val extensionTabDelegate = object : WebExtension.TabDelegate {
+        override fun onNewTab(
+            source: WebExtension,
+            createDetails: WebExtension.CreateTabDetails,
+        ): GeckoResult<GeckoSession>? {
+            if (!browserActionsReady() || isFinishing || isDestroyed) return null
+            val workspace = runCatching { coordinator.activeWorkspace() }.getOrNull() ?: return null
+            if (workspace.isPrivate) {
+                val allowedInPrivate = runCatching { source.metaData.allowedInPrivateBrowsing }.getOrDefault(false)
+                if (!allowedInPrivate) {
+                    Log.w(extTag, "extension_tab:" + ExtensionPopupGuard.OUTCOME_POPUP_DENIED_PRIVATE)
+                    return null
+                }
+            }
+            val inBackground = createDetails.active == false
+            if (!inBackground) {
+                closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
+            }
+            val session = coordinator.openExtensionTab(
+                rawUrl = createDetails.url,
+                inBackground = inBackground,
+            ) ?: return null
+            if (!inBackground) {
+                attachActiveSession()
+                refreshToolbar()
+            }
+            return GeckoResult.fromValue(session)
+        }
+    }
+
     /**
      * System picker for a local `.xpi`. Picker cancel delivers null and
      * leaves nothing installed; no traversal (staged names are sanitized).
@@ -2181,6 +2252,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             maxActiveSessions = raw[AppPreferences.MAX_ACTIVE_SESSIONS] ?: AppPreferences.DEFAULT_MAX_ACTIVE_SESSIONS,
                             autoMorphBubble = AppPreferences.resolveAutoMorphBubble(raw[AppPreferences.AUTO_MORPH_BUBBLE]),
                             bubbleMagneticSnap = AppPreferences.resolveBubbleMagneticSnap(raw[AppPreferences.BUBBLE_MAGNETIC_SNAP]),
+                            showActiveMediaChip = AppPreferences.resolveShowActiveMediaChip(raw[AppPreferences.SHOW_ACTIVE_MEDIA_CHIP]),
+                            pageZoomFactor = AppPreferences.resolvePageZoomFactor(raw[AppPreferences.PAGE_ZOOM_FACTOR]),
+                            hapticFeedbackEnabled = AppPreferences.resolveHapticFeedbackEnabled(raw[AppPreferences.HAPTIC_FEEDBACK_ENABLED]),
                         )
                     } else {
                         null
@@ -2352,7 +2426,14 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             is com.flowlynx.browser.release.UpgradeBannerPolicy.BubblePillModel.UpdateAvailable -> {
                                 dismissedUpdateTagThisSession = pill.latestTag
                                 refreshUpgradeBubblePill()
-                                if (browserActionsReady() &&
+                                if (com.flowlynx.browser.release.DirectUpdateBridge.isEnabledForContext(this@MainActivity)) {
+                                    showBrowserSettings(
+                                        initialRoute = SettingsRoute.About(
+                                            expandWhatsNew = false,
+                                            openedFromUpgradePill = true,
+                                        ),
+                                    )
+                                } else if (browserActionsReady() &&
                                     coordinator.openUrlInNewTab(pill.releaseUrl, inBackground = false, openInPrivate = false) != null
                                 ) {
                                     attachActiveSession()
@@ -2386,9 +2467,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         "1.0"
     }
 
+    private var directUpdateDownloadJob: kotlinx.coroutines.Job? = null
+
     private fun triggerUpdateCheck(manual: Boolean) {
         if (isPlayStoreBuild) return
         if (updateCheckJob?.isActive == true) return
+        if (directUpdateDownloadJob?.isActive == true) return
         if (manual) {
             settingsUpdateStatusState = com.flowlynx.browser.settings.SettingsUpdateStatus.Checking
         }
@@ -2402,11 +2486,21 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             settingsUpdateStatusState = when (result) {
                 is com.flowlynx.browser.release.UpdateCheckPolicy.UpdateCheckResult.UpToDate ->
                     com.flowlynx.browser.settings.SettingsUpdateStatus.UpToDate(result.latestTag)
-                is com.flowlynx.browser.release.UpdateCheckPolicy.UpdateCheckResult.UpdateAvailable ->
+                is com.flowlynx.browser.release.UpdateCheckPolicy.UpdateCheckResult.UpdateAvailable -> {
+                    val directPkg = if (com.flowlynx.browser.release.DirectUpdateBridge.isEnabledForContext(this@MainActivity)) {
+                        com.flowlynx.browser.release.UpdateCheckPolicy.selectDirectUpdatePackage(
+                            assets = result.assets,
+                            supportedAbis = android.os.Build.SUPPORTED_ABIS.toList(),
+                        )
+                    } else {
+                        null
+                    }
                     com.flowlynx.browser.settings.SettingsUpdateStatus.UpdateAvailable(
                         latestTag = result.latestTag,
                         releaseUrl = result.releaseUrl,
+                        directPackage = directPkg,
                     )
+                }
                 com.flowlynx.browser.release.UpdateCheckPolicy.UpdateCheckResult.Failed ->
                     if (manual) {
                         com.flowlynx.browser.settings.SettingsUpdateStatus.Failed
@@ -2417,10 +2511,112 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             refreshUpgradeBubblePill()
         }
     }
+
+    private fun startDirectUpdateDownload(
+        latestTag: String,
+        pkg: com.flowlynx.browser.release.UpdateCheckPolicy.DirectUpdatePackage,
+    ) {
+        if (!com.flowlynx.browser.release.DirectUpdateBridge.isEnabledForContext(this)) return
+        if (directUpdateDownloadJob?.isActive == true) return
+        val fallbackReleaseUrl = (settingsUpdateStatusState as? com.flowlynx.browser.settings.SettingsUpdateStatus.UpdateAvailable)?.releaseUrl
+            ?: com.flowlynx.browser.release.UpdateCheckPolicy.GITHUB_RELEASES_PAGE_URL
+        fun formatMb(bytes: Long): String =
+            if (bytes > 0L) String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0)) else "…"
+        settingsUpdateStatusState = com.flowlynx.browser.settings.SettingsUpdateStatus.Downloading(
+            latestTag = latestTag,
+            progressPercent = 0,
+            downloadedMb = "0.0 MB",
+            totalMb = formatMb(pkg.apkAsset.sizeBytes),
+        )
+        directUpdateDownloadJob = lifecycleScope.launch {
+            val outcome = try {
+                com.flowlynx.browser.release.DirectUpdateDownloader.downloadAndVerify(
+                    context = applicationContext,
+                    pkg = pkg,
+                    onProgress = { downloaded, total ->
+                        val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                settingsUpdateStatusState = com.flowlynx.browser.settings.SettingsUpdateStatus.Downloading(
+                                    latestTag = latestTag,
+                                    progressPercent = pct,
+                                    downloadedMb = formatMb(downloaded),
+                                    totalMb = formatMb(total),
+                                )
+                            }
+                        }
+                    },
+                    onVerifying = {
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                settingsUpdateStatusState = com.flowlynx.browser.settings.SettingsUpdateStatus.Verifying(latestTag)
+                            }
+                        }
+                    },
+                )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                settingsUpdateStatusState = com.flowlynx.browser.settings.SettingsUpdateStatus.UpdateAvailable(
+                    latestTag = latestTag,
+                    releaseUrl = fallbackReleaseUrl,
+                    directPackage = pkg,
+                )
+                throw ce
+            }
+            if (isFinishing || isDestroyed) return@launch
+            when (outcome) {
+                is com.flowlynx.browser.release.DirectUpdateDownloader.DownloadOutcome.Verified -> {
+                    val canInstall = com.flowlynx.browser.release.DirectUpdateBridge.canRequestPackageInstalls(this@MainActivity)
+                    settingsUpdateStatusState = com.flowlynx.browser.settings.SettingsUpdateStatus.ReadyToInstall(
+                        latestTag = latestTag,
+                        apkPath = outcome.apkFile.absolutePath,
+                        needsInstallPermission = !canInstall,
+                    )
+                    if (canInstall) {
+                        launchReadyUpdateInstall(outcome.apkFile.absolutePath)
+                    }
+                }
+                is com.flowlynx.browser.release.DirectUpdateDownloader.DownloadOutcome.Failed -> {
+                    settingsUpdateStatusState = com.flowlynx.browser.settings.SettingsUpdateStatus.InstallError(
+                        latestTag = latestTag,
+                        message = outcome.message,
+                        releaseUrl = fallbackReleaseUrl,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun cancelDirectUpdateDownload() {
+        directUpdateDownloadJob?.cancel()
+        directUpdateDownloadJob = null
+    }
+
+    private fun launchReadyUpdateInstall(apkPath: String) {
+        if (!com.flowlynx.browser.release.DirectUpdateBridge.isEnabledForContext(this)) return
+        val file = java.io.File(apkPath)
+        if (!file.isFile) {
+            toastShort("Update file missing. Please download again.")
+            triggerUpdateCheck(manual = true)
+            return
+        }
+        if (!com.flowlynx.browser.release.DirectUpdateBridge.canRequestPackageInstalls(this)) {
+            val permIntent = com.flowlynx.browser.release.DirectUpdateBridge.createInstallPermissionSettingsIntent(this)
+            if (permIntent != null) {
+                runCatching { startActivity(permIntent) }
+            }
+            return
+        }
+        val installIntent = com.flowlynx.browser.release.DirectUpdateBridge.createInstallApkIntent(this, file)
+        if (installIntent != null) {
+            runCatching { startActivity(installIntent) }
+        }
+    }
     private var wasInPictureInPictureMode: Boolean = false
     private var pipActionReceiverRegistered: Boolean = false
     private var activeMediaChipView: ComposeView? = null
     private var activeMediaChipModelState by mutableStateOf<com.flowlynx.browser.media.ActiveMediaChipPolicy.ChipModel?>(null)
+    private var dismissedMediaChipTabId: java.util.UUID? = null
+    private var pageZoomFactorState by mutableFloatStateOf(AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR)
 
     private val pipActionReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) {
@@ -2542,6 +2738,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             return
         }
         val snap = coordinator.activeMediaSnapshot
+        if (snap == null || (dismissedMediaChipTabId != null && snap.tabId != dismissedMediaChipTabId)) {
+            dismissedMediaChipTabId = null
+        }
         val visibleIds = buildSet {
             coordinator.activeTabOrNull()?.id?.let(::add)
             resolveCurrentSplitLayout()?.visibleTabIds?.forEach(::add)
@@ -2562,6 +2761,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             activeWorkspaceId = activeWorkspace?.id,
             mediaWorkspaceName = mediaWorkspaceName,
             isSuppressed = suppressed,
+            enabled = coordinator.showActiveMediaChip,
+            dismissedForTabId = dismissedMediaChipTabId,
         )
         activeMediaChipModelState = nextModel
         if (nextModel != null) {
@@ -2592,6 +2793,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                         if (::coordinator.isInitialized) {
                             coordinator.handleMediaControlCommand(FlowlynxApp.MediaControlCommand.Pause)
                         }
+                    },
+                    onDismiss = {
+                        dismissedMediaChipTabId = activeMediaChipModelState?.tabId
+                        refreshActiveMediaChip()
                     },
                 )
             }
@@ -3692,6 +3897,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         if (browserActionsReady()) {
             try {
+                if (coordinator.ensureLiveForegroundSession()) {
+                    attachActiveSession()
+                }
                 coordinator.activateForeground()
             } catch (_: Exception) {
             }
@@ -3703,6 +3911,18 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         refreshActiveMediaChip()
         refreshUpgradeBubblePill()
         maybeScheduleAutoUpdateCheck()
+        // Refresh ReadyToInstall permission state when returning from OS Install Unknown Apps settings.
+        val ready = settingsUpdateStatusState as? com.flowlynx.browser.settings.SettingsUpdateStatus.ReadyToInstall
+        if (ready != null) {
+            val canInstall = com.flowlynx.browser.release.DirectUpdateBridge.canRequestPackageInstalls(this)
+            if (ready.needsInstallPermission && canInstall) {
+                settingsUpdateStatusState = ready.copy(needsInstallPermission = false)
+            }
+        } else if (directUpdateDownloadJob?.isActive != true) {
+            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                com.flowlynx.browser.release.DirectUpdateBridge.sweepStaleUpdates(applicationContext)
+            }
+        }
         suppressSettingsRestoreOnNextStop = false
         val pendingSettingsRoute = restoreSettingsRouteOnResume
         if (pendingSettingsRoute != null && browserActionsReady() && visibleSheet() == null) {
@@ -4217,6 +4437,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             try {
                 session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
                 session.setActive(true)
+                coordinator.syncWebExtensionActiveTab(session)
             } catch (_: Exception) {
             }
         }
@@ -4371,6 +4592,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         abandonActiveOverviewScrub()
         // Spec 5.3: tab/workspace/selection changes end popup ownership.
         closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
+        coordinator.ensureLiveForegroundSession()
         rememberWorkspaceSelectionRam()
         if (resolveCurrentSplitLayout() == null) {
             attachSession(coordinator.activeTabOrNull()?.session)
@@ -6365,6 +6587,20 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     }
                 },
                 onCloseMenu = { dismissPageMenuOverlay() },
+                pageZoomFactor = pageZoomFactorState,
+                onPageZoomChange = { nextZoom ->
+                    val sanitized = AppPreferences.sanitizePageZoomFactor(nextZoom)
+                    pageZoomFactorState = sanitized
+                    coordinator.applyPageZoomFactor(sanitized)
+                    lifecycleScope.launch {
+                        try {
+                            coordinator.appPreferences?.setPageZoomFactor(sanitized)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                        }
+                    }
+                },
             )
         }
         update = {
@@ -6377,6 +6613,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 isDesktopSite = active?.desktopSite == true
                 historyCount = activeTabHistoryCount()
                 extensionCount = cachedExtensionCount
+                pageZoomFactorState = coordinator.pageZoomFactor
             }
         }
         refreshDrawerNavigation = update
@@ -6407,6 +6644,14 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             activeSettingsRouteState = null
             restoreSettingsRouteOnResume = null
             sheet.dismissNow()
+            action()
+        }
+
+        fun replaceSheet(action: () -> Unit) {
+            if (!isSettingsActive()) return
+            suppressSettingsRestoreOnNextStop = true
+            activeSettingsRouteState = null
+            restoreSettingsRouteOnResume = null
             action()
         }
 
@@ -6453,6 +6698,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 ).collectAsState(initial = AppPreferences.DEFAULT_FULLSCREEN_ORIENTATION_MODE)
             val storedAutoUpdateCheck by (prefs?.autoUpdateCheckEnabled ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_AUTO_UPDATE_CHECK_ENABLED))
                 .collectAsState(initial = AppPreferences.DEFAULT_AUTO_UPDATE_CHECK_ENABLED)
+            val storedShowActiveMediaChip by (prefs?.showActiveMediaChip ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_SHOW_ACTIVE_MEDIA_CHIP))
+                .collectAsState(initial = AppPreferences.DEFAULT_SHOW_ACTIVE_MEDIA_CHIP)
+            val storedPageZoom by (prefs?.pageZoomFactor ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR))
+                .collectAsState(initial = AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR)
+            val storedHapticFeedback by (prefs?.hapticFeedbackEnabled ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_HAPTIC_FEEDBACK_ENABLED))
+                .collectAsState(initial = AppPreferences.DEFAULT_HAPTIC_FEEDBACK_ENABLED)
             var activeTabDesktop by remember(tabId) {
                 mutableStateOf(coordinator.activeTabOrNull()?.desktopSite == true)
             }
@@ -6601,6 +6852,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                             runCatching { p.setMaxActiveSessions(importedSettings.maxActiveSessions) }
                                             runCatching { p.setAutoMorphBubble(importedSettings.autoMorphBubble) }
                                             runCatching { p.setBubbleMagneticSnap(importedSettings.bubbleMagneticSnap) }
+                                            runCatching { p.setShowActiveMediaChip(importedSettings.showActiveMediaChip) }
+                                            runCatching { p.setPageZoomFactor(importedSettings.pageZoomFactor) }
+                                            runCatching { p.setHapticFeedbackEnabled(importedSettings.hapticFeedbackEnabled) }
+                                            com.flowlynx.browser.input.FlowlynxHaptics.enabled = importedSettings.hapticFeedbackEnabled
+                                            pageZoomFactorState = importedSettings.pageZoomFactor
+                                            coordinator.applyPageZoomFactor(importedSettings.pageZoomFactor)
                                         }
                                     }
                                 }
@@ -6625,6 +6882,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             backgroundPlayEnabled = storedBackgroundPlay,
                             autoPipEnabled = storedAutoPip,
                             fullscreenOrientationMode = storedFullscreenOrientation,
+                            showActiveMediaChip = storedShowActiveMediaChip,
                             onBack = { navigateBack() },
                             onBackgroundPlayChange = { checked ->
                                 lifecycleScope.launch {
@@ -6656,6 +6914,17 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                     }
                                 }
                             },
+                            onShowActiveMediaChipChange = { checked ->
+                                lifecycleScope.launch {
+                                    try {
+                                        prefs?.setShowActiveMediaChip(checked)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
+                                    refreshActiveMediaChip()
+                                }
+                            },
                         )
                     }
 
@@ -6682,6 +6951,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                     }
                                 }
                             },
+                            onDownloadDirectUpdate = { tag, pkg ->
+                                startDirectUpdateDownload(tag, pkg)
+                            },
+                            onCancelDirectUpdate = { cancelDirectUpdateDownload() },
+                            onInstallReadyUpdate = { apkPath -> launchReadyUpdateInstall(apkPath) },
+                            directUpdaterEnabled = com.flowlynx.browser.release.DirectUpdateBridge.isEnabledForContext(this@MainActivity),
                             onOpenUrl = { url ->
                                 command {
                                     if (coordinator.openUrlInNewTab(url, inBackground = false, openInPrivate = false) != null) {
@@ -6705,6 +6980,20 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             activeWorkspaceName = workspace.name,
                             activeWorkspaceIcon = workspace.emoji,
                             activeWorkspaceTheme = liveWorkspaceTheme,
+                            pageZoomFactor = storedPageZoom,
+                            onPageZoomChange = { nextZoom ->
+                                val sanitized = AppPreferences.sanitizePageZoomFactor(nextZoom)
+                                pageZoomFactorState = sanitized
+                                coordinator.applyPageZoomFactor(sanitized)
+                                lifecycleScope.launch {
+                                    try {
+                                        prefs?.setPageZoomFactor(sanitized)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
                             onWorkspaceThemeChange = { nextTheme ->
                                 val safe = com.flowlynx.browser.workspaces.WorkspaceTheme.sanitizeTheme(nextTheme)
                                 if (!workspace.isPrivate && coordinator.workspaces.any { it.id == workspace.id }) {
@@ -6779,6 +7068,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             prefsAvailable = prefs != null,
                             autoMorphBubble = autoMorph,
                             bubbleMagneticSnap = magneticSnap,
+                            hapticFeedbackEnabled = storedHapticFeedback,
                             sideRailSummary = sideRailSummary,
                             handleSummary = handleSummary,
                             onBack = { navigateBack() },
@@ -6796,6 +7086,17 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                 lifecycleScope.launch {
                                     try {
                                         prefs?.setBubbleMagneticSnap(checked)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                            onHapticFeedbackChange = { checked ->
+                                com.flowlynx.browser.input.FlowlynxHaptics.enabled = checked
+                                lifecycleScope.launch {
+                                    try {
+                                        prefs?.setHapticFeedbackEnabled(checked)
                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                         throw e
                                     } catch (_: Exception) {
@@ -6838,7 +7139,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             residentPoolSummary = poolSummary,
                             onBack = { navigateBack() },
                             onOpenWorkspaces = {
-                                command {
+                                replaceSheet {
                                     openWorkspaceManager(
                                         create = false,
                                         returnToOverview = false,
@@ -7187,9 +7488,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     SettingsRoute.ClearBrowsingData -> {
                         var selected by remember { mutableStateOf<Set<BrowsingDataPurge.Category>>(emptySet()) }
                         var scope by remember { mutableStateOf(BrowsingDataPurge.Scope.ACTIVE_WORKSPACE) }
+                        var closeOpenTabs by remember { mutableStateOf(false) }
                         val capability by coordinator.purgeCapability.collectAsState()
                         val supported = BrowsingDataPurge.isSelectionCommittable(
-                            BrowsingDataPurge.Selection(selected, scope),
+                            BrowsingDataPurge.Selection(selected, scope, closeOpenTabs),
                             capability.privateWorkspaceOpen,
                             capability.privateGlobalVerified,
                         )
@@ -7212,6 +7514,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                     scope = nextScope
                                 },
                                 capability = capability,
+                                closeOpenTabs = closeOpenTabs,
+                                onCloseOpenTabsChange = { closeOpenTabs = it },
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -7225,7 +7529,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                 }
                                 Button(
                                     onClick = {
-                                        route = SettingsRoute.ClearBrowsingDataConfirm(selected, scope)
+                                        route = SettingsRoute.ClearBrowsingDataConfirm(selected, scope, closeOpenTabs)
                                     },
                                     enabled = supported,
                                     modifier = Modifier.heightIn(min = 48.dp),
@@ -7238,7 +7542,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
                     is SettingsRoute.ClearBrowsingDataConfirm -> {
                         val effects = BrowsingDataPurge.confirmationEffects(
-                            BrowsingDataPurge.Selection(currentRoute.categories, currentRoute.scope),
+                            BrowsingDataPurge.Selection(currentRoute.categories, currentRoute.scope, currentRoute.closeOpenTabs),
                             workspace.name,
                         )
                         Column(
@@ -7272,7 +7576,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                     label = getString(R.string.clear_browsing_data_clear),
                                     onClick = {
                                         val operation = runCatching {
-                                            coordinator.confirmBrowsingDataPurge(currentRoute.categories, currentRoute.scope)
+                                            coordinator.confirmBrowsingDataPurge(
+                                                currentRoute.categories,
+                                                currentRoute.scope,
+                                                currentRoute.closeOpenTabs,
+                                            )
                                         }.getOrNull() ?: return@ExpressiveDestructivePill
                                         sheet.dismissNow()
                                         runBrowsingDataPurge(operation)
@@ -8371,6 +8679,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             sheet = createSurfaceSheet(
                 theme = workspace.theme,
                 isPrivate = workspace.isPrivate,
+                scrollable = false,
                 onDismissed = {
                     extensionDialogShown = false
                     refreshExtensionPanel = null
@@ -8392,10 +8701,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     },
                     onOpenPopup = { extId ->
                         if (!isCurrentSheet()) return@ExtensionsPanel
-                        if (!extensionActions.containsKey(extId) || !extensionById.containsKey(extId)) {
-                            openExtensionPopup(extId)
-                            return@ExtensionsPanel
-                        }
+                        val item = panelState.items.firstOrNull { it.id == extId }
+                        if (item != null && !item.isOpenable) return@ExtensionsPanel
                         sheet.dismissNow()
                         openExtensionPopup(extId)
                     },
@@ -8493,6 +8800,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     enabled = meta.enabled,
                     hasPopupAction = id.isNotEmpty() && extensionActions.containsKey(id),
                     allowedInPrivateBrowsing = meta.allowedInPrivateBrowsing,
+                    optionsPageUrl = meta.optionsPageUrl,
                 )
             } catch (_: Exception) {
                 null
@@ -8598,6 +8906,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 val id = ext.id
                 extensionById[id] = ext
                 ext.setActionDelegate(extensionPopupActionDelegate)
+                ext.setTabDelegate(extensionTabDelegate)
             } catch (_: Exception) {
             }
         }
@@ -8621,30 +8930,59 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
      * Extensions with no known action show a safe notice immediately, and a
      * click with no engine callback falls back to the same notice.
      */
+    private fun openExtensionOptionsPage(extension: WebExtension): Boolean {
+        val optionsUrl = runCatching { extension.metaData.optionsPageUrl?.trim() }.getOrNull()
+            ?.takeIf { it.isNotEmpty() && !it.any(Char::isWhitespace) }
+            ?: return false
+        val workspace = runCatching { coordinator.activeWorkspace() }.getOrNull() ?: return false
+        if (workspace.isPrivate) {
+            val allowedInPrivate = runCatching { extension.metaData.allowedInPrivateBrowsing }.getOrDefault(false)
+            if (!allowedInPrivate) {
+                Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_DENIED_PRIVATE)
+                toastShort(getString(R.string.extensions_popup_private_denied))
+                return true
+            }
+        }
+        val session = coordinator.openExtensionTab(optionsUrl, inBackground = false) ?: return false
+        attachActiveSession()
+        refreshToolbar()
+        return true
+    }
+
     private fun openExtensionPopup(extensionId: String) {
+        val ext = extensionById[extensionId]
         val action = try {
             extensionActions[extensionId]
         } catch (_: Exception) {
             null
         }
-        if (action == null || !extensionById.containsKey(extensionId)) {
+        if (ext == null) {
             Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_UNSUPPORTED)
             toastShort(getString(R.string.extensions_popup_unsupported))
+            return
+        }
+        // Keep GeckoView's active-tab context synchronized before invoking action.click().
+        runCatching { coordinator.syncWebExtensionActiveTab(coordinator.activeTabOrNull()?.session) }
+        if (action == null) {
+            if (!openExtensionOptionsPage(ext)) {
+                Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_UNSUPPORTED)
+                toastShort(getString(R.string.extensions_popup_unsupported))
+            }
             return
         }
         val requestGeneration = popupGeneration
         try {
             action.click()
         } catch (_: Exception) {
-            Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_FAILED)
-            toastShort(getString(R.string.extensions_popup_failed))
+            if (!openExtensionOptionsPage(ext)) {
+                Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_FAILED)
+                toastShort(getString(R.string.extensions_popup_failed))
+            }
             return
         }
         // No-popup fallback: an action without a popup URI never calls back.
-        // A stale generation means a popup opened (or another request ran),
-        // so only the unchanged generation with no bound slot shows notice.
-        // The job is cancelled when the engine calls back (or the popup
-        // closes), so a slow engine never fires a spurious notice.
+        // If the extension exposes an options page, fall back to opening it in
+        // a tab in the active workspace before reporting unsupported.
         try {
             popupFallbackJob?.cancel()
         } catch (_: Exception) {
@@ -8659,6 +8997,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             try {
                 if (coordinator.tabCoordinator.isStaleCallback(popupGeneration, requestGeneration)) return@launch
                 if (extensionPopupSlot.current() == extensionId) return@launch
+                if (openExtensionOptionsPage(ext)) return@launch
                 Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_UNSUPPORTED)
                 toastShort(getString(R.string.extensions_popup_unsupported))
             } catch (_: Exception) {
@@ -8751,7 +9090,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             return null
         }
         val session = try {
-            GeckoSession()
+            val popupSettings = org.mozilla.geckoview.GeckoSessionSettings.Builder()
+                .usePrivateMode(isPrivateContext)
+                .build()
+            GeckoSession(popupSettings)
         } catch (_: Exception) {
             null
         }
@@ -10429,6 +10771,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         if ((hasPrivateRow || startCreatingPrivate) && !updateSecureFlag(forceSecure = true)) return
         lateinit var sheet: WorkspaceSheet
         val managerToken = Any()
+        var sheetCommitted = false
         fun currentManager(): Boolean = activeNavigationToken === managerToken && browserActionsReady() &&
             !savingTransientState && !supportFragmentManager.isStateSaved && !isFinishing && !isDestroyed &&
             lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
@@ -10444,7 +10787,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 if (activeNavigationToken === managerToken) activeNavigationToken = null
                 updateSecureFlag()
                 val returnEpoch = sheetRequestEpoch
-                if ((returnToOverview || returnToSettings) && !replacingNavigationSurface && !savingTransientState && !isFinishing && !isDestroyed && !supportFragmentManager.isStateSaved &&
+                if (sheetCommitted && (returnToOverview || returnToSettings) && !replacingNavigationSurface && !savingTransientState && !isFinishing && !isDestroyed && !supportFragmentManager.isStateSaved &&
                     lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) window.decorView.post {
                     if (sheetRequestEpoch == returnEpoch && (visibleSheet() == null || visibleSheet() === sheet) && compactModalDepth == 0) {
                         if (returnToSettings) showBrowserSettings(initialRoute = returnSettingsRoute) else onTabsClick()
@@ -10596,7 +10939,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 }
             },
         )
-        showSingleSheet(sheet, "WorkspacesSheet", navigationToken = managerToken)
+        showSingleSheet(
+            sheet,
+            "WorkspacesSheet",
+            navigationToken = managerToken,
+            onCommitted = { sheetCommitted = true },
+        )
     }
 
     override fun onPageScroll(session: GeckoSession, workspaceId: java.util.UUID, tabId: java.util.UUID, generation: Long, y: Int) {
@@ -10695,6 +11043,17 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         try {
             refreshRecoveryUi()
         } catch (_: Exception) {
+        }
+    }
+
+    override fun onSessionRecovered() {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || !browserActionsReady()) return@runOnUiThread
+            try {
+                attachActiveSession()
+                refreshToolbar()
+            } catch (_: Exception) {
+            }
         }
     }
 }

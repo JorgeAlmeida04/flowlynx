@@ -34,6 +34,9 @@ val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 
+val enableDirectApkUpdater = (findProperty("flowlynx.enableDirectApkUpdater") as? String)
+    ?.toBooleanStrictOrNull() ?: true
+
 abstract class GeckoDebugLogFactory : AsmClassVisitorFactory<InstrumentationParameters.None> {
     override fun isInstrumentable(classData: ClassData) = StripGeckoDebugLogs.targets(classData.className)
     override fun createClassVisitor(classContext: ClassContext, nextClassVisitor: ClassVisitor): ClassVisitor =
@@ -81,9 +84,10 @@ android {
         applicationId = "com.flowlynx.browser"
         minSdk = 30
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.4.0"
+        versionCode = 6
+        versionName = "1.5.0"
 
+        buildConfigField("boolean", "ENABLE_DIRECT_APK_UPDATER", enableDirectApkUpdater.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -123,6 +127,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     splits {
         abi {
@@ -136,6 +141,9 @@ android {
 }
 
 dependencies {
+    if (enableDirectApkUpdater) {
+        implementation(project(":direct-updater"))
+    }
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.window)

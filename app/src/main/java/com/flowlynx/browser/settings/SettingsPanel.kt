@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.flowlynx.R
+import com.flowlynx.browser.input.rememberFlowlynxHaptics
 import com.flowlynx.browser.panels.ExpressiveActionRow
 import com.flowlynx.browser.panels.ExpressiveCardDivider
 import com.flowlynx.browser.panels.ExpressiveMonoBadge
@@ -205,7 +206,28 @@ sealed interface SettingsUpdateStatus {
     data object Idle : SettingsUpdateStatus
     data object Checking : SettingsUpdateStatus
     data class UpToDate(val latestTag: String) : SettingsUpdateStatus
-    data class UpdateAvailable(val latestTag: String, val releaseUrl: String) : SettingsUpdateStatus
+    data class UpdateAvailable(
+        val latestTag: String,
+        val releaseUrl: String,
+        val directPackage: com.flowlynx.browser.release.UpdateCheckPolicy.DirectUpdatePackage? = null,
+    ) : SettingsUpdateStatus
+    data class Downloading(
+        val latestTag: String,
+        val progressPercent: Int,
+        val downloadedMb: String,
+        val totalMb: String,
+    ) : SettingsUpdateStatus
+    data class Verifying(val latestTag: String) : SettingsUpdateStatus
+    data class ReadyToInstall(
+        val latestTag: String,
+        val apkPath: String,
+        val needsInstallPermission: Boolean,
+    ) : SettingsUpdateStatus
+    data class InstallError(
+        val latestTag: String,
+        val message: String,
+        val releaseUrl: String,
+    ) : SettingsUpdateStatus
     data object Failed : SettingsUpdateStatus
 }
 
@@ -479,10 +501,12 @@ fun MediaPlaybackSettingsPage(
     backgroundPlayEnabled: Boolean,
     autoPipEnabled: Boolean,
     fullscreenOrientationMode: String = AppPreferences.DEFAULT_FULLSCREEN_ORIENTATION_MODE,
+    showActiveMediaChip: Boolean = AppPreferences.DEFAULT_SHOW_ACTIVE_MEDIA_CHIP,
     onBack: () -> Unit,
     onBackgroundPlayChange: (Boolean) -> Unit,
     onAutoPipChange: (Boolean) -> Unit,
     onFullscreenOrientationChange: (String) -> Unit = {},
+    onShowActiveMediaChipChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val resolvedOrientation = AppPreferences.resolveFullscreenOrientationMode(fullscreenOrientationMode)
@@ -539,6 +563,16 @@ fun MediaPlaybackSettingsPage(
                 onCheckedChange = onAutoPipChange,
                 badge = if (autoPipEnabled) "ON" else "OFF",
                 modifier = Modifier.testTag("settings-auto-pip-switch"),
+            )
+            ExpressiveCardDivider()
+            ExpressiveSwitchRow(
+                title = "Floating media chip",
+                summary = "Show a draggable chip when audio plays in another tab",
+                checked = showActiveMediaChip,
+                enabled = prefsAvailable,
+                onCheckedChange = onShowActiveMediaChipChange,
+                badge = if (showActiveMediaChip) "ON" else "OFF",
+                modifier = Modifier.testTag("settings-active-media-chip-switch"),
             )
             ExpressiveCardDivider()
             Column(
@@ -612,6 +646,10 @@ fun AboutFlowlynxSettingsPage(
     onCheckForUpdates: () -> Unit,
     onAutoUpdateCheckChange: (Boolean) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onDownloadDirectUpdate: (String, com.flowlynx.browser.release.UpdateCheckPolicy.DirectUpdatePackage) -> Unit = { _, _ -> },
+    onCancelDirectUpdate: () -> Unit = {},
+    onInstallReadyUpdate: (String) -> Unit = {},
+    directUpdaterEnabled: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var whatsNewExpanded by remember(initialWhatsNewExpanded) {
@@ -813,7 +851,22 @@ fun AboutFlowlynxSettingsPage(
                     is SettingsUpdateStatus.UpToDate ->
                         stringResource(R.string.setting_check_updates_uptodate, "v${appVersion.ifBlank { "1.0" }}")
                     is SettingsUpdateStatus.UpdateAvailable ->
-                        stringResource(R.string.setting_check_updates_available, updateStatus.latestTag)
+                        if (directUpdaterEnabled && updateStatus.directPackage != null) {
+                            "${updateStatus.latestTag} (${updateStatus.directPackage.matchedAbi}) ready for verified in-app install"
+                        } else {
+                            stringResource(R.string.setting_check_updates_available, updateStatus.latestTag)
+                        }
+                    is SettingsUpdateStatus.Downloading ->
+                        "Downloading ${updateStatus.latestTag}: ${updateStatus.downloadedMb} / ${updateStatus.totalMb} (${updateStatus.progressPercent}%)"
+                    is SettingsUpdateStatus.Verifying ->
+                        "Verifying SHA-256 checksum for ${updateStatus.latestTag}…"
+                    is SettingsUpdateStatus.ReadyToInstall ->
+                        if (updateStatus.needsInstallPermission) {
+                            "SHA-256 verified. Allow Install unknown apps for Flowlynx to continue."
+                        } else {
+                            "SHA-256 verified. Tap Install update to upgrade to ${updateStatus.latestTag}."
+                        }
+                    is SettingsUpdateStatus.InstallError -> updateStatus.message
                     SettingsUpdateStatus.Failed -> stringResource(R.string.setting_check_updates_failed)
                 }
                 val updateBadge = when (updateStatus) {
@@ -821,22 +874,135 @@ fun AboutFlowlynxSettingsPage(
                     SettingsUpdateStatus.Checking -> "…"
                     is SettingsUpdateStatus.UpToDate -> "Current"
                     is SettingsUpdateStatus.UpdateAvailable -> updateStatus.latestTag
+                    is SettingsUpdateStatus.Downloading -> "${updateStatus.progressPercent}%"
+                    is SettingsUpdateStatus.Verifying -> "SHA-256"
+                    is SettingsUpdateStatus.ReadyToInstall -> "Verified"
+                    is SettingsUpdateStatus.InstallError -> "Retry"
                     SettingsUpdateStatus.Failed -> "Retry"
                 }
                 ExpressiveActionRow(
                     title = stringResource(R.string.setting_check_updates_title),
                     summary = updateSummary,
                     valueBadge = updateBadge,
-                    enabled = updateStatus !is SettingsUpdateStatus.Checking,
+                    enabled = updateStatus !is SettingsUpdateStatus.Checking &&
+                        updateStatus !is SettingsUpdateStatus.Downloading &&
+                        updateStatus !is SettingsUpdateStatus.Verifying,
                     onClick = {
-                        if (updateStatus is SettingsUpdateStatus.UpdateAvailable) {
-                            onOpenUrl(updateStatus.releaseUrl)
-                        } else {
-                            onCheckForUpdates()
+                        when (updateStatus) {
+                            is SettingsUpdateStatus.UpdateAvailable -> {
+                                val directPkg = updateStatus.directPackage
+                                if (directUpdaterEnabled && directPkg != null) {
+                                    onDownloadDirectUpdate(updateStatus.latestTag, directPkg)
+                                } else {
+                                    onOpenUrl(updateStatus.releaseUrl)
+                                }
+                            }
+                            is SettingsUpdateStatus.ReadyToInstall -> onInstallReadyUpdate(updateStatus.apkPath)
+                            else -> onCheckForUpdates()
                         }
                     },
                     modifier = Modifier.testTag("settings-check-updates-row"),
                 )
+                when (updateStatus) {
+                    is SettingsUpdateStatus.UpdateAvailable -> {
+                        val directPkg = updateStatus.directPackage
+                        if (directUpdaterEnabled && directPkg != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp, bottom = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                androidx.compose.material3.Button(
+                                    onClick = { onDownloadDirectUpdate(updateStatus.latestTag, directPkg) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings-direct-update-download"),
+                                ) {
+                                    Text("Download & install ${updateStatus.latestTag}")
+                                }
+                                androidx.compose.material3.FilledTonalButton(
+                                    onClick = { onOpenUrl(updateStatus.releaseUrl) },
+                                    modifier = Modifier.testTag("settings-direct-update-github"),
+                                ) {
+                                    Text("GitHub")
+                                }
+                            }
+                        }
+                    }
+                    is SettingsUpdateStatus.Downloading -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, bottom = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = { (updateStatus.progressPercent / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings-direct-update-progress"),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                androidx.compose.material3.TextButton(
+                                    onClick = onCancelDirectUpdate,
+                                    modifier = Modifier.testTag("settings-direct-update-cancel"),
+                                ) {
+                                    Text("Cancel download")
+                                }
+                            }
+                        }
+                    }
+                    is SettingsUpdateStatus.Verifying -> {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp)
+                                .testTag("settings-direct-update-verifying"),
+                        )
+                    }
+                    is SettingsUpdateStatus.ReadyToInstall -> {
+                        androidx.compose.material3.Button(
+                            onClick = { onInstallReadyUpdate(updateStatus.apkPath) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                                .testTag("settings-direct-update-install"),
+                        ) {
+                            Text(
+                                if (updateStatus.needsInstallPermission) {
+                                    "Allow install unknown apps"
+                                } else {
+                                    "Install ${updateStatus.latestTag}"
+                                },
+                            )
+                        }
+                    }
+                    is SettingsUpdateStatus.InstallError -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            androidx.compose.material3.FilledTonalButton(
+                                onClick = onCheckForUpdates,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Retry check")
+                            }
+                            androidx.compose.material3.TextButton(
+                                onClick = { onOpenUrl(updateStatus.releaseUrl) },
+                            ) {
+                                Text("Open GitHub")
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
                 ExpressiveCardDivider()
                 ExpressiveSwitchRow(
                     title = stringResource(R.string.setting_auto_update_check_title),
@@ -889,11 +1055,15 @@ private fun SettingsHubCategoryRow(
     iconContainerColor: Color = MaterialTheme.colorScheme.primaryContainer,
     iconContentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
 ) {
+    val haptics = rememberFlowlynxHaptics()
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button) {
+                haptics.tap()
+                onClick()
+            }
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -958,6 +1128,8 @@ fun AppearanceSettingsPage(
     activeWorkspaceIcon: String = "",
     activeWorkspaceTheme: String = com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
     onWorkspaceThemeChange: ((String) -> Unit)? = null,
+    pageZoomFactor: Float = AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR,
+    onPageZoomChange: (Float) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val themeModeOptions = listOf(
@@ -1115,6 +1287,101 @@ fun AppearanceSettingsPage(
                 modifier = Modifier.testTag("settings-extra-radii-row"),
             )
             ExpressiveCardDivider()
+            // Global Text / UI Scale (Zoom) control
+            val zoomSanitized = AppPreferences.sanitizePageZoomFactor(pageZoomFactor)
+            val zoomLabel = AppPreferences.formatPageZoomPercent(zoomSanitized)
+            val canZoomOut = prefsAvailable && zoomSanitized > AppPreferences.MIN_PAGE_ZOOM_FACTOR + 0.001f
+            val canZoomIn = prefsAvailable && zoomSanitized < AppPreferences.MAX_PAGE_ZOOM_FACTOR - 0.001f
+            val isDefaultZoom = kotlin.math.abs(zoomSanitized - AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR) < 0.001f
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings-card-text-zoom"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Text scale (Zoom)",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Adjust webpage font scale across all tabs (80% to 150%)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    ExpressiveMonoBadge(text = zoomLabel, highlighted = !isDefaultZoom)
+                }
+                val zoomHaptics = rememberFlowlynxHaptics()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            zoomHaptics.tick()
+                            onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, -1))
+                        },
+                        enabled = canZoomOut,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
+                            .testTag("settings-zoom-minus"),
+                    ) {
+                        Text(
+                            text = "− Smaller",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            zoomHaptics.tick()
+                            onPageZoomChange(AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR)
+                        },
+                        enabled = prefsAvailable && !isDefaultZoom,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .testTag("settings-zoom-reset"),
+                    ) {
+                        Text(
+                            text = "100%",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            zoomHaptics.tick()
+                            onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, +1))
+                        },
+                        enabled = canZoomIn,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
+                            .testTag("settings-zoom-plus"),
+                    ) {
+                        Text(
+                            text = "+ Larger",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            ExpressiveCardDivider()
             AppIconPickerSection(
                 selectedVariant = AppIconPolicy.sanitizeVariant(appIconVariant),
                 darkMode = appIconDark,
@@ -1132,11 +1399,13 @@ fun NavigationControlsSettingsPage(
     prefsAvailable: Boolean,
     autoMorphBubble: Boolean,
     bubbleMagneticSnap: Boolean,
+    hapticFeedbackEnabled: Boolean = AppPreferences.DEFAULT_HAPTIC_FEEDBACK_ENABLED,
     sideRailSummary: String,
     handleSummary: String,
     onBack: () -> Unit,
     onAutoMorphBubbleChange: (Boolean) -> Unit,
     onBubbleMagneticSnapChange: (Boolean) -> Unit,
+    onHapticFeedbackChange: (Boolean) -> Unit = {},
     onOpenSideRailPosition: () -> Unit,
     onOpenHandlePosition: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1157,6 +1426,16 @@ fun NavigationControlsSettingsPage(
             modifier = Modifier.testTag("settings-card-controls"),
             cornerRadius = 26.dp,
         ) {
+            ExpressiveSwitchRow(
+                title = stringResource(R.string.setting_haptic_feedback_title),
+                summary = stringResource(R.string.setting_haptic_feedback_summary),
+                checked = hapticFeedbackEnabled,
+                enabled = prefsAvailable,
+                onCheckedChange = onHapticFeedbackChange,
+                badge = if (hapticFeedbackEnabled) "ON" else "OFF",
+                modifier = Modifier.testTag("settings-haptic-feedback-row"),
+            )
+            ExpressiveCardDivider()
             ExpressiveSwitchRow(
                 title = stringResource(R.string.setting_auto_morph_title),
                 summary = stringResource(R.string.setting_auto_morph_summary),

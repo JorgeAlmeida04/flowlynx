@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.flowlynx.browser.input.rememberFlowlynxHaptics
 import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
 import com.flowlynx.ui.theme.FlowlynxIcons
@@ -208,6 +209,7 @@ fun ExpressivePanelHeader(
     backTestTag: String? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
+    val haptics = rememberFlowlynxHaptics()
     Row(
         modifier = modifier.fillMaxWidth().padding(bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -217,7 +219,10 @@ fun ExpressivePanelHeader(
             modifier = Modifier
                 .size(40.dp)
                 .then(if (backTestTag != null) Modifier.testTag(backTestTag) else Modifier)
-                .clickable(role = Role.Button, onClick = onBack)
+                .clickable(role = Role.Button) {
+                    haptics.tap()
+                    onBack()
+                }
                 .semantics { contentDescription = backContentDescription },
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -344,6 +349,7 @@ fun ExpressiveSwitchRow(
     enabled: Boolean = true,
     badge: String? = null,
 ) {
+    val haptics = rememberFlowlynxHaptics()
     val contentAlpha = if (enabled) 1f else 0.45f
     Row(
         modifier = modifier
@@ -353,7 +359,10 @@ fun ExpressiveSwitchRow(
                 value = checked,
                 enabled = enabled,
                 role = Role.Switch,
-                onValueChange = onCheckedChange,
+                onValueChange = { next ->
+                    onCheckedChange(next)
+                    haptics.toggle(next)
+                },
             )
             .semantics(mergeDescendants = true) {
                 stateDescription = if (checked) "On" else "Off"
@@ -414,12 +423,16 @@ fun ExpressiveActionRow(
     enabled: Boolean = true,
     trailingChevron: Boolean = true,
 ) {
+    val haptics = rememberFlowlynxHaptics()
     val contentAlpha = if (enabled) 1f else 0.45f
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button) {
+                haptics.tap()
+                onClick()
+            }
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -516,6 +529,7 @@ fun <T> ExpressiveSegmentedPills(
     enabled: Boolean = true,
     testTagPrefix: String? = null,
 ) {
+    val haptics = rememberFlowlynxHaptics()
     FlowRow(
         modifier = modifier
             .fillMaxWidth()
@@ -550,7 +564,10 @@ fun <T> ExpressiveSegmentedPills(
                         selected = isSelected,
                         enabled = enabled,
                         role = Role.RadioButton,
-                        onClick = { onSelect(value) },
+                        onClick = {
+                            haptics.tick()
+                            onSelect(value)
+                        },
                     ),
                 shape = CircleShape,
                 color = containerColor,
@@ -582,6 +599,7 @@ fun ExpressiveDestructivePill(
     enabled: Boolean = true,
     contentDescriptionText: String = label,
 ) {
+    val haptics = rememberFlowlynxHaptics()
     val contentColor = if (enabled) {
         MaterialTheme.colorScheme.onErrorContainer
     } else {
@@ -590,7 +608,10 @@ fun ExpressiveDestructivePill(
     Surface(
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button) {
+                haptics.reject()
+                onClick()
+            }
             .semantics { contentDescription = contentDescriptionText },
         shape = CircleShape,
         color = MaterialTheme.colorScheme.errorContainer,
@@ -623,6 +644,7 @@ fun <T> ExpressiveChoiceList(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptics = rememberFlowlynxHaptics()
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -637,7 +659,10 @@ fun <T> ExpressiveChoiceList(
                     .heightIn(min = 52.dp)
                     .selectable(
                         selected = isSelected,
-                        onClick = { onSelect(value) },
+                        onClick = {
+                            haptics.tick()
+                            onSelect(value)
+                        },
                         role = Role.RadioButton,
                     ),
                 shape = RoundedCornerShape(18.dp),

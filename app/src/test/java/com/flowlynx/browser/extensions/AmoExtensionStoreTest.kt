@@ -104,4 +104,60 @@ class AmoExtensionStoreTest {
         assertEquals("850", AmoExtensionStore.formatUsersCount(850L))
         assertEquals("", AmoExtensionStore.formatUsersCount(0L))
     }
+
+    @Test
+    fun sanitizeDescription_preservesParagraphsBulletsStripsTagsAndCapsLength() {
+        val html = "<p>First &amp; <b>bold</b> paragraph.<br/>Second line.</p>" +
+            "<ul><li>Item one &quot;safe&quot;</li><li><a href=\"https://evil.example\">Item two</a></li></ul>" +
+            "<script>alert(1)</script>"
+        val clean = AmoExtensionStore.sanitizeDescription(html)
+        assertFalse(clean.contains("<"))
+        assertFalse(clean.contains(">"))
+        assertTrue(clean.contains("First & bold paragraph.\nSecond line."))
+        assertTrue(clean.contains("• Item one \"safe\""))
+        assertTrue(clean.contains("• Item two"))
+
+        val huge = "<p>${"a".repeat(5_000)}</p>"
+        assertEquals(AmoExtensionStore.MAX_DESCRIPTION_LENGTH, AmoExtensionStore.sanitizeDescription(huge).length)
+    }
+
+    @Test
+    fun parseAmoSearchResponse_extractsAuthorAndFullDescription() {
+        val json = """
+            {
+              "results": [
+                {
+                  "guid": "addon@darkreader.org",
+                  "slug": "darkreader",
+                  "name": { "en-US": "Dark Reader" },
+                  "summary": { "en-US": "Dark mode for every site." },
+                  "description": { "en-US": "<p>Comfort for your eyes.</p><p>Zero ads &amp; telemetry.</p>" },
+                  "authors": [ { "name": "Dark Reader Ltd" } ],
+                  "average_daily_users": 1800000,
+                  "ratings": { "average": 4.7 },
+                  "current_version": {
+                    "version": "4.9.96",
+                    "file": { "url": "https://addons.mozilla.org/firefox/downloads/file/99/darkreader.xpi" }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val items = AmoExtensionStore.parseAmoSearchResponse(json)
+        assertEquals(1, items.size)
+        val item = items.first()
+        assertEquals("Dark Reader Ltd", item.authorName)
+        assertTrue(item.fullDescription.contains("Comfort for your eyes."))
+        assertTrue(item.fullDescription.contains("Zero ads & telemetry."))
+        assertFalse(item.fullDescription.contains("<p>"))
+    }
+
+    @Test
+    fun curatedFallback_allHaveAuthorsAndFullDescriptions() {
+        for (item in AmoExtensionStore.curatedFallback) {
+            assertTrue("Missing author for ${item.name}", item.authorName.isNotBlank())
+            assertTrue("Missing fullDescription for ${item.name}", item.fullDescription.length > item.summary.length)
+        }
+    }
 }

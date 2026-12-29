@@ -16,6 +16,8 @@ object AmoExtensionStore {
     const val AMO_API_BASE = "https://addons.mozilla.org/api/v5/addons/search/"
     const val DEFAULT_PAGE_SIZE = 20
     const val MAX_SUMMARY_LENGTH = 160
+    const val MAX_DESCRIPTION_LENGTH = 3_000
+    const val MAX_AUTHOR_LENGTH = 80
     const val MAX_QUERY_LENGTH = 100
 
     data class StoreExtensionItem(
@@ -29,6 +31,8 @@ object AmoExtensionStore {
         val averageRating: Double = 0.0,
         val dailyUsers: Long = 0L,
         val isBundledUblock: Boolean = false,
+        val fullDescription: String = "",
+        val authorName: String = "",
     )
 
     /**
@@ -48,6 +52,8 @@ object AmoExtensionStore {
             averageRating = 4.9,
             dailyUsers = 9_500_000L,
             isBundledUblock = true,
+            authorName = "Raymond Hill",
+            fullDescription = "uBlock Origin is a wide-spectrum content blocker engineered for low CPU and memory footprint.\n\nOut of the box it blocks ads, trackers, coin miners, popups, and malware domains using EasyList, EasyPrivacy, Peter Lowe's list, and uBlock's own filters.\n\nBundled directly inside Flowlynx for instant offline installation with full popup controls and filter updates.",
         ),
         StoreExtensionItem(
             id = "addon@darkreader.org",
@@ -59,6 +65,8 @@ object AmoExtensionStore {
             xpiUrl = "https://addons.mozilla.org/firefox/downloads/latest/darkreader/latest.xpi",
             averageRating = 4.7,
             dailyUsers = 1_800_000L,
+            authorName = "Dark Reader Ltd",
+            fullDescription = "Dark Reader analyzes websites in real time and generates a comfortable dark theme with crisp contrast for late-night reading.\n\nFine-tune brightness, contrast, sepia filter, and per-site toggle lists directly from its popup without ads or user data collection.",
         ),
         StoreExtensionItem(
             id = "jid1-MnnxcxisBPnSXQ@jetpack",
@@ -70,6 +78,8 @@ object AmoExtensionStore {
             xpiUrl = "https://addons.mozilla.org/firefox/downloads/latest/privacy-badger17/latest.xpi",
             averageRating = 4.7,
             dailyUsers = 950_000L,
+            authorName = "EFF Technologists",
+            fullDescription = "Built by the Electronic Frontier Foundation, Privacy Badger automatically detects and blocks third-party domains that appear to track you across different websites.\n\nIt also sends Global Privacy Control and Do Not Track signals automatically as you browse.",
         ),
         StoreExtensionItem(
             id = "{446900e4-71c2-419f-a6a7-df9c091e268b}",
@@ -81,6 +91,8 @@ object AmoExtensionStore {
             xpiUrl = "https://addons.mozilla.org/firefox/downloads/latest/bitwarden-password-manager/latest.xpi",
             averageRating = 4.8,
             dailyUsers = 1_200_000L,
+            authorName = "Bitwarden Inc.",
+            fullDescription = "Bitwarden is an open-source, end-to-end encrypted password manager for generating, storing, and autofilling strong credentials and passkeys.\n\nOpen the popup to unlock your vault, search logins, generate passwords, or copy TOTP verification codes.",
         ),
         StoreExtensionItem(
             id = "sponsorBlocker@ajay.app",
@@ -92,6 +104,8 @@ object AmoExtensionStore {
             xpiUrl = "https://addons.mozilla.org/firefox/downloads/latest/sponsorblock/latest.xpi",
             averageRating = 4.9,
             dailyUsers = 780_000L,
+            authorName = "Ajay Ramachandran",
+            fullDescription = "SponsorBlock uses crowdsourced timestamps to automatically skip in-video sponsor reads, intros, outros, interaction reminders, and non-music segments on YouTube.\n\nCustomize which segment categories skip automatically versus show a manual skip button.",
         ),
         StoreExtensionItem(
             id = "{74145f27-f039-47ce-a470-a662b129930a}",
@@ -103,6 +117,8 @@ object AmoExtensionStore {
             xpiUrl = "https://addons.mozilla.org/firefox/downloads/latest/clearurls/latest.xpi",
             averageRating = 4.8,
             dailyUsers = 420_000L,
+            authorName = "Kevin Röbert",
+            fullDescription = "ClearURLs strips known tracking parameters such as utm_source, fbclid, and click-tracking redirects from URLs automatically in the background.\n\nIncludes built-in link cleaning, ETag tracking protection, and per-rule statistics.",
         ),
         StoreExtensionItem(
             id = "jid1-BoFifL9Vbdl2zQ@jetpack",
@@ -114,6 +130,8 @@ object AmoExtensionStore {
             xpiUrl = "https://addons.mozilla.org/firefox/downloads/latest/decentraleyes/latest.xpi",
             averageRating = 4.8,
             dailyUsers = 390_000L,
+            authorName = "Thomas Rientjes",
+            fullDescription = "Decentraleyes intercepts requests to major centralized content delivery networks and injects bundled local copies of common web libraries instead.\n\nWorks seamlessly offline with zero external requests and complements content blockers like uBlock Origin.",
         ),
         StoreExtensionItem(
             id = "{aecec67f-0d10-4fa7-b7c7-609a2db280cf}",
@@ -125,6 +143,8 @@ object AmoExtensionStore {
             xpiUrl = "https://addons.mozilla.org/firefox/downloads/latest/violentmonkey/latest.xpi",
             averageRating = 4.7,
             dailyUsers = 320_000L,
+            authorName = "Gerald",
+            fullDescription = "Violentmonkey lets you run custom userscripts on web pages with full support for GM_* APIs, automatic script updates, and sync options.\n\nOpen the popup or dashboard to manage active scripts for the current site.",
         ),
     )
 
@@ -171,7 +191,44 @@ object AmoExtensionStore {
     fun sanitizeSummary(raw: String?): String {
         if (raw.isNullOrBlank()) return ""
         val noTags = raw.replace(Regex("<[^>]*>"), " ")
-        val decoded = noTags
+        val decoded = decodeHtmlEntities(noTags)
+        return decoded
+            .replace('\n', ' ')
+            .replace('\r', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(MAX_SUMMARY_LENGTH)
+    }
+
+    /**
+     * Pure-JVM HTML-to-plain-text paragraph sanitizer for full AMO descriptions.
+     * Converts `<p>`, `<br>`, `<li>`, and heading closes into readable line/paragraph
+     * breaks, decodes entities, strips all remaining HTML tags (zero clickable links,
+     * zero WebView), and enforces [MAX_DESCRIPTION_LENGTH].
+     */
+    fun sanitizeDescription(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val normalized = raw
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .replace(Regex("(?i)<br\\s*/?>"), "\n")
+            .replace(Regex("(?i)<li[^>]*>"), "\n• ")
+            .replace(Regex("(?i)</li>"), "")
+            .replace(Regex("(?i)</(p|div|ul|ol|h[1-6]|blockquote)>"), "\n\n")
+            .replace(Regex("(?i)<(p|div|ul|ol|h[1-6]|blockquote)[^>]*>"), "\n")
+            .replace(Regex("<[^>]*>"), "")
+        val decoded = decodeHtmlEntities(normalized)
+        val cleanedLines = decoded.lines().map { line ->
+            line.replace(Regex("[ \\t\\u00A0]+"), " ").trim()
+        }
+        val joined = cleanedLines.joinToString("\n")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+        return joined.take(MAX_DESCRIPTION_LENGTH)
+    }
+
+    private fun decodeHtmlEntities(text: String): String {
+        val basic = text
             .replace("&amp;", "&")
             .replace("&quot;", "\"")
             .replace("&#39;", "'")
@@ -179,12 +236,19 @@ object AmoExtensionStore {
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&nbsp;", " ")
-        return decoded
-            .replace('\n', ' ')
-            .replace('\r', ' ')
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .take(MAX_SUMMARY_LENGTH)
+        return basic.replace(Regex("&#(x?[0-9a-fA-F]+);")) { match ->
+            val raw = match.groupValues[1]
+            val codePoint = if (raw.startsWith("x", ignoreCase = true)) {
+                raw.substring(1).toIntOrNull(16)
+            } else {
+                raw.toIntOrNull(10)
+            }
+            if (codePoint != null && codePoint in 32..0x10FFFF && Character.isValidCodePoint(codePoint)) {
+                String(Character.toChars(codePoint))
+            } else {
+                ""
+            }
+        }
     }
 
     /** Compact human-readable user count label (e.g. `8.2M`, `420K`, `1.2K`). */
@@ -224,6 +288,15 @@ object AmoExtensionStore {
                 .take(ExtensionInstaller.MAX_INSTALLED_NAME_LENGTH)
             if (name.isEmpty()) continue
             val summary = sanitizeSummary(extractLocalizedString(obj["summary"]))
+            val fullDescription = sanitizeDescription(extractLocalizedString(obj["description"]))
+                .ifBlank { summary }
+            val authors = obj["authors"] as? List<*>
+            val authorName = ((authors?.firstOrNull() as? Map<*, *>)?.get("name") as? String)
+                ?.replace('\n', ' ')
+                ?.replace('\r', ' ')
+                ?.trim()
+                ?.take(MAX_AUTHOR_LENGTH)
+                .orEmpty()
             val currentVersion = obj["current_version"] as? Map<*, *>
             val version = (currentVersion?.get("version") as? String)?.trim().orEmpty()
                 .replace('\n', ' ')
@@ -254,6 +327,8 @@ object AmoExtensionStore {
                     averageRating = averageRating,
                     dailyUsers = dailyUsers,
                     isBundledUblock = ExtensionInstaller.isUblockId(guid),
+                    fullDescription = fullDescription,
+                    authorName = authorName,
                 ),
             )
         }

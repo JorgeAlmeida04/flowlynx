@@ -604,7 +604,12 @@ fun SideRail(
                                 val steps = DockGestures.stepsFromDisplacement(accum, scrubStepPx)
                                 if (scrubSteps != null && steps != scrubSteps) {
                                     scrubSteps = steps
-                                    if (DockGestures.shouldPlayHaptic(hostView.isHapticFeedbackEnabled)) {
+                                    if (DockGestures.shouldPlayHaptic(
+                                            com.flowlynx.browser.input.FlowlynxHaptics.shouldPerform(
+                                                viewEnabled = hostView.isHapticFeedbackEnabled,
+                                            ),
+                                        )
+                                    ) {
                                         hostView.performHapticFeedback(
                                             android.view.HapticFeedbackConstants.CLOCK_TICK,
                                         )

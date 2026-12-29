@@ -207,4 +207,44 @@ object TabCardMotion {
         if (expiryUptimeMs <= 0L) return 0L
         return (expiryUptimeMs - nowUptimeMs).coerceAtLeast(0L)
     }
+
+    /**
+     * Computes the top-left `(x, y)` coordinates for the floating drag-to-workspace
+     * pill so it always spawns and tracks centered directly under the user's pointer,
+     * clamped inside the overview container bounds.
+     */
+    fun dragProxyTopLeft(
+        pointerXPx: Float,
+        pointerYPx: Float,
+        proxyWidthPx: Float,
+        proxyHeightPx: Float,
+        containerWidthPx: Float,
+        containerHeightPx: Float,
+        edgeMarginPx: Float = 0f,
+    ): Pair<Float, Float> {
+        if (!pointerXPx.isFinite() || !pointerYPx.isFinite() ||
+            !proxyWidthPx.isFinite() || !proxyHeightPx.isFinite()
+        ) {
+            return 0f to 0f
+        }
+        val w = proxyWidthPx.coerceAtLeast(0f)
+        val h = proxyHeightPx.coerceAtLeast(0f)
+        val margin = if (edgeMarginPx.isFinite()) edgeMarginPx.coerceAtLeast(0f) else 0f
+        val rawX = pointerXPx - w * 0.5f
+        val rawY = pointerYPx - h * 0.5f
+        val x = if (containerWidthPx.isFinite() && containerWidthPx > 0f) {
+            val minX = margin.coerceAtMost((containerWidthPx - w).coerceAtLeast(0f) * 0.5f)
+            val maxX = (containerWidthPx - w - minX).coerceAtLeast(minX)
+            rawX.coerceIn(minX, maxX)
+        } else {
+            rawX
+        }
+        val y = if (containerHeightPx.isFinite() && containerHeightPx > 0f) {
+            val maxY = (containerHeightPx - h).coerceAtLeast(0f)
+            rawY.coerceIn(0f, maxY)
+        } else {
+            rawY
+        }
+        return x to y
+    }
 }

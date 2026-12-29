@@ -52,9 +52,9 @@ object UpgradeBannerPolicy {
     ): BubblePillModel.UpgradeWhatsNew {
         val cleanVersion = versionName.trim().ifEmpty { ReleaseNotesPolicy.LATEST_VERSION_NAME }
         val subtitle = if (isPlayStoreInstall) {
-            "3-color themes, custom icons, JSON Backup & Background Play. Tap for What's new"
+            "Low-RAM recovery, Extensions overhaul, Text Zoom & Background Play. Tap for What's new"
         } else {
-            "3-color themes, JSON Backup, Background Play & auto update checks. Tap for details"
+            "Low-RAM recovery, Extensions overhaul, Text Zoom & direct updates (auto update checks on). Tap for details"
         }
         return BubblePillModel.UpgradeWhatsNew(
             versionName = cleanVersion,

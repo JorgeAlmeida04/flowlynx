@@ -18,7 +18,7 @@ object GitHubReleaseChecker {
 
     private const val CONNECT_TIMEOUT_MS = 6_000
     private const val READ_TIMEOUT_MS = 6_000
-    private const val MAX_RESPONSE_BYTES = 64 * 1024
+    private const val MAX_RESPONSE_BYTES = 256 * 1024
 
     fun detectInstallerPackageName(context: Context): String? =
         runCatching {

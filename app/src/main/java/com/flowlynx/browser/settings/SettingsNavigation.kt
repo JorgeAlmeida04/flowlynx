@@ -37,6 +37,7 @@ sealed interface SettingsRoute {
     data class ClearBrowsingDataConfirm(
         val categories: Set<BrowsingDataPurge.Category>,
         val scope: BrowsingDataPurge.Scope,
+        val closeOpenTabs: Boolean = false,
     ) : SettingsRoute
 }
 

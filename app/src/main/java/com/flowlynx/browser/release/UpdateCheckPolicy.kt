@@ -1,12 +1,15 @@
 package com.flowlynx.browser.release
 
+import com.flowlynx.browser.recovery.RecoveryJson
+import java.net.URI
+
 /**
- * Pure-JVM policy for Play-safe non-Play GitHub Releases update checks.
+ * Pure-JVM policy for Play-safe GitHub Releases update checks and direct
+ * in-app ABI-matched APK verification.
  *
- * Completely hides and disables update checks on Google Play Store installs
- * (`com.android.vending`). On sideloaded/GitHub/Orion builds, supports manual
- * checks and an optional 12-hour foreground check that links strictly to
- * official GitHub Releases (never downloads APKs or requests install perms).
+ * Completely hides and disables update checks and direct installation on
+ * Google Play Store installs (`com.android.vending`) or when compiled without
+ * `BuildConfig.ENABLE_DIRECT_APK_UPDATER`.
  */
 object UpdateCheckPolicy {
 
@@ -14,6 +17,18 @@ object UpdateCheckPolicy {
     const val GITHUB_RELEASES_API_URL = "https://api.github.com/repos/JorgeAlmeida04/flowlynx/releases/latest"
     const val GITHUB_RELEASES_PAGE_URL = "https://github.com/JorgeAlmeida04/flowlynx/releases/latest"
     private const val ALLOWED_RELEASE_URL_PREFIX = "https://github.com/JorgeAlmeida04/flowlynx/releases/"
+    const val ALLOWED_DOWNLOAD_URL_PREFIX = "https://github.com/JorgeAlmeida04/flowlynx/releases/download/"
+    const val CHECKSUMS_ASSET_NAME = "SHA256SUMS.txt"
+
+    private val ALLOWED_REDIRECT_HOSTS = setOf(
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+    )
+
+    private val SUPPORTED_APK_ABIS = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+    private val HEX_SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
     /** Maximum frequency for opportunistic foreground update checks (~2x/day). */
     const val AUTO_CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L
@@ -30,9 +45,25 @@ object UpdateCheckPolicy {
         }
     }
 
+    data class ReleaseAsset(
+        val name: String,
+        val downloadUrl: String,
+        val sizeBytes: Long = 0L,
+    )
+
+    data class DirectUpdatePackage(
+        val apkAsset: ReleaseAsset,
+        val checksumsAsset: ReleaseAsset,
+        val matchedAbi: String,
+    )
+
     sealed interface UpdateCheckResult {
         data class UpToDate(val latestTag: String) : UpdateCheckResult
-        data class UpdateAvailable(val latestTag: String, val releaseUrl: String) : UpdateCheckResult
+        data class UpdateAvailable(
+            val latestTag: String,
+            val releaseUrl: String,
+            val assets: List<ReleaseAsset> = emptyList(),
+        ) : UpdateCheckResult
         data object Failed : UpdateCheckResult
     }
 
@@ -41,6 +72,12 @@ object UpdateCheckPolicy {
 
     fun isUpdateUiVisible(installerPackageName: String?): Boolean =
         !isPlayStoreInstall(installerPackageName)
+
+    /** True only on direct-distribution builds installed outside Google Play. */
+    fun isDirectUpdaterAllowed(
+        buildConfigEnabled: Boolean,
+        installerPackageName: String?,
+    ): Boolean = buildConfigEnabled && !isPlayStoreInstall(installerPackageName)
 
     fun shouldRunAutoUpdateCheck(
         installerPackageName: String?,
@@ -84,41 +121,155 @@ object UpdateCheckPolicy {
     }
 
     /**
+     * Strict validation for initial release asset download URLs: must be HTTPS
+     * under Flowlynx's official GitHub Releases `/releases/download/` prefix,
+     * with no whitespace, userinfo, or traversal segments.
+     */
+    fun validateReleaseDownloadUrl(rawUrl: String?): String? {
+        val trimmed = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (trimmed.any { it.isWhitespace() }) return null
+        if (!trimmed.startsWith(ALLOWED_DOWNLOAD_URL_PREFIX)) return null
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            return null
+        }
+        if (!uri.scheme.equals("https", ignoreCase = true)) return null
+        if (uri.userInfo != null || "@" in (uri.authority ?: "")) return null
+        if (!uri.host.equals("github.com", ignoreCase = true)) return null
+        val path = uri.path ?: return null
+        if (".." in path) return null
+        return trimmed
+    }
+
+    /**
+     * Strict validation for HTTPS redirect targets when downloading GitHub
+     * Release assets (e.g. `objects.githubusercontent.com`). Rejects HTTP,
+     * userinfo, whitespace, and any non-GitHub host.
+     */
+    fun isAllowedDownloadRedirectUrl(rawUrl: String?): Boolean {
+        val trimmed = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        if (trimmed.any { it.isWhitespace() }) return false
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            return false
+        }
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (uri.userInfo != null || "@" in (uri.authority ?: "")) return false
+        val host = uri.host?.lowercase() ?: return false
+        return host in ALLOWED_REDIRECT_HOSTS
+    }
+
+    /**
+     * Select the highest-priority ABI-matched `.apk` asset and its companion
+     * `SHA256SUMS.txt` asset from a GitHub Release. Returns null if either is
+     * absent (never allows installing an unverified APK).
+     */
+    fun selectDirectUpdatePackage(
+        assets: List<ReleaseAsset>,
+        supportedAbis: List<String>,
+    ): DirectUpdatePackage? {
+        val checksums = assets.firstOrNull {
+            it.name.equals(CHECKSUMS_ASSET_NAME, ignoreCase = true) &&
+                validateReleaseDownloadUrl(it.downloadUrl) != null
+        } ?: return null
+
+        val normalizedAbis = supportedAbis
+            .map { it.trim().lowercase() }
+            .filter { it in SUPPORTED_APK_ABIS }
+        for (abi in normalizedAbis) {
+            val match = assets.firstOrNull { asset ->
+                val lower = asset.name.lowercase()
+                lower.endsWith("-$abi.apk") &&
+                    !lower.contains("unsigned") &&
+                    validateReleaseDownloadUrl(asset.downloadUrl) != null
+            }
+            if (match != null) {
+                return DirectUpdatePackage(
+                    apkAsset = match,
+                    checksumsAsset = checksums,
+                    matchedAbi = abi,
+                )
+            }
+        }
+        return null
+    }
+
+    /**
+     * Parse standard `sha256sum` output (`<64-hex>  <filename>`) into a map of
+     * filename -> lowercase 64-char SHA-256 hex digest. Ignores malformed lines.
+     */
+    fun parseSha256Sums(content: String?): Map<String, String> {
+        if (content.isNullOrBlank()) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for (rawLine in content.lines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val parts = line.split(Regex("\\s+"), limit = 2)
+            if (parts.size != 2) continue
+            val hash = parts[0].trim()
+            val fileName = parts[1].trim().removePrefix("*").substringAfterLast('/')
+            if (!HEX_SHA256_REGEX.matches(hash) || fileName.isEmpty()) continue
+            out[fileName] = hash.lowercase()
+        }
+        return out
+    }
+
+    /**
+     * Verify [actualSha256Hex] against the expected digest for [apkFileName]
+     * in [sumsContent]. Returns false on missing file, malformed digest, or
+     * mismatch.
+     */
+    fun verifyExpectedSha256(
+        sumsContent: String?,
+        apkFileName: String,
+        actualSha256Hex: String?,
+    ): Boolean {
+        val cleanActual = actualSha256Hex?.trim()?.lowercase() ?: return false
+        if (!HEX_SHA256_REGEX.matches(cleanActual)) return false
+        val expected = parseSha256Sums(sumsContent)[apkFileName] ?: return false
+        return expected == cleanActual
+    }
+
+    /**
      * Parse GitHub's `/releases/latest` JSON payload on pure JVM without
-     * Android `org.json` runtime dependencies.
+     * Android `org.json` runtime dependencies, including verified release
+     * `assets` for direct ABI-matched updates.
      */
     fun parseLatestReleaseJson(
         json: String,
         currentVersionName: String,
     ): UpdateCheckResult {
         if (json.isBlank()) return UpdateCheckResult.Failed
-        val isDraft = extractJsonBoolean(json, "draft") == true
-        val isPrerelease = extractJsonBoolean(json, "prerelease") == true
-        val tagName = extractJsonString(json, "tag_name")?.trim()?.takeIf { it.isNotEmpty() }
+        val root = RecoveryJson.parseObject(json) ?: return UpdateCheckResult.Failed
+        val isDraft = root["draft"] as? Boolean == true
+        val isPrerelease = root["prerelease"] as? Boolean == true
+        val tagName = (root["tag_name"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
             ?: return UpdateCheckResult.Failed
         if (isDraft || isPrerelease) {
             return UpdateCheckResult.UpToDate(currentVersionName)
         }
-        val htmlUrl = sanitizeReleaseUrl(extractJsonString(json, "html_url"))
+        val htmlUrl = sanitizeReleaseUrl(root["html_url"] as? String)
+        val rawAssets = root["assets"] as? List<*> ?: emptyList<Any?>()
+        val parsedAssets = rawAssets.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val name = (obj["name"] as? String)?.trim()?.takeIf {
+                it.isNotEmpty() && !it.contains('/') && !it.contains('\\') && !it.contains("..")
+            } ?: return@mapNotNull null
+            val downloadUrl = validateReleaseDownloadUrl(obj["browser_download_url"] as? String)
+                ?: return@mapNotNull null
+            val size = (obj["size"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+            ReleaseAsset(name = name, downloadUrl = downloadUrl, sizeBytes = size)
+        }
         return if (isRemoteVersionNewer(currentVersionName, tagName)) {
-            UpdateCheckResult.UpdateAvailable(latestTag = tagName, releaseUrl = htmlUrl)
+            UpdateCheckResult.UpdateAvailable(
+                latestTag = tagName,
+                releaseUrl = htmlUrl,
+                assets = parsedAssets,
+            )
         } else {
             UpdateCheckResult.UpToDate(latestTag = tagName)
-        }
-    }
-
-    private fun extractJsonString(json: String, key: String): String? {
-        val regex = Regex("\"$key\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
-        val raw = regex.find(json)?.groupValues?.getOrNull(1) ?: return null
-        return raw.replace("\\/", "/").replace("\\\"", "\"")
-    }
-
-    private fun extractJsonBoolean(json: String, key: String): Boolean? {
-        val regex = Regex("\"$key\"\\s*:\\s*(true|false)")
-        return when (regex.find(json)?.groupValues?.getOrNull(1)) {
-            "true" -> true
-            "false" -> false
-            else -> null
         }
     }
 }

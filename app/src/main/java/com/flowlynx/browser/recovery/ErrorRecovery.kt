@@ -146,4 +146,53 @@ object ErrorRecovery {
         newGeneration = generation + 1,
         safeFallbackUrl = resolveRetryUrl(currentUrl, fallbackUrl) ?: "",
     )
+
+    /**
+     * Non-fatal OS background kill (LMK / `ContentDelegate.onKill`) retire outcome.
+     * Preserves tab identity and safe URL/title, bumps generation to fence stale
+     * callbacks from the dead session, and preserves encrypted checkpoint eligibility
+     * for standard tabs only (private tabs stay RAM/reload-only).
+     */
+    data class KillRetire(
+        val tabId: String,
+        val newGeneration: Long,
+        val safeFallbackUrl: String,
+        val preserveCheckpoint: Boolean,
+        val recoveryQuality: RecoveryQuality,
+    )
+
+    fun prepareKillRetire(
+        tabId: String,
+        generation: Long,
+        currentUrl: String?,
+        fallbackUrl: String?,
+        isPrivate: Boolean,
+        hasCheckpoint: Boolean,
+    ): KillRetire {
+        val safe = resolveRetryUrl(currentUrl, fallbackUrl) ?: ""
+        val keepCheckpoint = !isPrivate && hasCheckpoint
+        val quality = when {
+            keepCheckpoint -> RecoveryQuality.CHECKPOINT
+            safe.isNotEmpty() -> RecoveryQuality.RELOAD_ONLY
+            else -> RecoveryQuality.NONE
+        }
+        return KillRetire(
+            tabId = tabId,
+            newGeneration = generation + 1,
+            safeFallbackUrl = safe,
+            preserveCheckpoint = keepCheckpoint,
+            recoveryQuality = quality,
+        )
+    }
+
+    /**
+     * True when a killed or closed (`!session.isOpen`) foreground session should
+     * transparently reopen right away instead of showing a dead black surface.
+     */
+    fun shouldAutoRecoverKilledSession(
+        isForeground: Boolean,
+        isPendingDeleteOrDismiss: Boolean,
+        hasSafeDestination: Boolean,
+        preserveCheckpoint: Boolean,
+    ): Boolean = isForeground && !isPendingDeleteOrDismiss && (hasSafeDestination || preserveCheckpoint)
 }

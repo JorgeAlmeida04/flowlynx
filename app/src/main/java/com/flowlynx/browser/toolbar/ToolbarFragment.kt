@@ -162,6 +162,7 @@ class ToolbarFragment : Fragment() {
                         fullscreenSuppressed = fullscreenSuppressedState || sidebarDockedSuppressedState,
                         pageLoading = pageLoading,
                         pageLoadProgress = pageLoadProgress,
+                        currentUrl = lastUrl,
                         recoveryCard = if (card != null) {
                             {
                                 val radii = LocalFlowlynxRadii.current
@@ -582,12 +583,7 @@ class ToolbarFragment : Fragment() {
 
     /** CONFIRM haptic for a committed workspace switch. */
     fun playConfirmHaptic() {
-        try {
-            val root = view ?: return
-            if (!DockGestures.shouldPlayHaptic(root.isHapticFeedbackEnabled)) return
-            root.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-        } catch (_: Exception) {
-        }
+        com.flowlynx.browser.input.FlowlynxHaptics.confirm(view)
     }
 
     private fun hideKeyboard() {
