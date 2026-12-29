@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
+import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -55,10 +58,27 @@ TARGETS: list[ArtifactTarget] = [
 ]
 
 
-def fetch_text(url: str, timeout: int = 20) -> str:
-    req = urllib.request.Request(url, headers={"User-Agent": "flowlynx-dependency-robot/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8")
+TRANSIENT_HTTP_CODES = {408, 425, 429, 500, 502, 503, 504}
+
+
+def fetch_text(url: str, timeout: int = 20, max_attempts: int = 3, backoff_seconds: float = 1.5) -> str:
+    last_error: Exception | None = None
+    for attempt in range(1, max(1, max_attempts) + 1):
+        req = urllib.request.Request(url, headers={"User-Agent": "flowlynx-dependency-robot/1.1"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            last_error = exc
+            if exc.code not in TRANSIENT_HTTP_CODES or attempt >= max_attempts:
+                raise
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            last_error = exc
+            if attempt >= max_attempts:
+                raise
+        time.sleep(backoff_seconds * attempt)
+    assert last_error is not None
+    raise last_error
 
 
 def version_sort_key(version: str) -> tuple[tuple[int, int | str], ...]:
@@ -156,15 +176,20 @@ def main() -> int:
     selected = [t for t in TARGETS if args.scope == "all" or t.category == "gecko"]
     updates: list[tuple[str, str, str, str]] = []
     errors: list[str] = []
+    config_errors: list[str] = []
+    successful_lookups = 0
 
     for target in selected:
         current = current_versions.get(target.key)
         if not current:
-            errors.append(f"Missing version key `{target.key}` in gradle/libs.versions.toml")
+            msg = f"Missing version key `{target.key}` in gradle/libs.versions.toml"
+            errors.append(msg)
+            config_errors.append(msg)
             continue
         try:
             latest = latest_maven_version(target)
-        except (urllib.error.URLError, ET.ParseError, RuntimeError) as exc:
+            successful_lookups += 1
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, ET.ParseError, RuntimeError) as exc:
             errors.append(f"Failed to check `{target.key}` ({target.group}:{target.artifact}): {exc}")
             continue
         if version_sort_key(latest) > version_sort_key(current):
@@ -178,11 +203,12 @@ def main() -> int:
         if current_gradle:
             try:
                 latest_gradle, latest_sha = latest_gradle_release()
+                successful_lookups += 1
                 if version_sort_key(latest_gradle) > version_sort_key(current_gradle):
                     updates.append(("gradleWrapper", "gradle-wrapper", current_gradle, latest_gradle))
                     if args.apply:
                         wrapper_text = update_gradle_wrapper(wrapper_text, latest_gradle, latest_sha)
-            except (urllib.error.URLError, KeyError, json.JSONDecodeError) as exc:
+            except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, KeyError, json.JSONDecodeError) as exc:
                 errors.append(f"Failed to check Gradle Wrapper: {exc}")
 
     if args.apply and updates:
@@ -210,7 +236,22 @@ def main() -> int:
         args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
         args.markdown_out.write_text(report, encoding="utf-8")
 
-    return 1 if errors and not updates else 0
+    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step_summary:
+        try:
+            with Path(step_summary).open("a", encoding="utf-8") as fh:
+                fh.write(f"## Dependency Update Robot (`scope={args.scope}`)\n\n")
+                fh.write(report)
+                fh.write("\n")
+        except OSError:
+            pass
+
+    # Fail loudly on missing local version keys or a total network outage (0 successful lookups).
+    # Single transient upstream registry blips after retries surface in the report & job summary
+    # without paging the maintainer with false-alarm workflow failures.
+    if config_errors or (errors and successful_lookups == 0):
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

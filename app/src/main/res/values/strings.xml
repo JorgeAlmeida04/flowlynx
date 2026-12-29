@@ -337,6 +337,13 @@
     <string name="setting_background_play_summary">Keep videos and audio playing when you switch apps or lock your screen</string>
     <string name="setting_auto_pip_title">Auto-PiP in fullscreen</string>
     <string name="setting_auto_pip_summary">Enter Picture-in-Picture automatically when swiping home from a fullscreen video</string>
+    <string name="setting_fullscreen_orientation_title">Fullscreen orientation</string>
+    <string name="setting_fullscreen_orientation_follow">Follow device</string>
+    <string name="setting_fullscreen_orientation_landscape">Landscape</string>
+    <string name="setting_fullscreen_orientation_portrait">Portrait</string>
+    <string name="setting_fullscreen_orientation_summary_follow">Matches your phone rotation lock: stays vertical fullscreen when Auto-Rotate is off</string>
+    <string name="setting_fullscreen_orientation_summary_landscape">Automatically rotate fullscreen videos to horizontal widescreen</string>
+    <string name="setting_fullscreen_orientation_summary_portrait">Always keep fullscreen videos upright in vertical portrait view</string>
     <string name="setting_media_privacy_note">Private Tabs are strictly redacted: lock-screen controls, notifications, and the media chip never show private video titles, channels, or thumbnails.</string>
     <string name="setting_about_flowlynx_title">About Flowlynx</string>
     <string name="setting_hub_about_summary">Version %1$s · What\'s new &amp; app info</string>

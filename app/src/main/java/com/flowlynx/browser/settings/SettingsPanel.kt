@@ -198,18 +198,37 @@ sealed interface SettingsUpdateStatus {
     data object Failed : SettingsUpdateStatus
 }
 
-/** Category sub-page: Media & Playback (Background Play, Auto-PiP, privacy redaction note). */
+/** Category sub-page: Media & Playback (Background Play, Auto-PiP, Fullscreen orientation, privacy note). */
 @Composable
 fun MediaPlaybackSettingsPage(
     isPrivate: Boolean,
     prefsAvailable: Boolean,
     backgroundPlayEnabled: Boolean,
     autoPipEnabled: Boolean,
+    fullscreenOrientationMode: String = AppPreferences.DEFAULT_FULLSCREEN_ORIENTATION_MODE,
     onBack: () -> Unit,
     onBackgroundPlayChange: (Boolean) -> Unit,
     onAutoPipChange: (Boolean) -> Unit,
+    onFullscreenOrientationChange: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val resolvedOrientation = AppPreferences.resolveFullscreenOrientationMode(fullscreenOrientationMode)
+    val orientationOptions = listOf(
+        com.flowlynx.browser.toolbar.FullscreenPolicy.ORIENTATION_FOLLOW_SYSTEM to
+            stringResource(R.string.setting_fullscreen_orientation_follow),
+        com.flowlynx.browser.toolbar.FullscreenPolicy.ORIENTATION_ALWAYS_LANDSCAPE to
+            stringResource(R.string.setting_fullscreen_orientation_landscape),
+        com.flowlynx.browser.toolbar.FullscreenPolicy.ORIENTATION_STAY_PORTRAIT to
+            stringResource(R.string.setting_fullscreen_orientation_portrait),
+    )
+    val orientationSummary = when (resolvedOrientation) {
+        com.flowlynx.browser.toolbar.FullscreenPolicy.ORIENTATION_ALWAYS_LANDSCAPE ->
+            stringResource(R.string.setting_fullscreen_orientation_summary_landscape)
+        com.flowlynx.browser.toolbar.FullscreenPolicy.ORIENTATION_STAY_PORTRAIT ->
+            stringResource(R.string.setting_fullscreen_orientation_summary_portrait)
+        else ->
+            stringResource(R.string.setting_fullscreen_orientation_summary_follow)
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -248,6 +267,31 @@ fun MediaPlaybackSettingsPage(
                 badge = if (autoPipEnabled) "ON" else "OFF",
                 modifier = Modifier.testTag("settings-auto-pip-switch"),
             )
+            ExpressiveCardDivider()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.setting_fullscreen_orientation_title),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                ExpressiveSegmentedPills(
+                    options = orientationOptions,
+                    selected = resolvedOrientation,
+                    onSelect = onFullscreenOrientationChange,
+                    enabled = prefsAvailable,
+                    testTagPrefix = "settings-fullscreen-orientation",
+                )
+                Text(
+                    text = orientationSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         ExpressiveTonalCard(
             modifier = Modifier.testTag("settings-card-media-privacy-note"),

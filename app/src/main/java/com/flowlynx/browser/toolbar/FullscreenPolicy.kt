@@ -9,6 +9,80 @@ package com.flowlynx.browser.toolbar
  */
 object FullscreenPolicy {
 
+    /** Follow Android's Auto-Rotate: portrait-locked phones stay vertical fullscreen (Brave model). */
+    const val ORIENTATION_FOLLOW_SYSTEM = "FOLLOW_SYSTEM"
+
+    /** Allow and prefer landscape whenever entering video fullscreen. */
+    const val ORIENTATION_ALWAYS_LANDSCAPE = "ALWAYS_LANDSCAPE"
+
+    /** Stay in portrait fullscreen even when Android Auto-Rotate is enabled. */
+    const val ORIENTATION_STAY_PORTRAIT = "STAY_PORTRAIT"
+
+    const val DEFAULT_FULLSCREEN_ORIENTATION = ORIENTATION_FOLLOW_SYSTEM
+
+    // Mirrors android.content.pm.ActivityInfo constants for pure-JVM testing.
+    const val ACTIVITY_INFO_LANDSCAPE = 0
+    const val ACTIVITY_INFO_PORTRAIT = 1
+    const val ACTIVITY_INFO_SENSOR_LANDSCAPE = 6
+    const val ACTIVITY_INFO_SENSOR_PORTRAIT = 7
+    const val ACTIVITY_INFO_REVERSE_LANDSCAPE = 8
+    const val ACTIVITY_INFO_USER_LANDSCAPE = 11
+    const val ACTIVITY_INFO_USER_PORTRAIT = 12
+
+    enum class OrientationLockDecision {
+        ALLOW_REQUESTED,
+        DENY_KEEP_CURRENT,
+    }
+
+    /** Sanitize persisted fullscreen orientation token; unknown/blank -> `FOLLOW_SYSTEM`. */
+    fun sanitizeFullscreenOrientationMode(raw: String?): String = when (raw?.trim()?.uppercase()) {
+        ORIENTATION_ALWAYS_LANDSCAPE -> ORIENTATION_ALWAYS_LANDSCAPE
+        ORIENTATION_STAY_PORTRAIT -> ORIENTATION_STAY_PORTRAIT
+        else -> ORIENTATION_FOLLOW_SYSTEM
+    }
+
+    /** True when a site's orientation lock request asks for any landscape orientation. */
+    fun isLandscapeOrientationRequest(activityInfoOrientation: Int): Boolean =
+        activityInfoOrientation == ACTIVITY_INFO_LANDSCAPE ||
+            activityInfoOrientation == ACTIVITY_INFO_SENSOR_LANDSCAPE ||
+            activityInfoOrientation == ACTIVITY_INFO_REVERSE_LANDSCAPE ||
+            activityInfoOrientation == ACTIVITY_INFO_USER_LANDSCAPE
+
+    /**
+     * Decide whether to honor a webpage's `screen.orientation.lock(...)` request.
+     *
+     * - `FOLLOW_SYSTEM` (default): matches Brave/Chromium — denies forced landscape
+     *   when Android Auto-Rotate is OFF so videos stay cleanly in vertical fullscreen.
+     * - `ALWAYS_LANDSCAPE`: allows site orientation locks normally.
+     * - `STAY_PORTRAIT`: denies landscape lock requests even with Auto-Rotate ON.
+     */
+    fun resolveContentOrientationLock(
+        mode: String,
+        systemAutoRotateEnabled: Boolean,
+        requestedOrientation: Int,
+    ): OrientationLockDecision {
+        val landscapeRequested = isLandscapeOrientationRequest(requestedOrientation)
+        return when (sanitizeFullscreenOrientationMode(mode)) {
+            ORIENTATION_STAY_PORTRAIT ->
+                if (landscapeRequested) OrientationLockDecision.DENY_KEEP_CURRENT
+                else OrientationLockDecision.ALLOW_REQUESTED
+            ORIENTATION_ALWAYS_LANDSCAPE -> OrientationLockDecision.ALLOW_REQUESTED
+            else ->
+                if (landscapeRequested && !systemAutoRotateEnabled) OrientationLockDecision.DENY_KEEP_CURRENT
+                else OrientationLockDecision.ALLOW_REQUESTED
+        }
+    }
+
+    /**
+     * Optional Activity orientation to request when entering HTML5 fullscreen.
+     * Returns `null` for `FOLLOW_SYSTEM` so the device's natural orientation applies.
+     */
+    fun resolveFullscreenEntryOrientation(mode: String): Int? = when (sanitizeFullscreenOrientationMode(mode)) {
+        ORIENTATION_ALWAYS_LANDSCAPE -> ACTIVITY_INFO_SENSOR_LANDSCAPE
+        ORIENTATION_STAY_PORTRAIT -> ACTIVITY_INFO_SENSOR_PORTRAIT
+        else -> null
+    }
+
     /**
      * Authoritative window + chrome presentation state derived from whether the
      * active foreground tab is currently in HTML5 fullscreen.

@@ -110,6 +110,14 @@ class MediaPlaybackPolicyTest {
 
         assertTrue(MediaPlaybackPolicy.shouldRetainSessionOnPause(backgroundPlayEnabled = true))
         assertFalse(MediaPlaybackPolicy.shouldRetainSessionOnPause(backgroundPlayEnabled = false))
+        // Pausing inside active PiP must retain the session even when Background Play is OFF
+        // so tapping Play in PiP can resume playback.
+        assertTrue(
+            MediaPlaybackPolicy.shouldRetainSessionOnPause(
+                backgroundPlayEnabled = false,
+                isInPictureInPicture = true,
+            ),
+        )
     }
 
     @Test

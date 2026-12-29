@@ -101,6 +101,29 @@ object PipPolicy {
         !isLifecycleAtLeastStarted &&
         !isChangingConfigurations
 
+    /**
+     * When the user expands out of PiP back into the Activity (lifecycle is at
+     * least STARTED and not a config change), GeckoView must be notified of the
+     * restored full window configuration and viewport bounds because config
+     * notifications were suppressed while inside tiny PiP bounds.
+     */
+    fun shouldResyncViewportOnPipExit(
+        isNowInPip: Boolean,
+        wasInPip: Boolean,
+        isLifecycleAtLeastStarted: Boolean,
+        isChangingConfigurations: Boolean,
+    ): Boolean = !isNowInPip &&
+        wasInPip &&
+        isLifecycleAtLeastStarted &&
+        !isChangingConfigurations
+
+    /** Re-assert foreground session active state when expanding back from PiP. */
+    fun shouldResumeSessionActiveOnPipExit(
+        isNowInPip: Boolean,
+        wasInPip: Boolean,
+        isLifecycleAtLeastStarted: Boolean,
+    ): Boolean = !isNowInPip && wasInPip && isLifecycleAtLeastStarted
+
     /** Browser chrome (toolbar, side rail, Zen sidebar, media chip) hides in fullscreen or PiP. */
     fun shouldHideBrowserChrome(
         isInPictureInPicture: Boolean,

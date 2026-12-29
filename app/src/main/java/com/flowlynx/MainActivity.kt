@@ -3555,11 +3555,23 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             if (::geckoView.isInitialized) {
                 runCatching { geckoView.session?.sessionPictureInPicture?.setKeepActive(false) }
             }
+            val atLeastStarted = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
             val shouldPause = com.flowlynx.browser.media.PipPolicy.shouldPauseOnPipExit(
                 isNowInPip = false,
                 wasInPip = wasInPictureInPictureMode,
-                isLifecycleAtLeastStarted = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED),
+                isLifecycleAtLeastStarted = atLeastStarted,
                 isChangingConfigurations = isChangingConfigurations,
+            )
+            val shouldResyncViewport = com.flowlynx.browser.media.PipPolicy.shouldResyncViewportOnPipExit(
+                isNowInPip = false,
+                wasInPip = wasInPictureInPictureMode,
+                isLifecycleAtLeastStarted = atLeastStarted,
+                isChangingConfigurations = isChangingConfigurations,
+            )
+            val shouldResumeActive = com.flowlynx.browser.media.PipPolicy.shouldResumeSessionActiveOnPipExit(
+                isNowInPip = false,
+                wasInPip = wasInPictureInPictureMode,
+                isLifecycleAtLeastStarted = atLeastStarted,
             )
             wasInPictureInPictureMode = false
             if (shouldPause && ::coordinator.isInitialized) {
@@ -3567,6 +3579,20 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             }
             lastAppliedOrientation = newConfig.orientation
             lastDisplayRotation = currentDisplayRotation()
+            if (shouldResumeActive && ::geckoView.isInitialized) {
+                runCatching {
+                    geckoView.session?.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+                    geckoView.session?.setActive(true)
+                }
+            }
+            if (shouldResyncViewport) {
+                if (::coordinator.isInitialized) {
+                    coordinator.notifyRuntimeConfigurationChanged(newConfig)
+                    coordinator.notifyRuntimeOrientationChanged(newConfig.orientation)
+                }
+                applyAdaptiveLayout()
+                scheduleGeckoViewportResync(newConfig.orientation)
+            }
             syncFullscreenPresentation()
             updatePictureInPictureParams()
             refreshActiveMediaChip()
@@ -3639,11 +3665,29 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         runCatching { dm.unregisterDisplayListener(listener) }
     }
 
+    private fun isSystemAutoRotateEnabled(): Boolean = try {
+        android.provider.Settings.System.getInt(
+            contentResolver,
+            android.provider.Settings.System.ACCELEROMETER_ROTATION,
+            0,
+        ) == 1
+    } catch (_: Exception) {
+        false
+    }
+
     private fun attachRuntimeOrientationDelegate() {
         if (!::coordinator.isInitialized || !coordinator.isRuntimeInitialized()) return
         if (runtimeOrientationDelegate != null) return
         val delegate = object : org.mozilla.geckoview.OrientationController.OrientationDelegate {
             override fun onOrientationLock(aOrientation: Int): org.mozilla.geckoview.GeckoResult<org.mozilla.geckoview.AllowOrDeny> {
+                val decision = com.flowlynx.browser.toolbar.FullscreenPolicy.resolveContentOrientationLock(
+                    mode = coordinator.fullscreenOrientationMode,
+                    systemAutoRotateEnabled = isSystemAutoRotateEnabled(),
+                    requestedOrientation = aOrientation,
+                )
+                if (decision == com.flowlynx.browser.toolbar.FullscreenPolicy.OrientationLockDecision.DENY_KEEP_CURRENT) {
+                    return org.mozilla.geckoview.GeckoResult.fromValue(org.mozilla.geckoview.AllowOrDeny.DENY)
+                }
                 runOnUiThread {
                     if (isFinishing || isDestroyed || !coordinator.ownsUi(this@MainActivity)) return@runOnUiThread
                     orientationLockedByContent = true
@@ -5079,6 +5123,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 dismissContextMenu()
                 dismissVisibleSheet()
                 tabOverviewOverlay?.dismissImmediate()
+                val preferredOrientation = com.flowlynx.browser.toolbar.FullscreenPolicy
+                    .resolveFullscreenEntryOrientation(coordinator.fullscreenOrientationMode)
+                if (preferredOrientation != null) {
+                    orientationLockedByContent = true
+                    requestedOrientation = preferredOrientation
+                }
             } else if (!isInPictureInPictureMode &&
                 com.flowlynx.browser.toolbar.FullscreenPolicy.shouldUnlockOrientationOnFullscreenExit(
                     exitingFullscreen = true,
@@ -6106,6 +6156,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 .collectAsState(initial = AppPreferences.DEFAULT_BACKGROUND_PLAY_ENABLED)
             val storedAutoPip by (prefs?.autoPipEnabled ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_AUTO_PIP_ENABLED))
                 .collectAsState(initial = AppPreferences.DEFAULT_AUTO_PIP_ENABLED)
+            val storedFullscreenOrientation by (
+                prefs?.fullscreenOrientationMode
+                    ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_FULLSCREEN_ORIENTATION_MODE)
+                ).collectAsState(initial = AppPreferences.DEFAULT_FULLSCREEN_ORIENTATION_MODE)
             val storedAutoUpdateCheck by (prefs?.autoUpdateCheckEnabled ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_AUTO_UPDATE_CHECK_ENABLED))
                 .collectAsState(initial = AppPreferences.DEFAULT_AUTO_UPDATE_CHECK_ENABLED)
             var activeTabDesktop by remember(tabId) {
@@ -6204,6 +6258,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             prefsAvailable = prefs != null,
                             backgroundPlayEnabled = storedBackgroundPlay,
                             autoPipEnabled = storedAutoPip,
+                            fullscreenOrientationMode = storedFullscreenOrientation,
                             onBack = { navigateBack() },
                             onBackgroundPlayChange = { checked ->
                                 lifecycleScope.launch {
@@ -6219,6 +6274,16 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                 lifecycleScope.launch {
                                     try {
                                         prefs?.setAutoPipEnabled(checked)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                            onFullscreenOrientationChange = { mode ->
+                                lifecycleScope.launch {
+                                    try {
+                                        prefs?.setFullscreenOrientationMode(mode)
                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                         throw e
                                     } catch (_: Exception) {

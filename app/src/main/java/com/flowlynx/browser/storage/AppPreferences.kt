@@ -57,12 +57,15 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val BACKGROUND_PLAY_ENABLED = booleanPreferencesKey("background_play_enabled")
         val AUTO_PIP_ENABLED = booleanPreferencesKey("auto_pip_enabled")
+        val FULLSCREEN_ORIENTATION_MODE = stringPreferencesKey("fullscreen_orientation_mode")
         val AUTO_UPDATE_CHECK_ENABLED = booleanPreferencesKey("auto_update_check_enabled")
         val LAST_SEEN_VERSION_CODE = intPreferencesKey("last_seen_version_code")
         val LAST_UPDATE_CHECK_EPOCH_MS = longPreferencesKey("last_update_check_epoch_ms")
 
         const val DEFAULT_BACKGROUND_PLAY_ENABLED = true
         const val DEFAULT_AUTO_PIP_ENABLED = true
+        const val DEFAULT_FULLSCREEN_ORIENTATION_MODE =
+            com.flowlynx.browser.toolbar.FullscreenPolicy.DEFAULT_FULLSCREEN_ORIENTATION
         const val DEFAULT_AUTO_UPDATE_CHECK_ENABLED = true
 
         fun resolveBackgroundPlayEnabled(stored: Boolean?): Boolean =
@@ -70,6 +73,12 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
         fun resolveAutoPipEnabled(stored: Boolean?): Boolean =
             stored ?: DEFAULT_AUTO_PIP_ENABLED
+
+        fun sanitizeFullscreenOrientationMode(raw: String?): String =
+            com.flowlynx.browser.toolbar.FullscreenPolicy.sanitizeFullscreenOrientationMode(raw)
+
+        fun resolveFullscreenOrientationMode(stored: String?): String =
+            sanitizeFullscreenOrientationMode(stored)
 
         fun resolveAutoUpdateCheckEnabled(stored: Boolean?): Boolean =
             stored ?: DEFAULT_AUTO_UPDATE_CHECK_ENABLED
@@ -520,6 +529,13 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setAutoPipEnabled(enabled: Boolean) = editPreferences {
         it[AUTO_PIP_ENABLED] = enabled
+    }
+
+    val fullscreenOrientationMode: Flow<String> =
+        dataStore.data.map { resolveFullscreenOrientationMode(it[FULLSCREEN_ORIENTATION_MODE]) }
+
+    suspend fun setFullscreenOrientationMode(mode: String) = editPreferences {
+        it[FULLSCREEN_ORIENTATION_MODE] = sanitizeFullscreenOrientationMode(mode)
     }
 
     val autoUpdateCheckEnabled: Flow<Boolean> =

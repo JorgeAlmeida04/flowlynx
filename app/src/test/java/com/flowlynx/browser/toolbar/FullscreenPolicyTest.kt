@@ -187,4 +187,85 @@ class FullscreenPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun fullscreenOrientationMode_sanitizesKnownTokensAndDefaultsToFollowSystem() {
+        assertEquals(
+            FullscreenPolicy.ORIENTATION_FOLLOW_SYSTEM,
+            FullscreenPolicy.sanitizeFullscreenOrientationMode(null),
+        )
+        assertEquals(
+            FullscreenPolicy.ORIENTATION_FOLLOW_SYSTEM,
+            FullscreenPolicy.sanitizeFullscreenOrientationMode("unknown"),
+        )
+        assertEquals(
+            FullscreenPolicy.ORIENTATION_ALWAYS_LANDSCAPE,
+            FullscreenPolicy.sanitizeFullscreenOrientationMode("always_landscape"),
+        )
+        assertEquals(
+            FullscreenPolicy.ORIENTATION_STAY_PORTRAIT,
+            FullscreenPolicy.sanitizeFullscreenOrientationMode(" STAY_PORTRAIT "),
+        )
+    }
+
+    @Test
+    fun contentOrientationLock_respectsBraveStyleAutoRotateAndExplicitModes() {
+        // FOLLOW_SYSTEM denies forced landscape when system Auto-Rotate is OFF (vertical fullscreen).
+        assertEquals(
+            FullscreenPolicy.OrientationLockDecision.DENY_KEEP_CURRENT,
+            FullscreenPolicy.resolveContentOrientationLock(
+                mode = FullscreenPolicy.ORIENTATION_FOLLOW_SYSTEM,
+                systemAutoRotateEnabled = false,
+                requestedOrientation = FullscreenPolicy.ACTIVITY_INFO_LANDSCAPE,
+            ),
+        )
+        // FOLLOW_SYSTEM allows landscape when system Auto-Rotate is ON.
+        assertEquals(
+            FullscreenPolicy.OrientationLockDecision.ALLOW_REQUESTED,
+            FullscreenPolicy.resolveContentOrientationLock(
+                mode = FullscreenPolicy.ORIENTATION_FOLLOW_SYSTEM,
+                systemAutoRotateEnabled = true,
+                requestedOrientation = FullscreenPolicy.ACTIVITY_INFO_SENSOR_LANDSCAPE,
+            ),
+        )
+        // STAY_PORTRAIT always denies landscape locks even with Auto-Rotate ON, while allowing portrait.
+        assertEquals(
+            FullscreenPolicy.OrientationLockDecision.DENY_KEEP_CURRENT,
+            FullscreenPolicy.resolveContentOrientationLock(
+                mode = FullscreenPolicy.ORIENTATION_STAY_PORTRAIT,
+                systemAutoRotateEnabled = true,
+                requestedOrientation = FullscreenPolicy.ACTIVITY_INFO_USER_LANDSCAPE,
+            ),
+        )
+        assertEquals(
+            FullscreenPolicy.OrientationLockDecision.ALLOW_REQUESTED,
+            FullscreenPolicy.resolveContentOrientationLock(
+                mode = FullscreenPolicy.ORIENTATION_STAY_PORTRAIT,
+                systemAutoRotateEnabled = true,
+                requestedOrientation = FullscreenPolicy.ACTIVITY_INFO_PORTRAIT,
+            ),
+        )
+        // ALWAYS_LANDSCAPE allows landscape locks even when system Auto-Rotate is OFF.
+        assertEquals(
+            FullscreenPolicy.OrientationLockDecision.ALLOW_REQUESTED,
+            FullscreenPolicy.resolveContentOrientationLock(
+                mode = FullscreenPolicy.ORIENTATION_ALWAYS_LANDSCAPE,
+                systemAutoRotateEnabled = false,
+                requestedOrientation = FullscreenPolicy.ACTIVITY_INFO_LANDSCAPE,
+            ),
+        )
+    }
+
+    @Test
+    fun fullscreenEntryOrientation_mapsEachModeCleanly() {
+        assertEquals(null, FullscreenPolicy.resolveFullscreenEntryOrientation(FullscreenPolicy.ORIENTATION_FOLLOW_SYSTEM))
+        assertEquals(
+            FullscreenPolicy.ACTIVITY_INFO_SENSOR_LANDSCAPE,
+            FullscreenPolicy.resolveFullscreenEntryOrientation(FullscreenPolicy.ORIENTATION_ALWAYS_LANDSCAPE),
+        )
+        assertEquals(
+            FullscreenPolicy.ACTIVITY_INFO_SENSOR_PORTRAIT,
+            FullscreenPolicy.resolveFullscreenEntryOrientation(FullscreenPolicy.ORIENTATION_STAY_PORTRAIT),
+        )
+    }
 }
