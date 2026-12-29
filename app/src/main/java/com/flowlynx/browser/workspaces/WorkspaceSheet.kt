@@ -343,7 +343,12 @@ class WorkspaceSheet(
         var name by remember { mutableStateOf(original?.name.orEmpty()) }
         var emoji by remember { mutableStateOf(original?.emoji?.ifBlank { "♥" } ?: "♥") }
         var theme by remember { mutableStateOf(original?.theme ?: WorkspaceTheme.INDIGO_BLOOM.key) }
-        var advanced by remember { mutableStateOf(false) }
+        var advanced by remember {
+            mutableStateOf(
+                WorkspaceTheme.isTriColor(original?.theme) ||
+                    (WorkspaceTheme.isValidHex(original?.theme) && WorkspaceTheme.paletteFor(original?.theme) == null),
+            )
+        }
         var error by remember { mutableStateOf<String?>(null) }
         var nameError by remember { mutableStateOf<String?>(null) }
         var emojiError by remember { mutableStateOf<String?>(null) }
@@ -432,7 +437,7 @@ class WorkspaceSheet(
                 }
             }
 
-            // V4 Dual-Ring Color Palette Swatches
+            // Material 3 Pixel-style 3-Slice Color Palette Swatches
             if (!isPrivate) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -446,82 +451,28 @@ class WorkspaceSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
-                            WorkspaceTheme.presetLabel(theme) ?: "Custom color",
+                            when {
+                                WorkspaceTheme.presetLabel(theme) != null -> WorkspaceTheme.presetLabel(theme)!!
+                                WorkspaceTheme.isTriColor(theme) -> "Custom 3-color"
+                                else -> "Custom color"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         WorkspaceTheme.PRESETS.forEachIndexed { index, preset ->
-                            val picked = WorkspaceTheme.sanitizeTheme(theme) == preset && (WorkspaceTheme.isSystemTheme(theme) || WorkspaceTheme.isValidHex(theme))
-                            val tokens = WorkspaceTheme.deriveTonalTokens(preset, isPrivate = false, isDark = darkTheme)
-                            val outerColor = if (index == 0 && systemDynamicScheme != null) systemDynamicScheme.primary else Color(tokens.primary)
-                            val innerColor = if (index == 0 && systemDynamicScheme != null) systemDynamicScheme.primaryContainer else Color(tokens.primaryContainer)
-                            val checkColor = if (index == 0 && systemDynamicScheme != null) systemDynamicScheme.onPrimaryContainer else Color(tokens.onPrimaryContainer)
+                            val picked = WorkspaceTheme.sanitizeTheme(theme) == preset &&
+                                (WorkspaceTheme.isSystemTheme(theme) || WorkspaceTheme.isValidHex(theme))
                             val swatchLabel = WorkspaceTheme.presetLabel(preset)
                                 ?: WorkspaceTheme.PRESET_LABELS.getOrElse(index) { preset }
-                            Surface(
+                            TriColorPresetSwatch(
+                                preset = preset,
+                                label = swatchLabel,
+                                selected = picked,
+                                darkTheme = darkTheme,
                                 onClick = { theme = preset; themeError = null },
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .semantics {
-                                        contentDescription = swatchLabel
-                                        selected = picked
-                                    },
-                                shape = CircleShape,
-                                color = outerColor,
-                                border = if (picked) BorderStroke(3.dp, MaterialTheme.colorScheme.onSurface) else null,
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .background(innerColor, CircleShape),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        if (picked) {
-                                            Icon(FlowlynxIcons.Check, null, tint = checkColor, modifier = Modifier.size(14.dp))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Live Tonal Preview Card
-            Flowlynx_Theme(
-                workspaceTheme = WorkspaceTheme.sanitizeTheme(theme),
-                isPrivate = isPrivate,
-                themeMode = themeMode,
-                extraExpressiveRadii = extraExpressiveRadii,
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Surface(
-                            modifier = Modifier.size(42.dp),
-                            shape = RoundedCornerShape(15.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(FlowlynxIcons.workspaceIcon(emoji, isPrivate), null, Modifier.size(22.dp))
-                            }
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text(name.ifBlank { "Workspace preview" }, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Tabs and chrome adapt to this workspace palette.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                size = 46.dp,
                             )
                         }
                     }
@@ -530,33 +481,63 @@ class WorkspaceSheet(
 
             if (!isPrivate) {
                 TextButton(onClick = { advanced = !advanced }) {
-                    Text(if (advanced) "Hide custom hex color" else "Custom hex color")
+                    Icon(FlowlynxIcons.Palette, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (advanced) "Hide 3-color HCT studio" else "Customize 3 colors (HCT)")
                 }
                 if (advanced) {
-                    OutlinedTextField(
-                        value = theme,
-                        onValueChange = { theme = it; themeError = null },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp),
-                        singleLine = true,
-                        label = { Text("Custom color: system or #RRGGBB") },
-                        isError = themeError != null,
-                        supportingText = { themeError?.let { Text(it) } },
+                    HctTriColorPickerCard(
+                        currentTheme = theme,
+                        workspaceName = name,
+                        workspaceIconToken = emoji,
+                        initialDarkPreview = darkTheme,
+                        extraExpressiveRadii = extraExpressiveRadii,
+                        onThemeChanged = { next ->
+                            theme = next
+                            themeError = null
+                        },
                     )
-                    if (WorkspaceTheme.isSystemTheme(theme) || WorkspaceTheme.isValidHex(theme)) {
-                        Text(
-                            "Light ${WorkspaceTheme.statusLabel(theme, false)} · Dark ${WorkspaceTheme.statusLabel(theme, true)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.semantics {
-                                contentDescription = WorkspaceManager.themeEditorDescription(theme, darkTheme)
-                            },
-                        )
+                    themeError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
-                    TextButton(onClick = {
-                        theme = WorkspaceTheme.autoFixToAccessibleTone(theme)
-                        themeError = null
-                    }) { Text("Auto-fix contrast") }
+                } else {
+                    // Compact live preview card when HCT studio is collapsed
+                    Flowlynx_Theme(
+                        workspaceTheme = WorkspaceTheme.sanitizeTheme(theme),
+                        isPrivate = isPrivate,
+                        themeMode = themeMode,
+                        extraExpressiveRadii = extraExpressiveRadii,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Surface(
+                                    modifier = Modifier.size(42.dp),
+                                    shape = RoundedCornerShape(15.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(FlowlynxIcons.workspaceIcon(emoji, isPrivate), null, Modifier.size(22.dp))
+                                    }
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(name.ifBlank { "Workspace preview" }, style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "Tabs and chrome adapt to this workspace palette.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { contentDescription = it }) }
