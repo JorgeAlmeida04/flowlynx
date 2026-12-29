@@ -88,7 +88,7 @@ Verify the SHA-256 signing certificate fingerprint of GitHub Release APKs with [
 A9:15:93:E0:54:84:5C:D5:8D:FC:C6:7C:59:5D:47:49:8C:B2:B9:BB:5F:83:95:CC:F8:0E:54:EF:15:5E:AB:A9
 ```
 
-*Note on store channels:* Google Play Store (`.aab` Play App Signing) is coming soon now that the Play Console developer account is approved, alongside IzzyOnDroid and a dedicated FOSS / F-Droid track. Direct GitHub Release, Obtainium, and Orion Store APKs are always signed with the fingerprint above and include optional non-Play GitHub update checks (automatically disabled on Play Store installs).
+*Note on store channels:* Google Play Store (`.aab` Play App Signing) is coming soon, alongside IzzyOnDroid and a dedicated FOSS / F-Droid track. Direct GitHub Release, Obtainium, and Orion Store APKs are always signed with the fingerprint above and include optional non-Play GitHub update checks (automatically disabled on Play Store installs).
 
 ## Highlights
 
