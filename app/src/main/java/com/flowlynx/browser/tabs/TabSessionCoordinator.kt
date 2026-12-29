@@ -185,6 +185,19 @@ class TabSessionCoordinator(
     }
 
     /**
+     * True when a tab becoming foreground (e.g., survivor after closing a tab or
+     * restoring via Undo) is currently suspended (`!hasLiveSession`) and must be
+     * admitted/recovered immediately instead of leaving GeckoView detached on a
+     * stale frame until manual Reload.
+     */
+    fun shouldAdmitSuspendedForeground(
+        hasForegroundTab: Boolean,
+        hasLiveSession: Boolean,
+        isPendingDelete: Boolean,
+        isPendingDismiss: Boolean,
+    ): Boolean = hasForegroundTab && !hasLiveSession && !isPendingDelete && !isPendingDismiss
+
+    /**
      * Next active index after closing [closedIndex]. Null means empty
      * workspace (URL entry, zero sessions). Otherwise adjacent selection:
      * maxOf(0, closedIndex - 1) when the active tab closed.

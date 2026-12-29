@@ -130,6 +130,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     isSplitMode = isSplitModeActive(),
                     isEmptySurface = emptyCanvasTitle != null,
                     modalOpen = activeContextMenu != null ||
+                        pageMenuVisible ||
                         visibleSheet() != null ||
                         tabOverviewOverlay?.isVisible == true ||
                         compactModalDepth > 0 ||
@@ -277,10 +278,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         frag.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
         emptyRecoveryCard?.let(frag::hostRecoveryCard)
         frag.modalActive = {
-            activeContextMenu != null || visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || !hasWindowFocus() || supportFragmentManager.isStateSaved
+            activeContextMenu != null || pageMenuVisible || visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || !hasWindowFocus() || supportFragmentManager.isStateSaved
         }
         frag.editorBlocked = {
-            activeContextMenu != null || visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || supportFragmentManager.isStateSaved
+            activeContextMenu != null || pageMenuVisible || visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || supportFragmentManager.isStateSaved
         }
         frag.onHandlePosition = { side, height ->
             lifecycleScope.launch {
@@ -935,6 +936,88 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         contextMenuOverlayView?.visibility = View.GONE
     }
 
+    private var pageMenuOverlayView: ComposeView? = null
+    private var pageMenuVisible by mutableStateOf(false)
+    private var pageMenuContentState by mutableStateOf<(@androidx.compose.runtime.Composable () -> Unit)?>(null)
+    private var pageMenuOnDismissed: (() -> Unit)? = null
+
+    private fun ensurePageMenuOverlay() {
+        if (pageMenuOverlayView != null) return
+        val root = findViewById<android.widget.FrameLayout>(R.id.root_horizontal) ?: return
+        pageMenuOverlayView = ComposeView(this).apply {
+            visibility = View.GONE
+            isSaveEnabled = false
+            isSaveFromParentEnabled = false
+            // Never steal Android Window or View focus from GeckoView so active
+            // webpage popups (e.g., YouTube quality menus) stay open behind the drawer.
+            isFocusable = com.flowlynx.browser.menu.ScopedMenus.shouldStealWindowFocusForPageMenu()
+            isFocusableInTouchMode = com.flowlynx.browser.menu.ScopedMenus.shouldStealWindowFocusForPageMenu()
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setBrowserContent {
+                val motionEnabled = com.flowlynx.browser.tabs.rememberOverviewMotionEnabled()
+                com.flowlynx.browser.menu.PageMenuOverlay(
+                    visible = pageMenuVisible,
+                    motionEnabled = motionEnabled,
+                    onDismiss = { dismissPageMenuOverlay() },
+                ) {
+                    pageMenuContentState?.invoke()
+                }
+            }
+        }.also {
+            root.addView(it, android.widget.FrameLayout.LayoutParams(-1, -1))
+        }
+    }
+
+    private fun showInWindowPageMenu(
+        onDismissed: () -> Unit,
+        content: @androidx.compose.runtime.Composable () -> Unit,
+    ) {
+        if (!browserActionsReady() || isFinishing || isDestroyed) return
+        dismissContextMenu()
+        visibleSheet()?.let { runCatching { it.dismissNow() } }
+        ensurePageMenuOverlay()
+        pageMenuOnDismissed = onDismissed
+        pageMenuContentState = content
+        pageMenuVisible = true
+        pageMenuOverlayView?.visibility = View.VISIBLE
+        pageMenuOverlayView?.bringToFront()
+        updatePictureInPictureParams()
+        refreshActiveMediaChip()
+        refreshUpgradeBubblePill()
+    }
+
+    private fun dismissPageMenuOverlay(invokeDismissed: Boolean = true) {
+        if (!pageMenuVisible && pageMenuOverlayView?.visibility != View.VISIBLE) return
+        val callback = pageMenuOnDismissed
+        pageMenuOnDismissed = null
+        pageMenuVisible = false
+        pageMenuOverlayView?.postDelayed({
+            if (!pageMenuVisible) {
+                pageMenuContentState = null
+                pageMenuOverlayView?.visibility = View.GONE
+            }
+        }, 180L)
+        if (invokeDismissed) callback?.invoke()
+        updatePictureInPictureParams()
+        refreshActiveMediaChip()
+        refreshUpgradeBubblePill()
+    }
+
+    private fun dismissPageMenuOverlayImmediate(invokeDismissed: Boolean = true) {
+        val wasVisible = pageMenuVisible || pageMenuOverlayView?.visibility == View.VISIBLE
+        val callback = pageMenuOnDismissed
+        pageMenuOnDismissed = null
+        pageMenuVisible = false
+        pageMenuContentState = null
+        pageMenuOverlayView?.visibility = View.GONE
+        if (wasVisible && invokeDismissed) callback?.invoke()
+        if (wasVisible) {
+            updatePictureInPictureParams()
+            refreshActiveMediaChip()
+            refreshUpgradeBubblePill()
+        }
+    }
+
     private fun ensureContextMenuOverlay() {
         if (contextMenuOverlayView != null) return
         val root = findViewById<android.widget.FrameLayout>(R.id.root_horizontal) ?: return
@@ -1220,6 +1303,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 when {
                     activeContextMenu != null -> {
                         dismissContextMenu()
+                        true
+                    }
+                    pageMenuVisible -> {
+                        dismissPageMenuOverlay()
                         true
                     }
                     zenSidebarUrlExpanded -> {
@@ -2319,7 +2406,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             isTabFullscreen = coordinator.isActiveTabFullscreen(),
             isMediaPlaying = isForegroundTabActivelyPlayingMedia(),
             isOverviewVisible = tabOverviewOverlay?.isVisible == true,
-            hasBlockingSheet = visibleSheet() != null,
+            hasBlockingSheet = visibleSheet() != null || pageMenuVisible,
             isFastSetupVisible = fastSetupCompose != null,
         )
         runCatching {
@@ -3546,6 +3633,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 runCatching { geckoView.session?.sessionPictureInPicture?.setKeepActive(true) }
             }
             dismissContextMenu()
+            dismissPageMenuOverlayImmediate()
             dismissVisibleSheet()
             tabOverviewOverlay?.dismissImmediate()
             syncFullscreenPresentation()
@@ -3872,6 +3960,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         contextMenuOverlayView?.disposeComposition()
         contextMenuOverlayView = null
         activeContextMenu = null
+        pageMenuOverlayView?.disposeComposition()
+        pageMenuOverlayView = null
+        pageMenuVisible = false
+        pageMenuContentState = null
+        pageMenuOnDismissed = null
         activeMediaChipView?.disposeComposition()
         activeMediaChipView = null
         activeMediaChipModelState = null
@@ -3884,7 +3977,16 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         super.onDestroy()
     }
 
+    private var attachSessionGeneration: Long = 0L
+
+    private fun currentSurfaceArgb(): Int = com.flowlynx.ui.theme.surfaceColorForTheme(
+        composeWorkspaceTheme,
+        composeWorkspacePrivate,
+        isResolvedDarkUi(composeThemeMode),
+    )
+
     private fun attachSession(session: GeckoSession?) {
+        val targetGen = ++attachSessionGeneration
         // FLAG_SECURE precedes the first private frame: enable before attach
         // when the active workspace is private, retain while any private
         // content/preview is visible.
@@ -3916,6 +4018,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             } catch (_: Exception) {
             }
             try {
+                geckoView.coverUntilFirstPaint(currentSurfaceArgb())
+            } catch (_: Exception) {
+            }
+            try {
                 geckoView.releaseSession()
             } catch (_: Exception) {
             }
@@ -3936,6 +4042,45 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             pullToRefreshHost?.cancelActiveDrag()
             toolbarFragment.resetPageScroll()
         }
+        fun completeAttach(outgoing: GeckoSession?) {
+            if (attachSessionGeneration != targetGen || isFinishing || isDestroyed) return
+            if (outgoing != null && outgoing !== session) {
+                try {
+                    outgoing.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
+                    outgoing.setActive(false)
+                } catch (_: Exception) {
+                }
+                try {
+                    geckoView.coverUntilFirstPaint(currentSurfaceArgb())
+                } catch (_: Exception) {
+                }
+                try {
+                    geckoView.releaseSession()
+                } catch (_: Exception) {
+                }
+            }
+            try {
+                if (geckoView.session !== session) {
+                    geckoView.coverUntilFirstPaint(currentSurfaceArgb())
+                    geckoView.setSession(session)
+                }
+            } catch (_: Exception) {
+                try {
+                    geckoView.releaseSession()
+                } catch (_: Exception) {
+                }
+                try {
+                    geckoView.setSession(session)
+                } catch (_: Exception) {
+                    return
+                }
+            }
+            try {
+                session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+                session.setActive(true)
+            } catch (_: Exception) {
+            }
+        }
         if (current != null && current !== session) {
             val outgoingTab = findTabBySession(current)
             if (com.flowlynx.browser.toolbar.FullscreenPolicy.shouldExitFullscreenOnTabChange(
@@ -3949,40 +4094,40 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 } catch (_: Exception) {
                 }
             }
-            // Spec 4.3: capture the deactivating foreground tab's RAM-only
-            // preview before its pixels leave the view (best-effort; a miss
-            // renders the domain-plus-fallback icon instead).
-            capturePreviewForSession(current)
-            try {
-                current.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
-                current.setActive(false)
-            } catch (_: Exception) {
-            }
-            try {
-                geckoView.releaseSession()
-            } catch (_: Exception) {
-            }
-        }
-        try {
-            if (geckoView.session !== session) {
-                geckoView.setSession(session)
-            }
-        } catch (_: Exception) {
-            try {
-                geckoView.releaseSession()
-            } catch (_: Exception) {
-            }
-            try {
-                geckoView.setSession(session)
-            } catch (_: Exception) {
+            val eligible = outgoingTab != null &&
+                !outgoingTab.pendingDelete &&
+                !outgoingTab.pendingDismiss &&
+                outgoingTab.previewDocumentReady &&
+                TabPreviewCache.isEligibleForCapture(
+                    geckoView.width,
+                    geckoView.height,
+                    true,
+                    TabPreviewCache.isCaptureEnabled,
+                )
+            if (previewCaptureResult == null &&
+                TabPreviewCache.shouldDeferReleaseForCapture(isCaptureEligible = eligible, sameSession = false)
+            ) {
+                val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+                val timeout = Runnable {
+                    if (finished.compareAndSet(false, true)) {
+                        completeAttach(current)
+                    }
+                }
+                geckoView.postDelayed(timeout, TabPreviewCache.CAPTURE_BEFORE_RELEASE_TIMEOUT_MS)
+                capturePreviewForSession(current) {
+                    geckoView.removeCallbacks(timeout)
+                    if (finished.compareAndSet(false, true)) {
+                        runOnUiThread { completeAttach(current) }
+                    }
+                }
                 return
             }
+            // Spec 4.3: synchronous/test path captures best-effort and releases immediately.
+            capturePreviewForSession(current)
+            completeAttach(current)
+            return
         }
-        try {
-            session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
-            session.setActive(true)
-        } catch (_: Exception) {
-        }
+        completeAttach(null)
     }
 
     /**
@@ -4183,6 +4328,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 dismissContextMenu()
                 return
             }
+            if (pageMenuVisible) {
+                dismissPageMenuOverlay()
+                return
+            }
             val editorExpanded = try {
                 toolbarFragment.isExpanded() || zenSidebarUrlExpanded
             } catch (_: Exception) {
@@ -4364,6 +4513,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     private fun removeTransientNavigation() {
         supersedeSheetRequests()
         showOverviewBackdrop(false)
+        dismissPageMenuOverlayImmediate()
         tabOverviewOverlay?.dismissImmediate()
         val wasSaving = savingTransientState
         savingTransientState = true
@@ -5969,13 +6119,13 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
     /**
      * CAP-6 Browser bar `⋮` menu (`PageScopedMenu`): strictly page-scoped backed
-     * actions in `BrowserSurfaceSheet` (4-up quick grid, 18dp panel rows, and
-     * inline Desktop Site toggle; omits overview actions, Downloads, Reader, Zoom).
+     * actions hosted inside an in-window non-focus-stealing Compose overlay so
+     * opening the menu never fires `window.blur` into GeckoView or dismisses
+     * active in-page popups (e.g., YouTube quality picker).
      */
     private fun showOverflowMenu() {
         if (!browserActionsReady()) return
         if (toolbarFragment.isExpanded()) toolbarFragment.cancelExpandedInput()
-        toolbarFragment.revealControls()
         val workspace = coordinator.activeWorkspace()
         val ownerTabId = coordinator.activeTabOrNull()?.id
         val token = Any()
@@ -5989,23 +6139,25 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         var historyCount by mutableIntStateOf(activeTabHistoryCount())
         var extensionCount by mutableIntStateOf(cachedExtensionCount)
         var suppressRevealOnDismiss = false
-        lateinit var sheet: BrowserSurfaceSheet
         fun current() = browserActionsReady() && !isFinishing && !isDestroyed && !savingTransientState &&
             !supportFragmentManager.isStateSaved && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
             activeNavigationToken === token &&
-            visibleSheet() === sheet && sheet.dialog?.isShowing == true &&
+            pageMenuVisible &&
             coordinator.activeWorkspace().id == workspace.id && coordinator.activeTabOrNull()?.id == ownerTabId
         fun command(action: () -> Unit) {
             if (!current()) return
-            sheet.dismissNow()
+            dismissPageMenuOverlayImmediate()
             action()
         }
         lateinit var update: () -> Unit
-        sheet = createSurfaceSheet(workspace.theme, workspace.isPrivate, onDismissed = {
-            if (refreshDrawerNavigation === update) refreshDrawerNavigation = null
-            if (activeNavigationToken === token) activeNavigationToken = null
-            if (!suppressRevealOnDismiss) focusHistoryInvoker()
-        }, fullHeight = false) {
+        activeNavigationToken = token
+        showInWindowPageMenu(
+            onDismissed = {
+                if (refreshDrawerNavigation === update) refreshDrawerNavigation = null
+                if (activeNavigationToken === token) activeNavigationToken = null
+                if (!suppressRevealOnDismiss) focusHistoryInvoker()
+            },
+        ) {
             val hasActiveTab = ownerTabId != null
             val hasSafeUrl = hasActiveTab && SafeNavigationUrl.produce(address) != null
             com.flowlynx.browser.menu.PageScopedMenu(
@@ -6024,7 +6176,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 onCollapseToBubble = {
                     if (current() && canCollapseToBubble) {
                         suppressRevealOnDismiss = true
-                        sheet.dismissNow()
+                        dismissPageMenuOverlayImmediate()
                         if (activeNavigationToken === token) activeNavigationToken = null
                         toolbarFragment.collapseToBubble()
                     }
@@ -6044,7 +6196,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             isPinned = coordinator.activeTabOrNull()?.isSharedPinned == true
                             refreshToolbar()
                         }
-                        sheet.dismissNow()
+                        dismissPageMenuOverlay()
                     }
                 },
                 onCopyUrl = {
@@ -6073,7 +6225,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                         }
                     }
                 },
-                onCloseMenu = { sheet.dismiss() },
+                onCloseMenu = { dismissPageMenuOverlay() },
             )
         }
         update = {
@@ -6088,7 +6240,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 extensionCount = cachedExtensionCount
             }
         }
-        showSingleSheet(sheet, "BrowserSurfaceSheet", navigationToken = token, onCommitted = { refreshDrawerNavigation = update })
+        refreshDrawerNavigation = update
     }
 
     private fun showBrowserSettings(initialRoute: SettingsRoute = SettingsRoute.Root) {
@@ -9421,8 +9573,16 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         )
         if (toolbarFragment.isExpanded()) toolbarFragment.cancelExpandedInput()
         if (!preserveScrub) abandonActiveOverviewScrub()
+        dismissPageMenuOverlayImmediate()
         visibleSheet()?.let { sheet ->
             runCatching { sheet.dismissNow() }
+        }
+        // Capture a fresh RAM-only preview of the live foreground tab right as the
+        // Tab Manager opens so active pages (e.g., YouTube) populate their card immediately.
+        if (::geckoView.isInitialized) {
+            geckoView.session?.let { liveSession ->
+                capturePreviewForSession(liveSession)
+            }
         }
         showOverviewBackdrop(false)
         invalidatePendingSheetRequests(preserveScrub = preserveScrub)

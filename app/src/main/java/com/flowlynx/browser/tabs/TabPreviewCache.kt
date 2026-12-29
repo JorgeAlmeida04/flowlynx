@@ -70,6 +70,19 @@ object TabPreviewCache {
     /** Largest surface edge (px) accepted for capture; beyond it is ineligible. */
     const val MAX_SURFACE_EDGE_PX: Int = 4096
 
+    /** Bounded wait for `capturePixels()` before releasing the outgoing session. */
+    const val CAPTURE_BEFORE_RELEASE_TIMEOUT_MS: Long = 180L
+
+    /**
+     * True when `attachSession` should wait briefly for the outgoing tab's
+     * pixel capture before calling `setActive(false)` / `releaseSession()`, so
+     * GPU pixels are not yanked away mid-capture.
+     */
+    fun shouldDeferReleaseForCapture(
+        isCaptureEligible: Boolean,
+        sameSession: Boolean,
+    ): Boolean = isCaptureEligible && !sameSession
+
     /**
      * Pure-JVM byte-budget LRU ledger mirroring the Android store's eviction
      * order. The production [LruCache] owns real bitmaps; this ledger owns

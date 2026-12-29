@@ -4,8 +4,15 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.view.WindowManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
@@ -17,6 +24,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.ComposeView
@@ -55,6 +63,15 @@ import kotlinx.coroutines.flow.map
  * with zero unbacked features (no Downloads, Reader Mode, or Story 7.3 Zoom).
  */
 object ScopedMenus {
+    /**
+     * The 3-dot page menu renders inside the Activity window (never a separate
+     * `BottomSheetDialogFragment` window) and never steals window/View focus
+     * from GeckoView so active webpage popups (e.g., YouTube quality pickers)
+     * remain open behind the dimmed scrim.
+     */
+    fun shouldUseInWindowPageMenu(): Boolean = true
+    fun shouldStealWindowFocusForPageMenu(): Boolean = false
+
     enum class PageQuickActionId {
         NEW_TAB,
         PRIVATE,
@@ -504,6 +521,99 @@ class BrowserSurfaceSheet(
     override fun onDismiss(dialog: android.content.DialogInterface) {
         super.onDismiss(dialog)
         onDismissed()
+    }
+}
+
+/**
+ * In-window, non-focus-stealing modal drawer for the browser bar `⋮` page menu.
+ *
+ * Hosted directly inside `MainActivity`'s root `FrameLayout` (zero separate
+ * Android Window, zero `onWindowFocusChanged(false)` blur sent to GeckoView)
+ * so webpage popups such as YouTube's quality selector stay open while the
+ * menu is displayed.
+ */
+@Composable
+fun PageMenuOverlay(
+    visible: Boolean,
+    motionEnabled: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val radii = LocalFlowlynxRadii.current
+    val scrimInteraction = remember { MutableInteractionSource() }
+    val sheetInteraction = remember { MutableInteractionSource() }
+
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier.fillMaxSize(),
+        enter = if (motionEnabled) fadeIn() else fadeIn(androidx.compose.animation.core.tween(0)),
+        exit = if (motionEnabled) fadeOut() else fadeOut(androidx.compose.animation.core.tween(0)),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.42f))
+                .clickable(
+                    interactionSource = scrimInteraction,
+                    indication = null,
+                    onClick = onDismiss,
+                )
+                .testTag("page-menu-overlay")
+                .semantics { contentDescription = "Page menu. Tap outside to dismiss." },
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 540.dp)
+                    .wrapContentHeight()
+                    .animateEnterExit(
+                        enter = if (motionEnabled) slideInVertically { it / 3 } else slideInVertically(
+                            androidx.compose.animation.core.tween(0),
+                        ) { 0 },
+                        exit = if (motionEnabled) slideOutVertically { it / 3 } else slideOutVertically(
+                            androidx.compose.animation.core.tween(0),
+                        ) { 0 },
+                    )
+                    .clickable(
+                        interactionSource = sheetInteraction,
+                        indication = null,
+                        onClick = {},
+                    ),
+                shape = RoundedCornerShape(topStart = radii.sheet, topEnd = radii.sheet),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(
+                                role = Role.Button,
+                                onClick = onDismiss,
+                            )
+                            .semantics { contentDescription = "Dismiss panel" }
+                            .padding(vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            modifier = Modifier.size(38.dp, 4.dp),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                        ) {}
+                    }
+                    content()
+                }
+            }
+        }
     }
 }
 
