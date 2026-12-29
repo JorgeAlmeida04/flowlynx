@@ -149,12 +149,12 @@ fun CompactTabOverview(
     var searchQuery by remember { mutableStateOf("") }
     var consumedSearchRequest by remember { mutableIntStateOf(0) }
     var overviewOrigin by remember { mutableStateOf(Offset.Zero) }
+    var overviewSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     var activeDragTabId by remember { mutableStateOf<UUID?>(null) }
     var hoveredDropWorkspaceId by remember { mutableStateOf<UUID?>(null) }
     var dragProxyTab by remember { mutableStateOf<Tab?>(null) }
     var dragProxyLabel by remember { mutableStateOf("") }
-    var dragProxyOffsetInOverview by remember { mutableStateOf(Offset.Zero) }
-    var dragProxySize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    var dragProxyPointerInOverview by remember { mutableStateOf(Offset.Zero) }
     val searchFocus = remember { FocusRequester() }
 
     fun resetLocalTransient() {
@@ -361,7 +361,12 @@ fun CompactTabOverview(
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { overviewOrigin = it.positionInRoot() }) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize().onGloballyPositioned {
+            overviewOrigin = it.positionInRoot()
+            overviewSize = it.size
+        },
+    ) {
         val density = LocalDensity.current
         val neighborPartPx = with(density) { PageCardGeometry.NEIGHBOR_PART_DP.dp.toPx() }
         val neighborLiftPx = with(density) { PageCardGeometry.NEIGHBOR_LIFT_DP.dp.toPx() }
@@ -981,7 +986,6 @@ fun CompactTabOverview(
                             var isDraggingVertical by remember(tab.id) { mutableStateOf(false) }
                             var closingInFlight by remember(tab.id) { mutableStateOf(false) }
                             var cardRootOrigin by remember(tab.id) { mutableStateOf(Offset.Zero) }
-                            var cardLayoutSize by remember(tab.id) { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
                             var settleJob by remember(tab.id) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
                             val cardScope = rememberCoroutineScope()
                             LaunchedEffect(interactive, selecting) {
@@ -999,7 +1003,6 @@ fun CompactTabOverview(
                                     .zIndex(if (isDraggingVertical) 10f else 0f)
                                     .onGloballyPositioned {
                                         cardRootOrigin = it.positionInRoot()
-                                        cardLayoutSize = it.size
                                     }
                                     .pointerInput(tab.id, cardHeightPx, dropSlopPx, density.density) {
                                         awaitEachGesture {
@@ -1073,10 +1076,9 @@ fun CompactTabOverview(
                                                     if (lockedVertical && activeDragTabId == tab.id) {
                                                         if (totalDy > 0f) {
                                                             val pointerRoot = cardRootOrigin + change.position
+                                                            dragProxyPointerInOverview = pointerRoot - overviewOrigin
                                                             dragProxyTab = tab
                                                             dragProxyLabel = label
-                                                            dragProxyOffsetInOverview = (cardRootOrigin - overviewOrigin) + Offset(totalDx, totalDy)
-                                                            dragProxySize = cardLayoutSize
                                                             val visibleKeys = selectorState.layoutInfo.visibleItemsInfo
                                                                 .mapNotNull { (it.key as? UUID)?.toString() }
                                                                 .toSet()
@@ -1154,7 +1156,9 @@ fun CompactTabOverview(
                                                             }
                                                         }
                                                         else -> {
-                                                            if (!currentMotion) {
+                                                            // Downward drags used the floating pill while the card stayed parked at 0f;
+                                                            // reset immediately so the card doesn't flash-jump down on release.
+                                                            if (!currentMotion || totalDy >= 0f) {
                                                                 dragOffsetYPx = 0f
                                                             } else {
                                                                 val startY = dragOffsetYPx
@@ -1921,21 +1925,27 @@ fun CompactTabOverview(
                 .testTag("workspace-dock-wash"),
         )
 
-        // Compact floating drag-to-workspace pill so the bottom workspace dock stays unobscured.
+        // Compact floating drag-to-workspace pill centered directly under the user's pointer.
         dragProxyTab?.let { proxyTab ->
             val proxyBitmap = if (!proxyTab.isPrivate || secure) TabPreviewCache.get(proxyTab.id) else null
-            val pillWidthPx = with(density) { 216.dp.toPx() }
-            val pillHeightPx = with(density) { 52.dp.toPx() }
-            val centeredX = dragProxyOffsetInOverview.x + (dragProxySize.width - pillWidthPx) / 2f
-            val centeredY = dragProxyOffsetInOverview.y + (dragProxySize.height / 2f) - pillHeightPx
+            val edgeMarginPx = with(density) { 8.dp.toPx() }
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .widthIn(min = 168.dp, max = 232.dp)
                     .height(52.dp)
                     .graphicsLayer {
-                        translationX = centeredX
-                        translationY = centeredY
+                        val (tx, ty) = TabCardMotion.dragProxyTopLeft(
+                            pointerXPx = dragProxyPointerInOverview.x,
+                            pointerYPx = dragProxyPointerInOverview.y,
+                            proxyWidthPx = size.width,
+                            proxyHeightPx = size.height,
+                            containerWidthPx = overviewSize.width.toFloat(),
+                            containerHeightPx = overviewSize.height.toFloat(),
+                            edgeMarginPx = edgeMarginPx,
+                        )
+                        translationX = tx
+                        translationY = ty
                         shadowElevation = 10.dp.toPx()
                     }
                     .testTag("tab-drag-proxy-${proxyTab.id}"),

@@ -152,4 +152,59 @@ class TabCardMotionTest {
         assertEquals(2000L, TabCardMotion.countdownRemainingMs(3000L, 5000L))
         assertEquals(0L, TabCardMotion.countdownRemainingMs(5500L, 5000L))
     }
+
+    @Test
+    fun dragProxyTopLeft_centersOnPointerRegardlessOfTouchLocationAndClampsToContainer() {
+        // Grab near top of card -> pill spawns centered right on pointer.
+        val (topX, topY) = TabCardMotion.dragProxyTopLeft(
+            pointerXPx = 540f,
+            pointerYPx = 500f,
+            proxyWidthPx = 400f,
+            proxyHeightPx = 120f,
+            containerWidthPx = 1080f,
+            containerHeightPx = 2400f,
+            edgeMarginPx = 24f,
+        )
+        assertEquals(340f, topX, 0.01f)
+        assertEquals(440f, topY, 0.01f)
+
+        // Grab near bottom of card -> pill spawns centered right on pointer.
+        val (botX, botY) = TabCardMotion.dragProxyTopLeft(
+            pointerXPx = 620f,
+            pointerYPx = 1750f,
+            proxyWidthPx = 400f,
+            proxyHeightPx = 120f,
+            containerWidthPx = 1080f,
+            containerHeightPx = 2400f,
+            edgeMarginPx = 24f,
+        )
+        assertEquals(420f, botX, 0.01f)
+        assertEquals(1690f, botY, 0.01f)
+
+        // Near left/top edge -> clamped cleanly inside container with horizontal margin.
+        val (edgeX, edgeY) = TabCardMotion.dragProxyTopLeft(
+            pointerXPx = 40f,
+            pointerYPx = 20f,
+            proxyWidthPx = 400f,
+            proxyHeightPx = 120f,
+            containerWidthPx = 1080f,
+            containerHeightPx = 2400f,
+            edgeMarginPx = 24f,
+        )
+        assertEquals(24f, edgeX, 0.01f)
+        assertEquals(0f, edgeY, 0.01f)
+
+        // Near right/bottom edge -> clamped cleanly inside container.
+        val (rightX, rightY) = TabCardMotion.dragProxyTopLeft(
+            pointerXPx = 1060f,
+            pointerYPx = 2390f,
+            proxyWidthPx = 400f,
+            proxyHeightPx = 120f,
+            containerWidthPx = 1080f,
+            containerHeightPx = 2400f,
+            edgeMarginPx = 24f,
+        )
+        assertEquals(656f, rightX, 0.01f)
+        assertEquals(2280f, rightY, 0.01f)
+    }
 }
