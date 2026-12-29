@@ -2997,10 +2997,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            androidx.compose.material3.Icon(
-                                                imageVector = com.flowlynx.ui.theme.FlowlynxIcons.workspaceIcon(wsEmoji, isPrivate = false),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(14.dp),
+                                            com.flowlynx.ui.theme.WorkspaceGlyph(
+                                                token = wsEmoji,
+                                                isPrivate = false,
+                                                size = 14.dp,
                                             )
                                             Text(
                                                 text = wsName,

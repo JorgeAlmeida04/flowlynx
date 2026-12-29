@@ -1,6 +1,19 @@
 package com.flowlynx.ui.theme
 
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
+import com.flowlynx.browser.workspaces.WorkspaceIconPolicy
 
 /**
  * Centralized Material Rounded vector iconography matching V4's Material Symbols Rounded.
@@ -51,31 +64,28 @@ object FlowlynxIcons {
     val SwapHoriz: ImageVector get() = FlowlynxIconVectors.SwapHoriz
     val Tune: ImageVector get() = FlowlynxIconVectors.Tune
 
-    /** Curated V4 5x2 workspace icon catalog (stored as short token in Workspace.emoji). */
+    /** Categorized v1.4.0 Material Rounded workspace vector icon catalog. */
     data class WorkspaceIconOption(
         val key: String,
         val label: String,
         val icon: ImageVector,
+        val category: WorkspaceIconPolicy.IconCategory = WorkspaceIconPolicy.IconCategory.WORK_DEV,
     )
 
     val workspaceIconCatalog: List<WorkspaceIconOption> by lazy {
-        listOf(
-            WorkspaceIconOption("♥", "Personal", FlowlynxIconVectors.Favorite),
-            WorkspaceIconOption("💼", "Work", FlowlynxIconVectors.Work),
-            WorkspaceIconOption("🔬", "Research", FlowlynxIconVectors.Science),
-            WorkspaceIconOption("💻", "Code", FlowlynxIconVectors.Code),
-            WorkspaceIconOption("🏠", "Home", FlowlynxIconVectors.Home),
-            WorkspaceIconOption("🚀", "Launch", FlowlynxIconVectors.RocketLaunch),
-            WorkspaceIconOption("🎓", "Study", FlowlynxIconVectors.School),
-            WorkspaceIconOption("🛒", "Shop", FlowlynxIconVectors.ShoppingBag),
-            WorkspaceIconOption("🎵", "Media", FlowlynxIconVectors.MusicNote),
-            WorkspaceIconOption("✨", "Focus", FlowlynxIconVectors.AutoAwesome),
-        )
+        WorkspaceIconPolicy.VECTOR_CATALOG.map { entry ->
+            WorkspaceIconOption(
+                key = entry.key,
+                label = entry.label,
+                icon = workspaceIcon(entry.key, isPrivate = false),
+                category = entry.category,
+            )
+        }
     }
 
     /**
-     * Resolve a workspace's stored icon token (V4 icon key, legacy emoji, or blank)
-     * into a crisp Material Rounded [ImageVector].
+     * Resolve a workspace's stored icon token (built-in `vec:*` key, legacy token,
+     * or blank) into a crisp Material Rounded [ImageVector].
      */
     fun workspaceIcon(token: String?, isPrivate: Boolean = false): ImageVector {
         if (isPrivate) return ShieldLock
@@ -91,10 +101,56 @@ object FlowlynxIcons {
             "shopping", "shop", "🛒", "🛍️" -> FlowlynxIconVectors.ShoppingBag
             "music", "media", "🎵", "🎧" -> FlowlynxIconVectors.MusicNote
             "sparkles", "focus", "bolt", "✨", "⚡" -> FlowlynxIconVectors.AutoAwesome
-            "explore", "globe", "🌐", "🧭" -> FlowlynxIconVectors.Explore
-            "folder", "📁", "📂" -> FlowlynxIconVectors.Folder
+            "explore", "globe", "🌐", "🧭", "vec:globe" -> FlowlynxIconVectors.Explore
+            "folder", "📁", "📂", "vec:folder" -> FlowlynxIconVectors.Folder
+            "vec:checklist" -> FlowlynxIconVectors.Checklist
+            "vec:palette" -> FlowlynxIconVectors.Palette
+            "vec:book" -> FlowlynxIconVectors.MenuBook
+            "vec:star" -> FlowlynxIconVectors.Star
+            "vec:video" -> FlowlynxIconVectors.Movie
+            "vec:gaming" -> FlowlynxIconVectors.SportsEsports
+            "vec:bolt" -> FlowlynxIconVectors.Bolt
+            "vec:travel" -> FlowlynxIconVectors.Flight
+            "vec:finance" -> FlowlynxIconVectors.AccountBalanceWallet
+            "vec:store" -> FlowlynxIconVectors.Storefront
             "" -> FlowlynxIconVectors.Bolt
             else -> FlowlynxIconVectors.Work
         }
+    }
+}
+
+/**
+ * Unified workspace icon renderer supporting both built-in Material Rounded vectors
+ * and lightweight custom UTF-8 emoji workspace icons (with Private Mode shield lock).
+ */
+@Composable
+fun WorkspaceGlyph(
+    token: String?,
+    isPrivate: Boolean,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+    contentDescription: String? = null,
+) {
+    val customEmoji = WorkspaceIconPolicy.resolveCustomEmoji(token, isPrivate = isPrivate)
+    if (customEmoji != null) {
+        Text(
+            text = customEmoji,
+            fontSize = (size.value * 0.82f).sp,
+            lineHeight = (size.value * 1.05f).sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            modifier = modifier.then(
+                if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription }
+                else Modifier,
+            ),
+        )
+    } else {
+        Icon(
+            imageVector = FlowlynxIcons.workspaceIcon(token, isPrivate),
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = modifier.size(size),
+        )
     }
 }

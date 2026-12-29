@@ -54,7 +54,11 @@ class FlowlynxIconsTest {
             assertEquals(24f, icon.viewportHeight)
             assertTrue("Icon ${icon.name} should have vector children", icon.root.size > 0)
         }
-        assertEquals(10, FlowlynxIcons.workspaceIconCatalog.size)
+        assertEquals(
+            com.flowlynx.browser.workspaces.WorkspaceIconPolicy.VECTOR_CATALOG.size,
+            FlowlynxIcons.workspaceIconCatalog.size,
+        )
+        assertTrue(FlowlynxIcons.workspaceIconCatalog.size >= 22)
         for (option in FlowlynxIcons.workspaceIconCatalog) {
             assertTrue(option.icon.root.size > 0)
             assertEquals(option.icon, FlowlynxIcons.workspaceIcon(option.key, isPrivate = false))

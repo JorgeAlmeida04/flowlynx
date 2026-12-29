@@ -232,7 +232,11 @@ class WorkspaceSheet(
                                     contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(FlowlynxIcons.workspaceIcon(ws.emoji, ws.isPrivate), null, Modifier.size(20.dp))
+                                        com.flowlynx.ui.theme.WorkspaceGlyph(
+                                            token = ws.emoji,
+                                            isPrivate = ws.isPrivate,
+                                            size = 20.dp,
+                                        )
                                     }
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -398,39 +402,186 @@ class WorkspaceSheet(
                 )
             }
 
-            // V4 5x2 Material Rounded Workspace Icon Picker
+            // Categorized Built-In Vector Icons + Lightweight Custom Emoji Picker
             if (!isPrivate) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "ICON",
-                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowlynxIcons.workspaceIconCatalog.chunked(5).forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                var iconTabCustomEmoji by remember {
+                    mutableStateOf(WorkspaceIconPolicy.resolveCustomEmoji(emoji, isPrivate = false) != null)
+                }
+                var selectedCategory by remember { mutableStateOf(WorkspaceIconPolicy.IconCategory.ALL) }
+                var customEmojiDraft by remember {
+                    mutableStateOf(WorkspaceIconPolicy.resolveCustomEmoji(emoji, isPrivate = false).orEmpty())
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "ICON",
+                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(
+                                onClick = { iconTabCustomEmoji = false },
+                                shape = CircleShape,
+                                color = if (!iconTabCustomEmoji) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = if (!iconTabCustomEmoji) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            ) {
+                                Text(
+                                    "Vectors",
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                )
+                            }
+                            Surface(
+                                onClick = { iconTabCustomEmoji = true },
+                                shape = CircleShape,
+                                color = if (iconTabCustomEmoji) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = if (iconTabCustomEmoji) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            ) {
+                                Text(
+                                    "Custom Emoji",
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                )
+                            }
+                        }
+                    }
+
+                    if (!iconTabCustomEmoji) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            rowItems.forEach { opt ->
-                                val picked = emoji.trim() == opt.key
+                            WorkspaceIconPolicy.IconCategory.entries.forEach { cat ->
+                                val active = selectedCategory == cat
                                 Surface(
-                                    onClick = { emoji = opt.key; emojiError = null },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .semantics {
-                                            contentDescription = opt.label
-                                            selected = picked
-                                        },
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = if (picked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    contentColor = if (picked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    border = if (picked) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                                    onClick = { selectedCategory = cat },
+                                    shape = CircleShape,
+                                    color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                                    contentColor = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(opt.icon, null, Modifier.size(22.dp))
+                                    Text(
+                                        text = cat.label,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    )
+                                }
+                            }
+                        }
+                        val visibleIcons = remember(selectedCategory) {
+                            if (selectedCategory == WorkspaceIconPolicy.IconCategory.ALL) {
+                                FlowlynxIcons.workspaceIconCatalog
+                            } else {
+                                FlowlynxIcons.workspaceIconCatalog.filter { it.category == selectedCategory }
+                            }
+                        }
+                        visibleIcons.chunked(5).forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                rowItems.forEach { opt ->
+                                    val picked = emoji.trim().equals(opt.key, ignoreCase = true)
+                                    Surface(
+                                        onClick = { emoji = opt.key; emojiError = null },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .semantics {
+                                                contentDescription = opt.label
+                                                selected = picked
+                                            },
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = if (picked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        contentColor = if (picked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        border = if (picked) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(opt.icon, null, Modifier.size(22.dp))
+                                        }
                                     }
                                 }
+                                repeat(5 - rowItems.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    } else {
+                        // Curated lightweight custom emoji grid + freeform keyboard emoji input
+                        WorkspaceIconPolicy.CURATED_CUSTOM_EMOJIS.chunked(6).forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                rowItems.forEach { (glyph, glyphLabel) ->
+                                    val token = WorkspaceIconPolicy.formatCustomEmojiToken(glyph) ?: glyph
+                                    val picked = WorkspaceIconPolicy.resolveCustomEmoji(emoji, isPrivate = false) == glyph
+                                    Surface(
+                                        onClick = {
+                                            emoji = token
+                                            customEmojiDraft = glyph
+                                            emojiError = null
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                            .semantics {
+                                                contentDescription = "$glyphLabel emoji"
+                                                selected = picked
+                                            },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (picked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        border = if (picked) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(glyph, fontSize = 20.sp, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = customEmojiDraft,
+                                onValueChange = { input ->
+                                    customEmojiDraft = input
+                                    val trimmed = input.trim()
+                                    if (trimmed.isEmpty()) {
+                                        emoji = "♥"
+                                        emojiError = null
+                                    } else {
+                                        val formatted = WorkspaceIconPolicy.formatCustomEmojiToken(trimmed)
+                                        if (formatted != null) {
+                                            emoji = formatted
+                                            emojiError = null
+                                        } else {
+                                            emojiError = WorkspaceManager.ERROR_BAD_EMOJI
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(16.dp),
+                                singleLine = true,
+                                label = { Text("Any custom emoji (e.g. 🦊)") },
+                                isError = emojiError != null,
+                                supportingText = emojiError?.let { err -> { Text(err) } },
+                            )
+                            TextButton(
+                                onClick = {
+                                    customEmojiDraft = ""
+                                    emoji = "♥"
+                                    emojiError = null
+                                    iconTabCustomEmoji = false
+                                },
+                            ) {
+                                Text("Reset")
                             }
                         }
                     }
@@ -524,7 +675,11 @@ class WorkspaceSheet(
                                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(FlowlynxIcons.workspaceIcon(emoji, isPrivate), null, Modifier.size(22.dp))
+                                        com.flowlynx.ui.theme.WorkspaceGlyph(
+                                            token = emoji,
+                                            isPrivate = isPrivate,
+                                            size = 22.dp,
+                                        )
                                     }
                                 }
                                 Column(Modifier.weight(1f)) {

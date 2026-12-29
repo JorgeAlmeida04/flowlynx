@@ -798,10 +798,11 @@ fun ZenSidebar(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
-                                Icon(
-                                    imageVector = FlowlynxIcons.workspaceIcon(ws.emoji, ws.isPrivate),
+                                com.flowlynx.ui.theme.WorkspaceGlyph(
+                                    token = ws.emoji,
+                                    isPrivate = ws.isPrivate,
+                                    size = 15.dp,
                                     contentDescription = ws.name,
-                                    modifier = Modifier.size(15.dp),
                                 )
                                 if (selected) {
                                     Text(
