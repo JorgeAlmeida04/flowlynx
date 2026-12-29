@@ -474,6 +474,8 @@ class FlowlynxApp : Application() {
         private set
     @Volatile var autoPipEnabled: Boolean = AppPreferences.DEFAULT_AUTO_PIP_ENABLED
         private set
+    @Volatile var fullscreenOrientationMode: String = AppPreferences.DEFAULT_FULLSCREEN_ORIENTATION_MODE
+        private set
     @Volatile var activeMediaSnapshot: MediaPlaybackPolicy.MediaSnapshot? = null
         private set
     private var activeMediaArtwork: Bitmap? = null
@@ -837,7 +839,7 @@ class FlowlynxApp : Application() {
             if (activeMediaSnapshot?.tabId == tabId) clearActiveMediaSnapshot()
             return
         }
-        if (MediaPlaybackPolicy.shouldRetainSessionOnPause(backgroundPlayEnabled)) {
+        if (MediaPlaybackPolicy.shouldRetainSessionOnPause(backgroundPlayEnabled, isActivityInPictureInPicture)) {
             if (activeMediaSnapshot?.tabId == tabId) {
                 publishActiveMediaSnapshot(ownerWorkspace, tab, MediaPlaybackPolicy.PlaybackState.PAUSED)
             }
@@ -1073,19 +1075,27 @@ class FlowlynxApp : Application() {
         }
     }
 
-    /** Dispatch lock-screen, notification, or Bluetooth transport actions to GeckoView. */
+    /** Dispatch lock-screen, notification, PiP, or Bluetooth transport actions to GeckoView. */
     fun handleMediaControlCommand(command: MediaControlCommand) {
         requireMainThread()
-        val snap = activeMediaSnapshot ?: return
-        val (_, tab) = findTabById(snap.tabId) ?: run {
-            clearActiveMediaSnapshot()
+        val snap = activeMediaSnapshot
+        val targetTab = if (snap != null) {
+            val (_, tab) = findTabById(snap.tabId) ?: run {
+                clearActiveMediaSnapshot()
+                return
+            }
+            if (tab.generation != snap.generation || tab.pendingDelete || tab.pendingDismiss) {
+                clearActiveMediaSnapshot()
+                return
+            }
+            tab
+        } else if (isActivityInPictureInPicture) {
+            // Fallback for PiP transport controls if the snapshot was cleared mid-pause.
+            activeTabOrNull()?.takeIf { !it.pendingDelete && !it.pendingDismiss } ?: return
+        } else {
             return
         }
-        if (tab.generation != snap.generation || tab.pendingDelete || tab.pendingDismiss) {
-            clearActiveMediaSnapshot()
-            return
-        }
-        val media = audioMediaSessions[snap.tabId]
+        val media = audioMediaSessions[targetTab.id]
         when (command) {
             MediaControlCommand.Play -> {
                 pausedByTransientAudioFocus = false
@@ -1111,12 +1121,12 @@ class FlowlynxApp : Application() {
                     media?.stop()
                 } catch (_: Exception) {
                 }
-                if (audioPinTabId == snap.tabId) {
+                if (audioPinTabId == targetTab.id) {
                     audioPinTabId = null
                     audioPinGeneration = -1L
                     releaseAudioWakeLockIfUnpinned()
                 }
-                audioMediaSessions.remove(snap.tabId)
+                audioMediaSessions.remove(targetTab.id)
                 clearActiveMediaSnapshot()
             }
             MediaControlCommand.NextTrack -> try {
@@ -1745,6 +1755,14 @@ class FlowlynxApp : Application() {
             try {
                 appPreferences?.autoPipEnabled?.collect { value ->
                     withContext(Dispatchers.Main) { autoPipEnabled = value }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        metadataScope.launch {
+            try {
+                appPreferences?.fullscreenOrientationMode?.collect { value ->
+                    withContext(Dispatchers.Main) { fullscreenOrientationMode = value }
                 }
             } catch (_: Exception) {
             }

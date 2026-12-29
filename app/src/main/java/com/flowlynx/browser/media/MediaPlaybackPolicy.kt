@@ -173,10 +173,13 @@ object MediaPlaybackPolicy {
 
     /**
      * True when `onPause` should keep the verified MediaSession handle in memory
-     * so lock-screen, notification, and Bluetooth Play controls can resume it.
+     * so lock-screen, notification, Bluetooth, and floating PiP Play controls
+     * can resume playback cleanly (even when Background Play is disabled).
      */
-    fun shouldRetainSessionOnPause(backgroundPlayEnabled: Boolean): Boolean =
-        backgroundPlayEnabled
+    fun shouldRetainSessionOnPause(
+        backgroundPlayEnabled: Boolean,
+        isInPictureInPicture: Boolean = false,
+    ): Boolean = backgroundPlayEnabled || isInPictureInPicture
 
     /**
      * True when moving the Activity to background (`onStop`) must pause active media.

@@ -89,4 +89,29 @@ class PipPolicyTest {
         assertFalse(PipPolicy.shouldPauseOnPipExit(true, false, true, false))
         assertFalse(PipPolicy.shouldPauseOnPipExit(false, true, false, true))
     }
+
+    @Test
+    fun pipExit_resyncsViewportAndResumesActiveOnlyWhenExpandingBackToForeground() {
+        assertTrue(
+            PipPolicy.shouldResyncViewportOnPipExit(
+                isNowInPip = false,
+                wasInPip = true,
+                isLifecycleAtLeastStarted = true,
+                isChangingConfigurations = false,
+            ),
+        )
+        assertTrue(
+            PipPolicy.shouldResumeSessionActiveOnPipExit(
+                isNowInPip = false,
+                wasInPip = true,
+                isLifecycleAtLeastStarted = true,
+            ),
+        )
+        // Dismissed PiP (not STARTED) or entering PiP does not resync foreground viewport.
+        assertFalse(PipPolicy.shouldResyncViewportOnPipExit(false, true, false, false))
+        assertFalse(PipPolicy.shouldResyncViewportOnPipExit(true, false, true, false))
+        assertFalse(PipPolicy.shouldResyncViewportOnPipExit(false, true, true, true))
+        assertFalse(PipPolicy.shouldResumeSessionActiveOnPipExit(false, true, false))
+        assertFalse(PipPolicy.shouldResumeSessionActiveOnPipExit(true, false, true))
+    }
 }
