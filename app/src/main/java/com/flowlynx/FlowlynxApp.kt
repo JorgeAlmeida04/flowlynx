@@ -149,13 +149,25 @@ class FlowlynxApp : Application() {
     val runtime: GeckoRuntime by lazy {
         GeckoRuntime.create(
             this,
-            GeckoRuntimeSettings.Builder().aboutConfigEnabled(true).build(),
+            GeckoRuntimeSettings.Builder()
+                .aboutConfigEnabled(true)
+                .fontSizeFactor(pageZoomFactor)
+                .build(),
         ).also {
             runtimeInitialized = true
             it.warmUp()
             Handler(Looper.getMainLooper()).post {
                 syncPageVisibilityExtension()
             }
+        }
+    }
+
+    /** Apply global text scale (GeckoView `fontSizeFactor`) across all open sessions. */
+    fun applyPageZoomFactor(factor: Float) {
+        val sanitized = AppPreferences.sanitizePageZoomFactor(factor)
+        pageZoomFactor = sanitized
+        if (runtimeInitialized) {
+            runCatching { runtime.settings.setFontSizeFactor(sanitized) }
         }
     }
 
@@ -477,6 +489,10 @@ class FlowlynxApp : Application() {
     @Volatile var autoPipEnabled: Boolean = AppPreferences.DEFAULT_AUTO_PIP_ENABLED
         private set
     @Volatile var fullscreenOrientationMode: String = AppPreferences.DEFAULT_FULLSCREEN_ORIENTATION_MODE
+        private set
+    @Volatile var showActiveMediaChip: Boolean = AppPreferences.DEFAULT_SHOW_ACTIVE_MEDIA_CHIP
+        private set
+    @Volatile var pageZoomFactor: Float = AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR
         private set
     @Volatile var activeMediaSnapshot: MediaPlaybackPolicy.MediaSnapshot? = null
         private set
@@ -1861,6 +1877,22 @@ class FlowlynxApp : Application() {
             try {
                 appPreferences?.fullscreenOrientationMode?.collect { value ->
                     withContext(Dispatchers.Main) { fullscreenOrientationMode = value }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        metadataScope.launch {
+            try {
+                appPreferences?.showActiveMediaChip?.collect { value ->
+                    withContext(Dispatchers.Main) { showActiveMediaChip = value }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        metadataScope.launch {
+            try {
+                appPreferences?.pageZoomFactor?.collect { value ->
+                    withContext(Dispatchers.Main) { applyPageZoomFactor(value) }
                 }
             } catch (_: Exception) {
             }

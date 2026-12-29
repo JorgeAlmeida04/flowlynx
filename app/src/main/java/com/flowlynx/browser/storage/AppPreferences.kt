@@ -61,12 +61,39 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         val AUTO_UPDATE_CHECK_ENABLED = booleanPreferencesKey("auto_update_check_enabled")
         val LAST_SEEN_VERSION_CODE = intPreferencesKey("last_seen_version_code")
         val LAST_UPDATE_CHECK_EPOCH_MS = longPreferencesKey("last_update_check_epoch_ms")
+        val SHOW_ACTIVE_MEDIA_CHIP = booleanPreferencesKey("show_active_media_chip")
+        val PAGE_ZOOM_FACTOR = floatPreferencesKey("page_zoom_factor")
 
         const val DEFAULT_BACKGROUND_PLAY_ENABLED = true
         const val DEFAULT_AUTO_PIP_ENABLED = true
+        const val DEFAULT_SHOW_ACTIVE_MEDIA_CHIP = true
+        const val DEFAULT_PAGE_ZOOM_FACTOR = 1.0f
+        const val MIN_PAGE_ZOOM_FACTOR = 0.80f
+        const val MAX_PAGE_ZOOM_FACTOR = 1.50f
+        const val PAGE_ZOOM_STEP = 0.05f
         const val DEFAULT_FULLSCREEN_ORIENTATION_MODE =
             com.flowlynx.browser.toolbar.FullscreenPolicy.DEFAULT_FULLSCREEN_ORIENTATION
         const val DEFAULT_AUTO_UPDATE_CHECK_ENABLED = true
+
+        fun resolveShowActiveMediaChip(stored: Boolean?): Boolean =
+            stored ?: DEFAULT_SHOW_ACTIVE_MEDIA_CHIP
+
+        fun sanitizePageZoomFactor(raw: Float?): Float {
+            if (raw == null || !raw.isFinite()) return DEFAULT_PAGE_ZOOM_FACTOR
+            val clamped = raw.coerceIn(MIN_PAGE_ZOOM_FACTOR, MAX_PAGE_ZOOM_FACTOR)
+            return kotlin.math.round(clamped * 20f) / 20f
+        }
+
+        fun resolvePageZoomFactor(stored: Float?): Float =
+            sanitizePageZoomFactor(stored)
+
+        fun stepPageZoomFactor(current: Float, deltaSteps: Int): Float {
+            val base = sanitizePageZoomFactor(current)
+            return sanitizePageZoomFactor(base + deltaSteps * PAGE_ZOOM_STEP)
+        }
+
+        fun formatPageZoomPercent(factor: Float): String =
+            "${kotlin.math.round(sanitizePageZoomFactor(factor) * 100f).toInt()}%"
 
         fun resolveBackgroundPlayEnabled(stored: Boolean?): Boolean =
             stored ?: DEFAULT_BACKGROUND_PLAY_ENABLED
@@ -529,6 +556,20 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setAutoPipEnabled(enabled: Boolean) = editPreferences {
         it[AUTO_PIP_ENABLED] = enabled
+    }
+
+    val showActiveMediaChip: Flow<Boolean> =
+        dataStore.data.map { resolveShowActiveMediaChip(it[SHOW_ACTIVE_MEDIA_CHIP]) }
+
+    suspend fun setShowActiveMediaChip(enabled: Boolean) = editPreferences {
+        it[SHOW_ACTIVE_MEDIA_CHIP] = enabled
+    }
+
+    val pageZoomFactor: Flow<Float> =
+        dataStore.data.map { resolvePageZoomFactor(it[PAGE_ZOOM_FACTOR]) }
+
+    suspend fun setPageZoomFactor(factor: Float) = editPreferences {
+        it[PAGE_ZOOM_FACTOR] = sanitizePageZoomFactor(factor)
     }
 
     val fullscreenOrientationMode: Flow<String> =

@@ -476,28 +476,11 @@ fun CompactTabOverview(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp).onSizeChanged { headerHeight = it.height },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // V4 Top Dismiss Handle
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 10.dp, bottom = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 40.dp, height = 5.dp)
-                                .background(
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                                    shape = CircleShape,
-                                ),
-                        )
-                    }
-
                     // V4 Clean 1-Line Header: Workspace Icon Box + Outfit Title + Tab Badge + Search / Menu / Close
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 4.dp, bottom = 8.dp),
+                            .padding(top = 12.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -1938,60 +1921,68 @@ fun CompactTabOverview(
                 .testTag("workspace-dock-wash"),
         )
 
-        // Unclipped root-level compositor drag proxy so downward-dragged cards travel smoothly over the dock.
+        // Compact floating drag-to-workspace pill so the bottom workspace dock stays unobscured.
         dragProxyTab?.let { proxyTab ->
             val proxyBitmap = if (!proxyTab.isPrivate || secure) TabPreviewCache.get(proxyTab.id) else null
-            val proxyW = with(density) { dragProxySize.width.toDp() }.coerceAtLeast(180.dp)
-            val proxyH = with(density) { dragProxySize.height.toDp() }.coerceAtLeast(180.dp)
-            Card(
+            val pillWidthPx = with(density) { 216.dp.toPx() }
+            val pillHeightPx = with(density) { 52.dp.toPx() }
+            val centeredX = dragProxyOffsetInOverview.x + (dragProxySize.width - pillWidthPx) / 2f
+            val centeredY = dragProxyOffsetInOverview.y + (dragProxySize.height / 2f) - pillHeightPx
+            Surface(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .size(proxyW, proxyH)
+                    .widthIn(min = 168.dp, max = 232.dp)
+                    .height(52.dp)
                     .graphicsLayer {
-                        translationX = dragProxyOffsetInOverview.x
-                        translationY = dragProxyOffsetInOverview.y
-                        scaleX = TabCardMotion.DRAG_DOWN_SCALE
-                        scaleY = TabCardMotion.DRAG_DOWN_SCALE
-                        shadowElevation = 12.dp.toPx()
+                        translationX = centeredX
+                        translationY = centeredY
+                        shadowElevation = 10.dp.toPx()
                     }
                     .testTag("tab-drag-proxy-${proxyTab.id}"),
-                shape = RoundedCornerShape(LocalFlowlynxRadii.current.card),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
             ) {
-                Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = dragProxyLabel,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .graphicsLayer {
-                                shape = previewClipShape
-                                clip = true
-                            },
-                        contentAlignment = Alignment.Center,
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        modifier = Modifier.size(34.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     ) {
-                        if (proxyBitmap != null && !proxyBitmap.isRecycled) {
-                            Image(
-                                bitmap = proxyBitmap.asImageBitmap(),
-                                contentDescription = null,
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop,
-                                alignment = Alignment.TopCenter,
-                            )
-                        } else {
-                            Icon(
-                                painterResource(R.drawable.ic_site),
-                                contentDescription = null,
-                                modifier = Modifier.size(32.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        Box(contentAlignment = Alignment.Center) {
+                            if (proxyBitmap != null && !proxyBitmap.isRecycled) {
+                                Image(
+                                    bitmap = proxyBitmap.asImageBitmap(),
+                                    contentDescription = null,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop,
+                                    alignment = Alignment.TopCenter,
+                                )
+                            } else {
+                                Icon(
+                                    painterResource(R.drawable.ic_site),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
                         }
                     }
+                    Text(
+                        text = dragProxyLabel.ifBlank { "Moving tab" },
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }

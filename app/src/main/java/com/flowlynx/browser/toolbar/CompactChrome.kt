@@ -139,6 +139,22 @@ object BubbleGeometry {
     const val BUBBLE_IDLE_ALPHA = 0.62f
     const val BUBBLE_DRAG_ALPHA = 0.94f
     const val BUBBLE_CONTAINER_ALPHA = 0.72f
+    const val SHORTS_TUCK_WIDTH_DP = 16f
+    const val SHORTS_TUCK_HEIGHT_DP = 52f
+    const val SHORTS_TUCK_ALPHA = 0.46f
+
+    /**
+     * Detect vertical short-form video pages (YouTube Shorts, Reels, TikTok)
+     * where the right-edge action stack collides with a full-sized 56dp bubble.
+     */
+    fun isVerticalShortVideoUrl(rawUrl: String?): Boolean {
+        val url = rawUrl?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
+        return url.contains("youtube.com/shorts/") ||
+            url.contains("youtu.be/shorts/") ||
+            url.contains("instagram.com/reels/") ||
+            url.contains("instagram.com/reel/") ||
+            url.contains("tiktok.com/")
+    }
     const val OMNIBOX_POPOUT_MAX_WIDTH_DP = 350f
     const val OMNIBOX_POPOUT_MAX_WIDTH_FRACTION = 0.74f
     const val SPATIAL_SPRING_DAMPING = 0.78f
@@ -893,6 +909,7 @@ fun CompactChrome(
     fullscreenSuppressed: Boolean = false,
     pageLoading: Boolean = false,
     pageLoadProgress: Int = 0,
+    currentUrl: String = "",
     recoveryCard: (@Composable () -> Unit)? = null,
     barContent: @Composable BoxWithConstraintsScope.(
         barModifier: Modifier,
@@ -1140,6 +1157,7 @@ fun CompactChrome(
                 dragging = draggingBubble,
                 isLoading = pageLoading,
                 loadProgress = pageLoadProgress,
+                tuckedForVerticalVideo = BubbleGeometry.isVerticalShortVideoUrl(currentUrl),
                 onDragStart = {
                     draggingBubble = true
                     dragDeltaX = 0f

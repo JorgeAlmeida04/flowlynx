@@ -781,6 +781,8 @@ fun PageScopedMenu(
     onCloseMenu: () -> Unit = {},
     canReload: Boolean = hasActiveTab && hasSafeUrl,
     canCollapseToBubble: Boolean = hasActiveTab,
+    pageZoomFactor: Float = AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR,
+    onPageZoomChange: (Float) -> Unit = {},
 ) {
     val radii = LocalFlowlynxRadii.current
     val model = remember(
@@ -1038,6 +1040,99 @@ fun PageScopedMenu(
                     onCheckedChange = null,
                     modifier = Modifier.testTag("page-desktop-site-switch"),
                 )
+            }
+        }
+
+        // Tactile Global Text Scale (Zoom) row: - / 100% (tap to reset) / +
+        val zoomSanitized = AppPreferences.sanitizePageZoomFactor(pageZoomFactor)
+        val zoomLabel = AppPreferences.formatPageZoomPercent(zoomSanitized)
+        val canZoomOut = zoomSanitized > AppPreferences.MIN_PAGE_ZOOM_FACTOR + 0.001f
+        val canZoomIn = zoomSanitized < AppPreferences.MAX_PAGE_ZOOM_FACTOR - 0.001f
+        val isDefaultZoom = kotlin.math.abs(zoomSanitized - AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR) < 0.001f
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 50.dp)
+                .testTag("page-zoom-row"),
+            shape = RoundedCornerShape(radii.actionRow),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Text zoom",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Surface(
+                    onClick = {
+                        if (canZoomOut) onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, -1))
+                    },
+                    enabled = canZoomOut,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .testTag("page-zoom-minus")
+                        .semantics { contentDescription = "Decrease text zoom" },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = if (canZoomOut) 1f else 0.38f),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("−", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                    }
+                }
+                Surface(
+                    onClick = { onPageZoomChange(AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR) },
+                    enabled = !isDefaultZoom,
+                    modifier = Modifier
+                        .height(34.dp)
+                        .testTag("page-zoom-reset")
+                        .semantics { contentDescription = "Reset text zoom to 100%" },
+                    shape = CircleShape,
+                    color = if (isDefaultZoom) {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    },
+                    contentColor = if (isDefaultZoom) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    },
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = zoomLabel,
+                            style = FlowlynxMonoStyle.copy(fontWeight = FontWeight.ExtraBold),
+                        )
+                    }
+                }
+                Surface(
+                    onClick = {
+                        if (canZoomIn) onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, +1))
+                    },
+                    enabled = canZoomIn,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .testTag("page-zoom-plus")
+                        .semantics { contentDescription = "Increase text zoom" },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = if (canZoomIn) 1f else 0.38f),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("+", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                    }
+                }
             }
         }
     }

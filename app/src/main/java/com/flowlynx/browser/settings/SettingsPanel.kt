@@ -479,10 +479,12 @@ fun MediaPlaybackSettingsPage(
     backgroundPlayEnabled: Boolean,
     autoPipEnabled: Boolean,
     fullscreenOrientationMode: String = AppPreferences.DEFAULT_FULLSCREEN_ORIENTATION_MODE,
+    showActiveMediaChip: Boolean = AppPreferences.DEFAULT_SHOW_ACTIVE_MEDIA_CHIP,
     onBack: () -> Unit,
     onBackgroundPlayChange: (Boolean) -> Unit,
     onAutoPipChange: (Boolean) -> Unit,
     onFullscreenOrientationChange: (String) -> Unit = {},
+    onShowActiveMediaChipChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val resolvedOrientation = AppPreferences.resolveFullscreenOrientationMode(fullscreenOrientationMode)
@@ -539,6 +541,16 @@ fun MediaPlaybackSettingsPage(
                 onCheckedChange = onAutoPipChange,
                 badge = if (autoPipEnabled) "ON" else "OFF",
                 modifier = Modifier.testTag("settings-auto-pip-switch"),
+            )
+            ExpressiveCardDivider()
+            ExpressiveSwitchRow(
+                title = "Floating media chip",
+                summary = "Show a draggable chip when audio plays in another tab",
+                checked = showActiveMediaChip,
+                enabled = prefsAvailable,
+                onCheckedChange = onShowActiveMediaChipChange,
+                badge = if (showActiveMediaChip) "ON" else "OFF",
+                modifier = Modifier.testTag("settings-active-media-chip-switch"),
             )
             ExpressiveCardDivider()
             Column(
@@ -958,6 +970,8 @@ fun AppearanceSettingsPage(
     activeWorkspaceIcon: String = "",
     activeWorkspaceTheme: String = com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
     onWorkspaceThemeChange: ((String) -> Unit)? = null,
+    pageZoomFactor: Float = AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR,
+    onPageZoomChange: (Float) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val themeModeOptions = listOf(
@@ -1114,6 +1128,70 @@ fun AppearanceSettingsPage(
                 onCheckedChange = onExtraExpressiveRadiiChange,
                 modifier = Modifier.testTag("settings-extra-radii-row"),
             )
+            ExpressiveCardDivider()
+            // Global Text / UI Scale (Zoom) control
+            val zoomSanitized = AppPreferences.sanitizePageZoomFactor(pageZoomFactor)
+            val zoomLabel = AppPreferences.formatPageZoomPercent(zoomSanitized)
+            val canZoomOut = prefsAvailable && zoomSanitized > AppPreferences.MIN_PAGE_ZOOM_FACTOR + 0.001f
+            val canZoomIn = prefsAvailable && zoomSanitized < AppPreferences.MAX_PAGE_ZOOM_FACTOR - 0.001f
+            val isDefaultZoom = kotlin.math.abs(zoomSanitized - AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR) < 0.001f
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings-card-text-zoom"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Text scale (Zoom)",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Adjust webpage font scale across all tabs (80% to 150%)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    ExpressiveMonoBadge(text = zoomLabel, highlighted = !isDefaultZoom)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = { onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, -1)) },
+                        enabled = canZoomOut,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings-zoom-minus"),
+                    ) {
+                        Text("− Smaller")
+                    }
+                    FilledTonalButton(
+                        onClick = { onPageZoomChange(AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR) },
+                        enabled = prefsAvailable && !isDefaultZoom,
+                        modifier = Modifier.testTag("settings-zoom-reset"),
+                    ) {
+                        Text("100%")
+                    }
+                    FilledTonalButton(
+                        onClick = { onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, +1)) },
+                        enabled = canZoomIn,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings-zoom-plus"),
+                    ) {
+                        Text("+ Larger")
+                    }
+                }
+            }
             ExpressiveCardDivider()
             AppIconPickerSection(
                 selectedVariant = AppIconPolicy.sanitizeVariant(appIconVariant),

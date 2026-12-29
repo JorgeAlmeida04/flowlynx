@@ -162,6 +162,7 @@ class ToolbarFragment : Fragment() {
                         fullscreenSuppressed = fullscreenSuppressedState || sidebarDockedSuppressedState,
                         pageLoading = pageLoading,
                         pageLoadProgress = pageLoadProgress,
+                        currentUrl = lastUrl,
                         recoveryCard = if (card != null) {
                             {
                                 val radii = LocalFlowlynxRadii.current

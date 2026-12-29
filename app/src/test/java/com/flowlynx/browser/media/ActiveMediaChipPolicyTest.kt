@@ -111,4 +111,53 @@ class ActiveMediaChipPolicyTest {
         assertNull(chip.workspaceLabel)
         assertTrue(chip.isPrivate)
     }
+
+    @Test
+    fun respectsUserToggleDismissalAndSafeEdgeSnapping() {
+        val tabA = UUID.randomUUID()
+        val tabB = UUID.randomUUID()
+        val ws = UUID.randomUUID()
+        val snapA = playingSnapshot(tabId = tabA, workspaceId = ws, title = "Podcast")
+        val snapB = playingSnapshot(tabId = tabB, workspaceId = ws, title = "Music")
+
+        // Preference disabled hides chip completely.
+        assertNull(
+            ActiveMediaChipPolicy.resolveChip(
+                snapshot = snapA,
+                visibleTabIds = emptySet(),
+                activeWorkspaceId = ws,
+                mediaWorkspaceName = "Main",
+                isSuppressed = false,
+                enabled = false,
+            ),
+        )
+        // Dismissed for tabA hides chip for tabA, but reappears automatically for tabB.
+        assertNull(
+            ActiveMediaChipPolicy.resolveChip(
+                snapshot = snapA,
+                visibleTabIds = emptySet(),
+                activeWorkspaceId = ws,
+                mediaWorkspaceName = "Main",
+                isSuppressed = false,
+                enabled = true,
+                dismissedForTabId = tabA,
+            ),
+        )
+        assertNotNull(
+            ActiveMediaChipPolicy.resolveChip(
+                snapshot = snapB,
+                visibleTabIds = emptySet(),
+                activeWorkspaceId = ws,
+                mediaWorkspaceName = "Main",
+                isSuppressed = false,
+                enabled = true,
+                dismissedForTabId = tabA,
+            ),
+        )
+        // Magnetic edge snap & vertical clamping.
+        assertFalse(ActiveMediaChipPolicy.snapToRightEdge(120f, 400f))
+        assertTrue(ActiveMediaChipPolicy.snapToRightEdge(260f, 400f))
+        assertEquals(10f, ActiveMediaChipPolicy.clampVerticalOffsetPx(-30f, 44f, 800f, 10f, 88f), 0.001f)
+        assertEquals(668f, ActiveMediaChipPolicy.clampVerticalOffsetPx(900f, 44f, 800f, 10f, 88f), 0.001f)
+    }
 }

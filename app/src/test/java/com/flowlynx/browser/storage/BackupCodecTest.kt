@@ -184,4 +184,34 @@ class BackupCodecTest {
         assertTrue(BackupCodec.decode("""{"schemaVersion":1,"workspaces":[]}""") is BackupCodec.ParseResult.Error)
         assertTrue(BackupCodec.decode("""{"workspaces":[]}""") is BackupCodec.ParseResult.Error)
     }
+
+    @Test
+    fun zoomAndMediaChipPreferences_clampStepFormatAndRoundTripInBackup() {
+        assertEquals(1.0f, AppPreferences.resolvePageZoomFactor(null), 0.001f)
+        assertEquals(1.0f, AppPreferences.sanitizePageZoomFactor(Float.NaN), 0.001f)
+        assertEquals(0.80f, AppPreferences.sanitizePageZoomFactor(0.10f), 0.001f)
+        assertEquals(1.50f, AppPreferences.sanitizePageZoomFactor(3.00f), 0.001f)
+        assertEquals(1.15f, AppPreferences.stepPageZoomFactor(1.0f, 3), 0.001f)
+        assertEquals(0.90f, AppPreferences.stepPageZoomFactor(1.0f, -2), 0.001f)
+        assertEquals("115%", AppPreferences.formatPageZoomPercent(1.15f))
+        assertEquals("100%", AppPreferences.formatPageZoomPercent(1.0f))
+        assertTrue(AppPreferences.resolveShowActiveMediaChip(null))
+        assertFalse(AppPreferences.resolveShowActiveMediaChip(false))
+
+        val doc = BackupCodec.buildDocument(
+            appVersion = "1.5.0",
+            exportedAtEpochMs = 123456789L,
+            sourceWorkspaces = emptyList(),
+            sourceSettings = BackupCodec.BackupSettings(
+                showActiveMediaChip = false,
+                pageZoomFactor = 1.25f,
+            ),
+            options = BackupCodec.ExportOptions(includeWorkspaces = false, includeTabs = false, includeSettings = true),
+        )
+        val encoded = BackupCodec.encode(doc)
+        val parsed = BackupCodec.decode(encoded) as BackupCodec.ParseResult.Success
+        val settings = parsed.document.settings!!
+        assertFalse(settings.showActiveMediaChip)
+        assertEquals(1.25f, settings.pageZoomFactor, 0.001f)
+    }
 }

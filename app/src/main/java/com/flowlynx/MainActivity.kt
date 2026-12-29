@@ -2213,6 +2213,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             maxActiveSessions = raw[AppPreferences.MAX_ACTIVE_SESSIONS] ?: AppPreferences.DEFAULT_MAX_ACTIVE_SESSIONS,
                             autoMorphBubble = AppPreferences.resolveAutoMorphBubble(raw[AppPreferences.AUTO_MORPH_BUBBLE]),
                             bubbleMagneticSnap = AppPreferences.resolveBubbleMagneticSnap(raw[AppPreferences.BUBBLE_MAGNETIC_SNAP]),
+                            showActiveMediaChip = AppPreferences.resolveShowActiveMediaChip(raw[AppPreferences.SHOW_ACTIVE_MEDIA_CHIP]),
+                            pageZoomFactor = AppPreferences.resolvePageZoomFactor(raw[AppPreferences.PAGE_ZOOM_FACTOR]),
                         )
                     } else {
                         null
@@ -2453,6 +2455,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     private var pipActionReceiverRegistered: Boolean = false
     private var activeMediaChipView: ComposeView? = null
     private var activeMediaChipModelState by mutableStateOf<com.flowlynx.browser.media.ActiveMediaChipPolicy.ChipModel?>(null)
+    private var dismissedMediaChipTabId: java.util.UUID? = null
+    private var pageZoomFactorState by mutableFloatStateOf(AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR)
 
     private val pipActionReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) {
@@ -2574,6 +2578,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             return
         }
         val snap = coordinator.activeMediaSnapshot
+        if (snap == null || (dismissedMediaChipTabId != null && snap.tabId != dismissedMediaChipTabId)) {
+            dismissedMediaChipTabId = null
+        }
         val visibleIds = buildSet {
             coordinator.activeTabOrNull()?.id?.let(::add)
             resolveCurrentSplitLayout()?.visibleTabIds?.forEach(::add)
@@ -2594,6 +2601,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             activeWorkspaceId = activeWorkspace?.id,
             mediaWorkspaceName = mediaWorkspaceName,
             isSuppressed = suppressed,
+            enabled = coordinator.showActiveMediaChip,
+            dismissedForTabId = dismissedMediaChipTabId,
         )
         activeMediaChipModelState = nextModel
         if (nextModel != null) {
@@ -2624,6 +2633,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                         if (::coordinator.isInitialized) {
                             coordinator.handleMediaControlCommand(FlowlynxApp.MediaControlCommand.Pause)
                         }
+                    },
+                    onDismiss = {
+                        dismissedMediaChipTabId = activeMediaChipModelState?.tabId
+                        refreshActiveMediaChip()
                     },
                 )
             }
@@ -6402,6 +6415,20 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     }
                 },
                 onCloseMenu = { dismissPageMenuOverlay() },
+                pageZoomFactor = pageZoomFactorState,
+                onPageZoomChange = { nextZoom ->
+                    val sanitized = AppPreferences.sanitizePageZoomFactor(nextZoom)
+                    pageZoomFactorState = sanitized
+                    coordinator.applyPageZoomFactor(sanitized)
+                    lifecycleScope.launch {
+                        try {
+                            coordinator.appPreferences?.setPageZoomFactor(sanitized)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                        }
+                    }
+                },
             )
         }
         update = {
@@ -6414,6 +6441,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 isDesktopSite = active?.desktopSite == true
                 historyCount = activeTabHistoryCount()
                 extensionCount = cachedExtensionCount
+                pageZoomFactorState = coordinator.pageZoomFactor
             }
         }
         refreshDrawerNavigation = update
@@ -6498,6 +6526,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 ).collectAsState(initial = AppPreferences.DEFAULT_FULLSCREEN_ORIENTATION_MODE)
             val storedAutoUpdateCheck by (prefs?.autoUpdateCheckEnabled ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_AUTO_UPDATE_CHECK_ENABLED))
                 .collectAsState(initial = AppPreferences.DEFAULT_AUTO_UPDATE_CHECK_ENABLED)
+            val storedShowActiveMediaChip by (prefs?.showActiveMediaChip ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_SHOW_ACTIVE_MEDIA_CHIP))
+                .collectAsState(initial = AppPreferences.DEFAULT_SHOW_ACTIVE_MEDIA_CHIP)
+            val storedPageZoom by (prefs?.pageZoomFactor ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR))
+                .collectAsState(initial = AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR)
             var activeTabDesktop by remember(tabId) {
                 mutableStateOf(coordinator.activeTabOrNull()?.desktopSite == true)
             }
@@ -6646,6 +6678,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                             runCatching { p.setMaxActiveSessions(importedSettings.maxActiveSessions) }
                                             runCatching { p.setAutoMorphBubble(importedSettings.autoMorphBubble) }
                                             runCatching { p.setBubbleMagneticSnap(importedSettings.bubbleMagneticSnap) }
+                                            runCatching { p.setShowActiveMediaChip(importedSettings.showActiveMediaChip) }
+                                            runCatching { p.setPageZoomFactor(importedSettings.pageZoomFactor) }
+                                            pageZoomFactorState = importedSettings.pageZoomFactor
+                                            coordinator.applyPageZoomFactor(importedSettings.pageZoomFactor)
                                         }
                                     }
                                 }
@@ -6670,6 +6706,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             backgroundPlayEnabled = storedBackgroundPlay,
                             autoPipEnabled = storedAutoPip,
                             fullscreenOrientationMode = storedFullscreenOrientation,
+                            showActiveMediaChip = storedShowActiveMediaChip,
                             onBack = { navigateBack() },
                             onBackgroundPlayChange = { checked ->
                                 lifecycleScope.launch {
@@ -6699,6 +6736,17 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                         throw e
                                     } catch (_: Exception) {
                                     }
+                                }
+                            },
+                            onShowActiveMediaChipChange = { checked ->
+                                lifecycleScope.launch {
+                                    try {
+                                        prefs?.setShowActiveMediaChip(checked)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
+                                    refreshActiveMediaChip()
                                 }
                             },
                         )
@@ -6750,6 +6798,20 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             activeWorkspaceName = workspace.name,
                             activeWorkspaceIcon = workspace.emoji,
                             activeWorkspaceTheme = liveWorkspaceTheme,
+                            pageZoomFactor = storedPageZoom,
+                            onPageZoomChange = { nextZoom ->
+                                val sanitized = AppPreferences.sanitizePageZoomFactor(nextZoom)
+                                pageZoomFactorState = sanitized
+                                coordinator.applyPageZoomFactor(sanitized)
+                                lifecycleScope.launch {
+                                    try {
+                                        prefs?.setPageZoomFactor(sanitized)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
                             onWorkspaceThemeChange = { nextTheme ->
                                 val safe = com.flowlynx.browser.workspaces.WorkspaceTheme.sanitizeTheme(nextTheme)
                                 if (!workspace.isPrivate && coordinator.workspaces.any { it.id == workspace.id }) {

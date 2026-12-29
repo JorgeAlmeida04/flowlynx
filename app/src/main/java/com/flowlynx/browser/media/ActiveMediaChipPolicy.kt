@@ -31,10 +31,13 @@ object ActiveMediaChipPolicy {
         activeWorkspaceId: UUID?,
         mediaWorkspaceName: String?,
         isSuppressed: Boolean,
+        enabled: Boolean = true,
+        dismissedForTabId: UUID? = null,
     ): ChipModel? {
-        if (isSuppressed || snapshot == null) return null
+        if (!enabled || isSuppressed || snapshot == null) return null
         if (snapshot.state != MediaPlaybackPolicy.PlaybackState.PLAYING) return null
         if (snapshot.tabId in visibleTabIds) return null
+        if (dismissedForTabId != null && dismissedForTabId == snapshot.tabId) return null
 
         if (snapshot.isPrivate) {
             return ChipModel(
@@ -65,6 +68,24 @@ object ActiveMediaChipPolicy {
             workspaceLabel = wsLabel,
             isPrivate = false,
         )
+    }
+
+    /** True when the dragged chip center is on the right half of the pane. */
+    fun snapToRightEdge(centerXPx: Float, paneWidthPx: Float): Boolean {
+        val safeW = paneWidthPx.coerceAtLeast(1f)
+        return centerXPx >= safeW / 2f
+    }
+
+    /** Clamp chip vertical offset safely within top/bottom margins. */
+    fun clampVerticalOffsetPx(
+        yPx: Float,
+        chipHeightPx: Float,
+        paneHeightPx: Float,
+        topMarginPx: Float,
+        bottomMarginPx: Float,
+    ): Float {
+        val maxY = (paneHeightPx - chipHeightPx - bottomMarginPx).coerceAtLeast(topMarginPx)
+        return yPx.coerceIn(topMarginPx, maxY)
     }
 
     private fun truncate(text: String, maxLen: Int): String =
