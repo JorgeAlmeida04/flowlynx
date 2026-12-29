@@ -1321,27 +1321,48 @@ fun AppearanceSettingsPage(
                     FilledTonalButton(
                         onClick = { onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, -1)) },
                         enabled = canZoomOut,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 44.dp)
                             .testTag("settings-zoom-minus"),
                     ) {
-                        Text("− Smaller")
+                        Text(
+                            text = "− Smaller",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     FilledTonalButton(
                         onClick = { onPageZoomChange(AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR) },
                         enabled = prefsAvailable && !isDefaultZoom,
-                        modifier = Modifier.testTag("settings-zoom-reset"),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .testTag("settings-zoom-reset"),
                     ) {
-                        Text("100%")
+                        Text(
+                            text = "100%",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                     FilledTonalButton(
                         onClick = { onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, +1)) },
                         enabled = canZoomIn,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 44.dp)
                             .testTag("settings-zoom-plus"),
                     ) {
-                        Text("+ Larger")
+                        Text(
+                            text = "+ Larger",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }

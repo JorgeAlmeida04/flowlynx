@@ -104,12 +104,48 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     private lateinit var geckoView: GeckoView
     private var pullToRefreshHost: com.flowlynx.browser.toolbar.PullToRefreshHost? = null
     private var activePageScrollY: Int = 0
+    private var geckoTouchCanScrollUp: Boolean = false
+    private var geckoTouchGeneration: Long = 0L
     private var startupStatusDelayRunnable: Runnable? = null
 
     private fun ensureGeckoView(): GeckoView {
         if (::geckoView.isInitialized) return geckoView
         val mainCol = findViewById<android.widget.LinearLayout>(R.id.main_column)
-        val view = GeckoView(this).apply {
+        val view = object : GeckoView(this) {
+            override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+                val action = event.actionMasked
+                if (session == null) return false
+                if (action == android.view.MotionEvent.ACTION_DOWN) {
+                    val gen = ++geckoTouchGeneration
+                    // Fail-safe until Gecko confirms the hit-tested scroll container is at top.
+                    geckoTouchCanScrollUp = true
+                    onTouchEventForDetailResult(event).accept(
+                        { detail ->
+                            if (gen == geckoTouchGeneration) {
+                                val canScrollTop = detail == null ||
+                                    (detail.scrollableDirections() and org.mozilla.geckoview.PanZoomController.SCROLLABLE_FLAG_TOP) != 0 ||
+                                    detail.handledResult() == org.mozilla.geckoview.PanZoomController.INPUT_RESULT_HANDLED_CONTENT
+                                geckoTouchCanScrollUp = canScrollTop
+                                if (canScrollTop) {
+                                    pullToRefreshHost?.cancelActiveDrag()
+                                }
+                            }
+                        },
+                        { _ ->
+                            if (gen == geckoTouchGeneration) {
+                                geckoTouchCanScrollUp = true
+                            }
+                        },
+                    )
+                    return true
+                }
+                if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) {
+                    geckoTouchGeneration++
+                    geckoTouchCanScrollUp = false
+                }
+                return super.onTouchEvent(event)
+            }
+        }.apply {
             id = R.id.my_geckoview
             val darkUi = isResolvedDarkUi(composeThemeMode)
             val surfaceArgb = com.flowlynx.ui.theme.surfaceColorForTheme(
@@ -123,6 +159,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         val ptrHost = com.flowlynx.browser.toolbar.PullToRefreshHost(
             context = this,
             canPull = {
+                val activeUrl = runCatching { coordinator.activeTabOrNull()?.currentUrl }.getOrNull()
                 com.flowlynx.browser.toolbar.PullToRefreshPolicy.isEligible(
                     scrollY = activePageScrollY,
                     hasSession = ::geckoView.isInitialized && geckoView.session != null,
@@ -135,6 +172,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                         tabOverviewOverlay?.isVisible == true ||
                         compactModalDepth > 0 ||
                         (::toolbarFragment.isInitialized && toolbarFragment.isExpanded()),
+                    isReloadableUrl = SafeNavigationUrl.produce(activeUrl) != null,
+                    canContentScrollUp = geckoTouchCanScrollUp,
                 )
             },
             onTriggerReload = {
