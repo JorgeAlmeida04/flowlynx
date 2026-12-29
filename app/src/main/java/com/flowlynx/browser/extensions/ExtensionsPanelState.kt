@@ -22,6 +22,12 @@ object ExtensionsPanelState {
     const val MAX_VERSION_LENGTH = 32
     const val MAX_DESCRIPTION_LENGTH = 160
 
+    enum class OpenMode {
+        POPUP,
+        OPTIONS_PAGE,
+        NONE,
+    }
+
     data class InstalledExtensionItem(
         val id: String,
         val name: String,
@@ -30,7 +36,27 @@ object ExtensionsPanelState {
         val enabled: Boolean,
         val hasPopupAction: Boolean,
         val allowedInPrivateBrowsing: Boolean = false,
-    )
+        val optionsPageUrl: String? = null,
+    ) {
+        val openMode: OpenMode get() = resolveOpenMode(this)
+        val isOpenable: Boolean get() = openMode != OpenMode.NONE
+    }
+
+    /**
+     * Three-way Open contract:
+     * 1. Active popup action -> [OpenMode.POPUP]
+     * 2. No popup action, non-blank `optionsPageUrl` -> [OpenMode.OPTIONS_PAGE]
+     * 3. Neither -> [OpenMode.NONE] (UI hides Open completely).
+     */
+    fun resolveOpenMode(item: InstalledExtensionItem): OpenMode = when {
+        item.hasPopupAction -> OpenMode.POPUP
+        !item.optionsPageUrl.isNullOrBlank() -> OpenMode.OPTIONS_PAGE
+        else -> OpenMode.NONE
+    }
+
+    /** True when the Store detail drawer should offer a primary Open button. */
+    fun canOpenFromStore(installed: InstalledExtensionItem?): Boolean =
+        installed != null && installed.enabled && installed.isOpenable
 
     data class Snapshot(
         val items: List<InstalledExtensionItem> = emptyList(),
@@ -55,6 +81,7 @@ object ExtensionsPanelState {
         enabled: Boolean,
         hasPopupAction: Boolean,
         allowedInPrivateBrowsing: Boolean = false,
+        optionsPageUrl: String? = null,
     ): InstalledExtensionItem? {
         val cleanId = id?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val rawName = (name?.trim().takeUnless { it.isNullOrEmpty() } ?: cleanId)
@@ -70,6 +97,9 @@ object ExtensionsPanelState {
             .replace('\n', ' ')
             .replace('\r', ' ')
             .take(MAX_DESCRIPTION_LENGTH)
+        val cleanOptionsUrl = optionsPageUrl?.trim()?.takeIf {
+            it.isNotEmpty() && !it.any(Char::isWhitespace)
+        }
         return InstalledExtensionItem(
             id = cleanId,
             name = rawName,
@@ -78,6 +108,7 @@ object ExtensionsPanelState {
             enabled = enabled,
             hasPopupAction = hasPopupAction,
             allowedInPrivateBrowsing = allowedInPrivateBrowsing,
+            optionsPageUrl = cleanOptionsUrl,
         )
     }
 

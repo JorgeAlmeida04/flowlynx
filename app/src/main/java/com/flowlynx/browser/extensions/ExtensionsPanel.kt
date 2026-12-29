@@ -1,6 +1,7 @@
 package com.flowlynx.browser.extensions
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -8,9 +9,13 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +24,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,6 +32,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -34,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -53,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -136,6 +145,12 @@ fun ExtensionsPanel(
     var storeLoading by remember { mutableStateOf(false) }
     var storeFromNetwork by remember { mutableStateOf(false) }
     var storeLoadedOnce by remember { mutableStateOf(false) }
+    var selectedStoreItem by remember { mutableStateOf<AmoExtensionStore.StoreExtensionItem?>(null) }
+    val scrollState = rememberScrollState()
+
+    BackHandler(enabled = selectedStoreItem != null) {
+        selectedStoreItem = null
+    }
 
     // Live AMO fetch when Store tab is open or search query changes (debounced).
     LaunchedEffect(activeTab, storeQuery) {
@@ -154,7 +169,7 @@ fun ExtensionsPanel(
         storeLoading = false
     }
 
-    val installedIds = remember(state.items) { state.items.map { it.id }.toSet() }
+    val installedById = remember(state.items) { state.items.associateBy { it.id } }
 
     fun submitUrl() {
         if (installActive) return
@@ -168,10 +183,13 @@ fun ExtensionsPanel(
         onInstallFromUrl(verified)
     }
 
-    ExpressivePanelEntry(modifier = modifier.fillMaxWidth()) {
+    Box(modifier = modifier.fillMaxSize()) {
+    ExpressivePanelEntry(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
                 .testTag("extensions-panel"),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -605,11 +623,12 @@ fun ExtensionsPanel(
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     for (storeItem in storeItems) {
-                                        val isInstalled = storeItem.id in installedIds
+                                        val installedItem = installedById[storeItem.id]
                                         StoreExtensionCard(
                                             item = storeItem,
-                                            installed = isInstalled,
+                                            installed = installedItem != null,
                                             installActive = installActive,
+                                            onOpenDetails = { selectedStoreItem = storeItem },
                                             onInstall = {
                                                 if (storeItem.isBundledUblock) {
                                                     onInstallBundledUblock()
@@ -624,6 +643,60 @@ fun ExtensionsPanel(
                         }
                     }
                 }
+            }
+        }
+    }
+
+        // Single-sheet invariant: in-sheet Store Detail Drawer overlay preserves store scroll position.
+        val detailItem = selectedStoreItem
+        AnimatedVisibility(
+            visible = detailItem != null,
+            enter = fadeIn(tween(if (motionEnabled) 180 else 0)),
+            exit = fadeOut(tween(if (motionEnabled) 140 else 0)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.48f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { selectedStoreItem = null },
+                    )
+                    .testTag("store-detail-scrim"),
+            )
+        }
+        AnimatedVisibility(
+            visible = detailItem != null,
+            enter = slideInVertically(tween(if (motionEnabled) 220 else 0)) { it } +
+                fadeIn(tween(if (motionEnabled) 180 else 0)),
+            exit = slideOutVertically(tween(if (motionEnabled) 170 else 0)) { it } +
+                fadeOut(tween(if (motionEnabled) 140 else 0)),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            if (detailItem != null) {
+                val installedMatch = installedById[detailItem.id]
+                StoreExtensionDetailDrawer(
+                    item = detailItem,
+                    installed = installedMatch,
+                    installedIconBitmap = installedMatch?.let { installedIcons[it.id] },
+                    installActive = installActive,
+                    onInstall = {
+                        selectedStoreItem = null
+                        if (detailItem.isBundledUblock) {
+                            onInstallBundledUblock()
+                        } else {
+                            onInstallFromUrl(detailItem.xpiUrl)
+                        }
+                    },
+                    onOpen = {
+                        val id = installedMatch?.id ?: detailItem.id
+                        selectedStoreItem = null
+                        onOpenPopup(id)
+                    },
+                    onClose = { selectedStoreItem = null },
+                )
             }
         }
     }
@@ -862,18 +935,21 @@ private fun InstalledExtensionCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            FilledTonalButton(
-                onClick = onOpenPopup,
-                enabled = item.enabled && !busy && item.hasPopupAction,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                modifier = Modifier
-                    .heightIn(min = 42.dp)
-                    .testTag("extension-open-${item.id}")
-                    .semantics { contentDescription = openDesc },
-            ) {
-                Icon(FlowlynxIcons.OpenInNew, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(openLabel)
+            // Three-way Open contract: hide completely when neither popup nor options page exists.
+            if (item.isOpenable) {
+                FilledTonalButton(
+                    onClick = onOpenPopup,
+                    enabled = item.enabled && !busy,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .heightIn(min = 42.dp)
+                        .testTag("extension-open-${item.id}")
+                        .semantics { contentDescription = openDesc },
+                ) {
+                    Icon(FlowlynxIcons.OpenInNew, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(openLabel)
+                }
             }
             ExpressiveDestructivePill(
                 label = uninstallLabel,
@@ -942,6 +1018,7 @@ private fun StoreExtensionCard(
     item: AmoExtensionStore.StoreExtensionItem,
     installed: Boolean,
     installActive: Boolean,
+    onOpenDetails: () -> Unit,
     onInstall: () -> Unit,
 ) {
     var iconBitmap by remember(item.iconUrl) { mutableStateOf<Bitmap?>(null) }
@@ -957,7 +1034,10 @@ private fun StoreExtensionCard(
     }
 
     ExpressiveTonalCard(
-        modifier = Modifier.testTag("store-extension-card-${item.slug.ifEmpty { item.id }}"),
+        modifier = Modifier
+            .clip(RoundedCornerShape(24.dp))
+            .clickable(role = Role.Button, onClick = onOpenDetails)
+            .testTag("store-extension-card-${item.slug.ifEmpty { item.id }}"),
         cornerRadius = 24.dp,
         verticalSpacing = 10.dp,
     ) {
@@ -1065,6 +1145,238 @@ private fun StoreExtensionCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StoreExtensionDetailDrawer(
+    item: AmoExtensionStore.StoreExtensionItem,
+    installed: ExtensionsPanelState.InstalledExtensionItem?,
+    installedIconBitmap: Bitmap?,
+    installActive: Boolean,
+    onInstall: () -> Unit,
+    onOpen: () -> Unit,
+    onClose: () -> Unit,
+) {
+    var remoteIcon by remember(item.iconUrl) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(item.iconUrl) {
+        if (installedIconBitmap == null) {
+            remoteIcon = AmoExtensionFetcher.loadRemoteIcon(item.iconUrl)
+        }
+    }
+    val displayIcon = installedIconBitmap ?: remoteIcon
+    val usersLabel = AmoExtensionStore.formatUsersCount(item.dailyUsers)
+    val ratingLabel = if (item.averageRating > 0.0) {
+        String.format(Locale.US, "%.1f", item.averageRating)
+    } else {
+        ""
+    }
+    val canOpen = ExtensionsPanelState.canOpenFromStore(installed)
+    val bodyText = item.fullDescription.ifBlank { item.summary }.ifBlank { "No description available." }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(0.76f)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
+            .testTag("store-detail-drawer"),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 12.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Header: Icon, title, author, close button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ExtensionIconBadge(
+                    bitmap = displayIcon,
+                    isUblock = item.isBundledUblock,
+                    modifier = Modifier.size(48.dp),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = OutfitFontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (item.authorName.isNotEmpty()) {
+                        Text(
+                            text = "by ${item.authorName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onClose,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .semantics { contentDescription = "Close details" }
+                        .testTag("store-detail-close-icon"),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(FlowlynxIcons.Close, null, Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            // Metadata row: rating, daily users, version badge
+            FlowRow(
+                itemVerticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (ratingLabel.isNotEmpty()) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = FlowlynxIcons.Star,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = ratingLabel,
+                                style = FlowlynxMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+                if (usersLabel.isNotEmpty()) {
+                    ExpressiveMonoBadge(text = "$usersLabel users", highlighted = false)
+                }
+                val versionText = installed?.version?.takeIf { it.isNotEmpty() } ?: item.version
+                if (versionText.isNotEmpty()) {
+                    val label = if (versionText.first().isDigit()) "v$versionText" else versionText
+                    ExpressiveMonoBadge(text = label, highlighted = false)
+                }
+                if (installed != null) {
+                    ExpressiveMonoBadge(text = "INSTALLED", highlighted = true)
+                }
+            }
+
+            ExpressiveCardDivider()
+
+            // Scrollable sanitized full description
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = bodyText,
+                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.testTag("store-detail-description"),
+                )
+            }
+
+            ExpressiveCardDivider()
+
+            // Pinned thumb-height footer
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                when {
+                    installed == null -> {
+                        Button(
+                            onClick = onInstall,
+                            enabled = !installActive,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("store-detail-install"),
+                        ) {
+                            Icon(FlowlynxIcons.Download, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(7.dp))
+                            Text(if (installActive) "Installing…" else "Install")
+                        }
+                    }
+                    canOpen -> {
+                        Button(
+                            onClick = onOpen,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("store-detail-open"),
+                        ) {
+                            Icon(FlowlynxIcons.OpenInNew, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(7.dp))
+                            Text(stringResource(R.string.extensions_open_popup))
+                        }
+                    }
+                    else -> {
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            ) {
+                                Icon(FlowlynxIcons.Check, null, Modifier.size(17.dp))
+                                Text(
+                                    text = if (installed.enabled) "Installed" else "Installed (Off)",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                )
+                            }
+                        }
+                    }
+                }
+                FilledTonalButton(
+                    onClick = onClose,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("store-detail-close"),
+                ) {
+                    Text(stringResource(R.string.extensions_popup_close))
+                }
+            }
         }
     }
 }

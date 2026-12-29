@@ -1210,6 +1210,90 @@ class FlowlynxApp : Application() {
         // Deactivate the foreground session so Gecko natively marks the document
         // hidden and halts any media when Background Play is OFF.
         runCatching { activeTabOrNull()?.session?.setActive(false) }
+        syncWebExtensionActiveTab(null)
+    }
+
+    private var lastWebExtensionActiveSession: GeckoSession? = null
+
+    /**
+     * Synchronize GeckoView's WebExtension active-tab state so extension action
+     * popups (uBlock Origin, Dark Reader, Bitwarden) always receive the live
+     * foreground tab context.
+     */
+    fun syncWebExtensionActiveTab(activeSession: GeckoSession?) {
+        requireMainThread()
+        val controller = runCatching { runtime.webExtensionController }.getOrNull() ?: return
+        val previous = lastWebExtensionActiveSession
+        if (previous != null && previous !== activeSession) {
+            runCatching { controller.setTabActive(previous, false) }
+        }
+        if (activeSession != null && runCatching { activeSession.isOpen }.getOrDefault(false)) {
+            runCatching { controller.setTabActive(activeSession, true) }
+            lastWebExtensionActiveSession = activeSession
+        } else {
+            lastWebExtensionActiveSession = null
+        }
+    }
+
+    /**
+     * Open a tab requested by a WebExtension (`browser.tabs.create` or options
+     * page) strictly inside the active workspace, preserving its standard or
+     * private privacy class. Accepts `http`, `https`, and `moz-extension` URLs.
+     */
+    fun openExtensionTab(rawUrl: String?, inBackground: Boolean = false): GeckoSession? {
+        requireMainThread()
+        if (workspaces.isEmpty()) return null
+        val workspace = activeWorkspace()
+        if (workspace.id in movingWorkspaceIds || workspace.id in purgingWorkspaceIds ||
+            tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return null
+        val trimmed = rawUrl?.trim()?.takeIf { it.isNotEmpty() && !it.any(Char::isWhitespace) }
+        val validated = when {
+            trimmed == null -> null
+            trimmed.startsWith("moz-extension://", ignoreCase = true) -> trimmed
+            else -> com.flowlynx.browser.storage.ExternalIntentRouting.validateExternalUrl(trimmed)
+        }
+        val previous = workspace.activeTabOrNull()
+        if (!inBackground && previous != null) {
+            runCatching { requestCheckpoint(previous) }
+            runCatching { previous.session?.setActive(false) }
+        }
+        val newTab = Tab(
+            currentUrl = validated.orEmpty(),
+            isPrivate = workspace.isPrivate,
+            desktopSite = desktopSiteDefault,
+        )
+        val insertPos = if (previous != null) {
+            val idx = workspace.tabs.indexOfFirst { it.id == previous.id }
+            if (idx >= 0) idx + 1 else workspace.tabs.size
+        } else {
+            workspace.tabs.size
+        }
+        workspace.tabs.add(insertPos, newTab)
+        if (!inBackground || workspace.activeTabIndex < 0) {
+            workspace.activeTabIndex = insertPos
+            pendingWorkspaceOrders[workspace.id]?.priorActiveId = newTab.id
+            newTab.lastActiveSeq = ++activeSeq
+        }
+        val session = ensureSessionForTab(workspace, newTab) ?: return null
+        if (validated != null) {
+            runCatching {
+                permissionDocumentChanged(session)
+                session.loadUri(validated)
+            }
+            newTab.currentUrl = validated
+        }
+        if (inBackground && workspace.activeTabIndex != insertPos) {
+            runCatching { session.setActive(false) }
+        } else {
+            runCatching { session.setActive(true) }
+            syncWebExtensionActiveTab(session)
+        }
+        notifyToolbarState()
+        persistMetadataSnapshot()
+        if (!inBackground) {
+            uiCallbacks?.onUrlChanged(newTab.currentUrl)
+        }
+        return session
     }
 
     /** Jump directly to the workspace and tab currently owning active/paused media. */
@@ -3512,6 +3596,9 @@ class FlowlynxApp : Application() {
             located.session?.setActive(false)
         } catch (_: Exception) {
         }
+        if (lastWebExtensionActiveSession === session) {
+            syncWebExtensionActiveTab(null)
+        }
         try {
             located.session?.close()
         } catch (_: Exception) {
@@ -3574,6 +3661,9 @@ class FlowlynxApp : Application() {
         try {
             located.session?.setActive(false)
         } catch (_: Exception) {
+        }
+        if (lastWebExtensionActiveSession === session) {
+            syncWebExtensionActiveTab(null)
         }
         try {
             located.session?.close()
@@ -7607,6 +7697,7 @@ class FlowlynxApp : Application() {
             if (session !== foreground) runCatching { session.setActive(false) }
         }
         if (foreground != null) runCatching { foreground.setActive(true) }
+        syncWebExtensionActiveTab(foreground)
     }
 
     fun visibleTabCount(): Int = try {

@@ -370,6 +370,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         isPrivate: Boolean,
         onDismissed: () -> Unit,
         fullHeight: Boolean = true,
+        scrollable: Boolean = true,
         content: @androidx.compose.runtime.Composable () -> Unit,
     ): BrowserSurfaceSheet = BrowserSurfaceSheet(
         theme = theme,
@@ -385,6 +386,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             }
         },
         fullHeight = fullHeight,
+        scrollable = scrollable,
         themeMode = composeThemeMode,
         extraExpressiveRadii = composeExtraExpressiveRadii,
         themeProvider = { composeWorkspaceTheme },
@@ -2141,6 +2143,36 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             extension: WebExtension,
             action: WebExtension.Action,
         ): GeckoResult<GeckoSession>? = onPopupRequested(extension, action)
+    }
+
+    private val extensionTabDelegate = object : WebExtension.TabDelegate {
+        override fun onNewTab(
+            source: WebExtension,
+            createDetails: WebExtension.CreateTabDetails,
+        ): GeckoResult<GeckoSession>? {
+            if (!browserActionsReady() || isFinishing || isDestroyed) return null
+            val workspace = runCatching { coordinator.activeWorkspace() }.getOrNull() ?: return null
+            if (workspace.isPrivate) {
+                val allowedInPrivate = runCatching { source.metaData.allowedInPrivateBrowsing }.getOrDefault(false)
+                if (!allowedInPrivate) {
+                    Log.w(extTag, "extension_tab:" + ExtensionPopupGuard.OUTCOME_POPUP_DENIED_PRIVATE)
+                    return null
+                }
+            }
+            val inBackground = createDetails.active == false
+            if (!inBackground) {
+                closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
+            }
+            val session = coordinator.openExtensionTab(
+                rawUrl = createDetails.url,
+                inBackground = inBackground,
+            ) ?: return null
+            if (!inBackground) {
+                attachActiveSession()
+                refreshToolbar()
+            }
+            return GeckoResult.fromValue(session)
+        }
     }
 
     /**
@@ -4220,6 +4252,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             try {
                 session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
                 session.setActive(true)
+                coordinator.syncWebExtensionActiveTab(session)
             } catch (_: Exception) {
             }
         }
@@ -8390,6 +8423,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             sheet = createSurfaceSheet(
                 theme = workspace.theme,
                 isPrivate = workspace.isPrivate,
+                scrollable = false,
                 onDismissed = {
                     extensionDialogShown = false
                     refreshExtensionPanel = null
@@ -8411,10 +8445,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     },
                     onOpenPopup = { extId ->
                         if (!isCurrentSheet()) return@ExtensionsPanel
-                        if (!extensionActions.containsKey(extId) || !extensionById.containsKey(extId)) {
-                            openExtensionPopup(extId)
-                            return@ExtensionsPanel
-                        }
+                        val item = panelState.items.firstOrNull { it.id == extId }
+                        if (item != null && !item.isOpenable) return@ExtensionsPanel
                         sheet.dismissNow()
                         openExtensionPopup(extId)
                     },
@@ -8512,6 +8544,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     enabled = meta.enabled,
                     hasPopupAction = id.isNotEmpty() && extensionActions.containsKey(id),
                     allowedInPrivateBrowsing = meta.allowedInPrivateBrowsing,
+                    optionsPageUrl = meta.optionsPageUrl,
                 )
             } catch (_: Exception) {
                 null
@@ -8617,6 +8650,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 val id = ext.id
                 extensionById[id] = ext
                 ext.setActionDelegate(extensionPopupActionDelegate)
+                ext.setTabDelegate(extensionTabDelegate)
             } catch (_: Exception) {
             }
         }
@@ -8640,30 +8674,59 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
      * Extensions with no known action show a safe notice immediately, and a
      * click with no engine callback falls back to the same notice.
      */
+    private fun openExtensionOptionsPage(extension: WebExtension): Boolean {
+        val optionsUrl = runCatching { extension.metaData.optionsPageUrl?.trim() }.getOrNull()
+            ?.takeIf { it.isNotEmpty() && !it.any(Char::isWhitespace) }
+            ?: return false
+        val workspace = runCatching { coordinator.activeWorkspace() }.getOrNull() ?: return false
+        if (workspace.isPrivate) {
+            val allowedInPrivate = runCatching { extension.metaData.allowedInPrivateBrowsing }.getOrDefault(false)
+            if (!allowedInPrivate) {
+                Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_DENIED_PRIVATE)
+                toastShort(getString(R.string.extensions_popup_private_denied))
+                return true
+            }
+        }
+        val session = coordinator.openExtensionTab(optionsUrl, inBackground = false) ?: return false
+        attachActiveSession()
+        refreshToolbar()
+        return true
+    }
+
     private fun openExtensionPopup(extensionId: String) {
+        val ext = extensionById[extensionId]
         val action = try {
             extensionActions[extensionId]
         } catch (_: Exception) {
             null
         }
-        if (action == null || !extensionById.containsKey(extensionId)) {
+        if (ext == null) {
             Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_UNSUPPORTED)
             toastShort(getString(R.string.extensions_popup_unsupported))
+            return
+        }
+        // Keep GeckoView's active-tab context synchronized before invoking action.click().
+        runCatching { coordinator.syncWebExtensionActiveTab(coordinator.activeTabOrNull()?.session) }
+        if (action == null) {
+            if (!openExtensionOptionsPage(ext)) {
+                Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_UNSUPPORTED)
+                toastShort(getString(R.string.extensions_popup_unsupported))
+            }
             return
         }
         val requestGeneration = popupGeneration
         try {
             action.click()
         } catch (_: Exception) {
-            Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_FAILED)
-            toastShort(getString(R.string.extensions_popup_failed))
+            if (!openExtensionOptionsPage(ext)) {
+                Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_FAILED)
+                toastShort(getString(R.string.extensions_popup_failed))
+            }
             return
         }
         // No-popup fallback: an action without a popup URI never calls back.
-        // A stale generation means a popup opened (or another request ran),
-        // so only the unchanged generation with no bound slot shows notice.
-        // The job is cancelled when the engine calls back (or the popup
-        // closes), so a slow engine never fires a spurious notice.
+        // If the extension exposes an options page, fall back to opening it in
+        // a tab in the active workspace before reporting unsupported.
         try {
             popupFallbackJob?.cancel()
         } catch (_: Exception) {
@@ -8678,6 +8741,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             try {
                 if (coordinator.tabCoordinator.isStaleCallback(popupGeneration, requestGeneration)) return@launch
                 if (extensionPopupSlot.current() == extensionId) return@launch
+                if (openExtensionOptionsPage(ext)) return@launch
                 Log.w(extTag, "extension_popup:" + ExtensionPopupGuard.OUTCOME_POPUP_UNSUPPORTED)
                 toastShort(getString(R.string.extensions_popup_unsupported))
             } catch (_: Exception) {
@@ -8770,7 +8834,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             return null
         }
         val session = try {
-            GeckoSession()
+            val popupSettings = org.mozilla.geckoview.GeckoSessionSettings.Builder()
+                .usePrivateMode(isPrivateContext)
+                .build()
+            GeckoSession(popupSettings)
         } catch (_: Exception) {
             null
         }

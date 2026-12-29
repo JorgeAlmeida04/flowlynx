@@ -338,6 +338,7 @@ class BrowserSurfaceSheet(
     private val private: Boolean,
     private val onDismissed: () -> Unit,
     private val fullHeight: Boolean = true,
+    private val scrollable: Boolean = true,
     private val themeMode: String = AppPreferences.DEFAULT_THEME_MODE,
     private val extraExpressiveRadii: Boolean = AppPreferences.DEFAULT_EXTRA_EXPRESSIVE_RADII,
     private val themeProvider: (() -> String)? = null,
@@ -433,14 +434,20 @@ class BrowserSurfaceSheet(
                             color = MaterialTheme.colorScheme.surface,
                         ) {
                             SafeChromeOverlay(preferRight = false, avoidIme = false) {
-                                Column(
-                                    Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    content()
+                                if (scrollable) {
+                                    Column(
+                                        Modifier
+                                            .fillMaxSize()
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        content()
+                                    }
+                                } else {
+                                    Box(Modifier.fillMaxSize()) {
+                                        content()
+                                    }
                                 }
                             }
                         }

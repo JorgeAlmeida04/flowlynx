@@ -283,4 +283,51 @@ class ExtensionsPanelStateTest {
             ),
         )
     }
+
+    @Test
+    fun openMode_implementsThreeWayContractAndStoreOpenability() {
+        val popupExt = ExtensionsPanelState.fromRaw(
+            id = "popup@ext",
+            name = "Popup Ext",
+            version = "1.0",
+            description = "",
+            enabled = true,
+            hasPopupAction = true,
+            optionsPageUrl = "moz-extension://abc/options.html",
+        )!!
+        assertEquals(ExtensionsPanelState.OpenMode.POPUP, popupExt.openMode)
+        assertTrue(popupExt.isOpenable)
+        assertTrue(ExtensionsPanelState.canOpenFromStore(popupExt))
+
+        val optionsOnlyExt = ExtensionsPanelState.fromRaw(
+            id = "options@ext",
+            name = "Options Only",
+            version = "1.0",
+            description = "",
+            enabled = true,
+            hasPopupAction = false,
+            optionsPageUrl = "moz-extension://abc/options.html",
+        )!!
+        assertEquals(ExtensionsPanelState.OpenMode.OPTIONS_PAGE, optionsOnlyExt.openMode)
+        assertTrue(optionsOnlyExt.isOpenable)
+        assertTrue(ExtensionsPanelState.canOpenFromStore(optionsOnlyExt))
+
+        val disabledOptionsExt = optionsOnlyExt.copy(enabled = false)
+        assertTrue(disabledOptionsExt.isOpenable)
+        assertFalse(ExtensionsPanelState.canOpenFromStore(disabledOptionsExt))
+
+        val backgroundOnlyExt = ExtensionsPanelState.fromRaw(
+            id = "bg@ext",
+            name = "Background Only",
+            version = "1.0",
+            description = "",
+            enabled = true,
+            hasPopupAction = false,
+            optionsPageUrl = "   ",
+        )!!
+        assertEquals(ExtensionsPanelState.OpenMode.NONE, backgroundOnlyExt.openMode)
+        assertFalse(backgroundOnlyExt.isOpenable)
+        assertFalse(ExtensionsPanelState.canOpenFromStore(backgroundOnlyExt))
+        assertFalse(ExtensionsPanelState.canOpenFromStore(null))
+    }
 }
