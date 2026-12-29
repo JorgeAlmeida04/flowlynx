@@ -7298,6 +7298,142 @@ class FlowlynxApp : Application() {
         }
     }
 
+    data class BackupImportOutcome(
+        val workspacesImported: Int,
+        val tabsImported: Int,
+        val settingsApplied: Boolean,
+    )
+
+    /**
+     * Build a strictly privacy-scrubbed v1.4.0 JSON backup document from live
+     * RAM state. Private workspaces, private tabs, pending-delete/dismiss holds,
+     * and unsafe/credential-bearing URLs are unconditionally excluded.
+     */
+    fun buildBackupDocument(
+        appVersion: String,
+        options: com.flowlynx.browser.storage.BackupCodec.ExportOptions,
+        settings: com.flowlynx.browser.storage.BackupCodec.BackupSettings?,
+    ): com.flowlynx.browser.storage.BackupCodec.BackupDocument {
+        requireMainThread()
+        val sourceWorkspaces = workspaces.mapIndexed { idx, ws ->
+            com.flowlynx.browser.storage.BackupCodec.SourceWorkspace(
+                name = ws.name,
+                icon = ws.emoji,
+                theme = ws.theme,
+                sortOrder = idx,
+                isPrivate = ws.isPrivate,
+                tabs = ws.tabs.map { tab ->
+                    com.flowlynx.browser.storage.BackupCodec.SourceTab(
+                        rawUrl = tab.currentUrl.ifBlank { tab.recoveryFallbackUrl },
+                        title = tab.title,
+                        isPrivate = ws.isPrivate || tab.isPrivate,
+                        hidden = tab.pendingDelete || tab.pendingDismiss,
+                        isPinned = tab.isSharedPinned,
+                    )
+                },
+            )
+        }
+        return com.flowlynx.browser.storage.BackupCodec.buildDocument(
+            appVersion = appVersion,
+            exportedAtEpochMs = System.currentTimeMillis(),
+            sourceWorkspaces = sourceWorkspaces,
+            sourceSettings = settings,
+            options = options,
+        )
+    }
+
+    /**
+     * Apply a validated [com.flowlynx.browser.storage.BackupCodec.BackupDocument]
+     * using either [ImportMode.MERGE] (append cleanly alongside current workspaces)
+     * or [ImportMode.REPLACE] (replace standard workspaces while preserving any
+     * active RAM-only Private Workspaces). Imported tabs start suspended with
+     * `RELOAD_ONLY` so restoring many tabs never causes a session spike.
+     */
+    fun applyBackupDocument(
+        doc: com.flowlynx.browser.storage.BackupCodec.BackupDocument,
+        mode: com.flowlynx.browser.storage.BackupCodec.ImportMode,
+    ): BackupImportOutcome {
+        requireMainThread()
+        var importedWorkspaces = 0
+        var importedTabs = 0
+
+        if (doc.workspaces.isNotEmpty()) {
+            val newWorkspaces = doc.workspaces.map { bw ->
+                val tabs = bw.tabs.map { bt ->
+                    importedTabs++
+                    Tab(
+                        id = UUID.randomUUID(),
+                        session = null,
+                        title = bt.title,
+                        currentUrl = bt.url,
+                        isPrivate = false,
+                        recoveryQuality = RecoveryQuality.RELOAD_ONLY,
+                        recoveryFallbackUrl = bt.url,
+                        isSharedPinned = bt.pinned,
+                    )
+                }.toMutableList()
+                importedWorkspaces++
+                Workspace(
+                    id = UUID.randomUUID(),
+                    name = bw.name,
+                    emoji = bw.icon.ifBlank { "♥" },
+                    theme = bw.theme,
+                    isPrivate = false,
+                    tabs = tabs,
+                    activeTabIndex = 0,
+                )
+            }
+
+            if (mode == com.flowlynx.browser.storage.BackupCodec.ImportMode.REPLACE) {
+                // Close sessions on old standard workspaces cleanly; keep any active Private workspaces untouched.
+                val privateWorkspaces = workspaces.filter { it.isPrivate }
+                val oldStandard = workspaces.filterNot { it.isPrivate }
+                for (oldWs in oldStandard) {
+                    for (tab in oldWs.tabs) {
+                        pauseAndReleasePinForClosing(tab.id)
+                        dropTabPreview(tab.id)
+                        tab.session?.let { sess ->
+                            runCatching { sess.setActive(false) }
+                            runCatching { sess.close() }
+                        }
+                        tab.session = null
+                    }
+                }
+                workspaces.clear()
+                workspaces.addAll(newWorkspaces)
+                workspaces.addAll(privateWorkspaces)
+                workspaceIndex = 0
+            } else {
+                // MERGE: insert imported standard workspaces right before any trailing Private workspaces.
+                val insertAt = workspaces.indexOfFirst { it.isPrivate }.let { if (it == -1) workspaces.size else it }
+                workspaces.addAll(insertAt, newWorkspaces)
+                workspaceIndex = insertAt.coerceIn(0, (workspaces.size - 1).coerceAtLeast(0))
+            }
+
+            val activeWs = activeWorkspace()
+            val activeTab = activeWs.activeTabOrNull()
+            if (activeTab != null && tabCoordinator.shouldAdmitSuspendedForeground(
+                    hasForegroundTab = true,
+                    hasLiveSession = activeTab.session != null,
+                    isPendingDelete = activeTab.pendingDelete,
+                    isPendingDismiss = activeTab.pendingDismiss,
+                )
+            ) {
+                admitSuspendedForegroundTab(activeWs, activeTab)
+            }
+            activateForeground()
+            notifyToolbarState()
+            persistMetadataSnapshot()
+            uiCallbacks?.onUrlChanged(activeWs.activeTabOrNull()?.currentUrl ?: "")
+        }
+
+        return BackupImportOutcome(
+            workspacesImported = importedWorkspaces,
+            tabsImported = importedTabs,
+            settingsApplied = doc.settings != null,
+        )
+    }
+
     fun activateForeground() {
         requireMainThread()
         invalidateStaleSitePermission()

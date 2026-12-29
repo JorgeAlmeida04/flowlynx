@@ -2150,6 +2150,106 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             onXpiPicked(uri)
         }
 
+    private var backupExportOptionsState by mutableStateOf(
+        com.flowlynx.browser.storage.BackupCodec.ExportOptions(),
+    )
+    private var backupPendingImportState by mutableStateOf<com.flowlynx.browser.storage.BackupCodec.ParseResult.Success?>(null)
+    private var backupStatusMessageState by mutableStateOf<String?>(null)
+    private var backupErrorMessageState by mutableStateOf<String?>(null)
+
+    private val backupExportLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+            if (uri == null || !::coordinator.isInitialized) return@registerForActivityResult
+            val options = backupExportOptionsState
+            lifecycleScope.launch {
+                val result = runCatching {
+                    val prefs = coordinator.appPreferences
+                    val settings = if (options.includeSettings && prefs != null) {
+                        val raw = prefs.readRawPreferencesSnapshot()
+                        com.flowlynx.browser.storage.BackupCodec.BackupSettings(
+                            themeMode = AppPreferences.resolveThemeMode(raw[AppPreferences.THEME_MODE]),
+                            extraExpressiveRadii = AppPreferences.resolveExtraExpressiveRadii(raw[AppPreferences.EXTRA_EXPRESSIVE_RADII]),
+                            searchEngineUrl = AppPreferences.resolveSearchTemplate(raw[AppPreferences.DEFAULT_SEARCH_ENGINE_URL]),
+                            desktopSiteDefault = AppPreferences.resolveDesktopSiteDefault(raw[AppPreferences.DESKTOP_SITE_DEFAULT]),
+                            wideTabLayoutMode = AppPreferences.resolveWideTabLayoutMode(raw[AppPreferences.WIDE_TAB_LAYOUT_MODE]),
+                            sideRailPosition = AppPreferences.sanitizeSideRailPosition(raw[AppPreferences.SIDE_RAIL_POSITION]),
+                            backgroundPlayEnabled = AppPreferences.resolveBackgroundPlayEnabled(raw[AppPreferences.BACKGROUND_PLAY_ENABLED]),
+                            autoPipEnabled = AppPreferences.resolveAutoPipEnabled(raw[AppPreferences.AUTO_PIP_ENABLED]),
+                            fullscreenOrientationMode = AppPreferences.resolveFullscreenOrientationMode(raw[AppPreferences.FULLSCREEN_ORIENTATION_MODE]),
+                            maxActiveSessions = raw[AppPreferences.MAX_ACTIVE_SESSIONS] ?: AppPreferences.DEFAULT_MAX_ACTIVE_SESSIONS,
+                            autoMorphBubble = AppPreferences.resolveAutoMorphBubble(raw[AppPreferences.AUTO_MORPH_BUBBLE]),
+                            bubbleMagneticSnap = AppPreferences.resolveBubbleMagneticSnap(raw[AppPreferences.BUBBLE_MAGNETIC_SNAP]),
+                        )
+                    } else {
+                        null
+                    }
+                    val doc = coordinator.buildBackupDocument(
+                        appVersion = currentAppVersionName(),
+                        options = options,
+                        settings = settings,
+                    )
+                    val encoded = com.flowlynx.browser.storage.BackupCodec.encode(doc)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(encoded.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } ?: error("Could not open export destination.")
+                    }
+                    com.flowlynx.browser.storage.BackupCodec.preview(doc)
+                }
+                result.onSuccess { preview ->
+                    backupErrorMessageState = null
+                    backupStatusMessageState = "Exported backup (${preview.summaryLine()})."
+                }.onFailure {
+                    backupStatusMessageState = null
+                    backupErrorMessageState = "Could not save backup file. Try another folder."
+                }
+            }
+        }
+
+    private val backupImportLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            if (uri == null) return@registerForActivityResult
+            lifecycleScope.launch {
+                val parsed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                            val buffer = java.io.ByteArrayOutputStream()
+                            val chunk = ByteArray(8192)
+                            var total = 0
+                            while (true) {
+                                val read = input.read(chunk)
+                                if (read <= 0) break
+                                total += read
+                                if (total > com.flowlynx.browser.storage.BackupCodec.MAX_BACKUP_BYTES + 1) {
+                                    return@use null
+                                }
+                                buffer.write(chunk, 0, read)
+                            }
+                            buffer.toByteArray()
+                        } ?: return@withContext com.flowlynx.browser.storage.BackupCodec.ParseResult.Error(
+                            "Could not read backup file (or file exceeds 2 MB).",
+                        )
+                        com.flowlynx.browser.storage.BackupCodec.decode(bytes.toString(Charsets.UTF_8))
+                    } catch (_: Exception) {
+                        com.flowlynx.browser.storage.BackupCodec.ParseResult.Error("Could not read selected file.")
+                    }
+                }
+                when (parsed) {
+                    is com.flowlynx.browser.storage.BackupCodec.ParseResult.Success -> {
+                        backupPendingImportState = parsed
+                        backupErrorMessageState = null
+                        backupStatusMessageState = null
+                    }
+                    is com.flowlynx.browser.storage.BackupCodec.ParseResult.Error -> {
+                        backupPendingImportState = null
+                        backupStatusMessageState = null
+                        backupErrorMessageState = parsed.message
+                    }
+                }
+            }
+        }
+
     private var isDefaultBrowserState by mutableStateOf(false)
     /** RAM-only active Settings route so returning from external Activities preserves exact sub-page. */
     private var activeSettingsRouteState: SettingsRoute? = null
@@ -6390,6 +6490,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             onOpenSearchAndLinks = { route = SettingsRoute.SearchAndLinks },
                             onOpenMediaAndPlayback = { route = SettingsRoute.MediaAndPlayback },
                             onOpenTabsAndWorkspaces = { route = SettingsRoute.TabsAndWorkspaces },
+                            onOpenBackupAndRestore = {
+                                backupErrorMessageState = null
+                                backupStatusMessageState = null
+                                route = SettingsRoute.BackupAndRestore
+                            },
                             onOpenClearBrowsingData = {
                                 coordinator.notifyToolbarState()
                                 route = SettingsRoute.ClearBrowsingData
@@ -6401,6 +6506,76 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                 )
                             },
                             updateAvailableTag = if (isPlayStoreBuild) null else updateTag,
+                        )
+                    }
+
+                    SettingsRoute.BackupAndRestore -> {
+                        com.flowlynx.browser.settings.BackupRestoreSettingsPage(
+                            isPrivate = workspace.isPrivate,
+                            exportOptions = backupExportOptionsState,
+                            pendingImport = backupPendingImportState,
+                            statusMessage = backupStatusMessageState,
+                            errorMessage = backupErrorMessageState,
+                            onBack = { navigateBack() },
+                            onExportOptionsChange = { backupExportOptionsState = it },
+                            onExportClick = {
+                                backupErrorMessageState = null
+                                backupStatusMessageState = null
+                                runCatching {
+                                    backupExportLauncher.launch("flowlynx-backup-v${currentAppVersionName()}.json")
+                                }
+                            },
+                            onChooseImportFileClick = {
+                                backupErrorMessageState = null
+                                backupStatusMessageState = null
+                                runCatching {
+                                    backupImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                }
+                            },
+                            onCancelImport = {
+                                backupPendingImportState = null
+                                backupErrorMessageState = null
+                            },
+                            onConfirmImport = { importMode ->
+                                val pending = backupPendingImportState ?: return@BackupRestoreSettingsPage
+                                val doc = pending.document
+                                val outcome = coordinator.applyBackupDocument(doc, importMode)
+                                doc.settings?.let { importedSettings ->
+                                    composeThemeMode = importedSettings.themeMode
+                                    composeExtraExpressiveRadii = importedSettings.extraExpressiveRadii
+                                    coordinator.cacheAppearance(importedSettings.themeMode, importedSettings.extraExpressiveRadii)
+                                    toolbarFragment.updateAppearance(importedSettings.themeMode, importedSettings.extraExpressiveRadii)
+                                    syncSystemBarAppearance()
+                                    lifecycleScope.launch {
+                                        prefs?.let { p ->
+                                            runCatching { p.setThemeMode(importedSettings.themeMode) }
+                                            runCatching { p.setExtraExpressiveRadii(importedSettings.extraExpressiveRadii) }
+                                            runCatching { p.setDefaultSearchEngineUrl(importedSettings.searchEngineUrl) }
+                                            runCatching { p.setDesktopSiteDefault(importedSettings.desktopSiteDefault) }
+                                            runCatching { p.setWideTabLayoutMode(importedSettings.wideTabLayoutMode) }
+                                            importedSettings.sideRailPosition?.let { pos ->
+                                                runCatching { p.setSideRailPosition(pos) }
+                                            }
+                                            runCatching { p.setBackgroundPlayEnabled(importedSettings.backgroundPlayEnabled) }
+                                            runCatching { p.setAutoPipEnabled(importedSettings.autoPipEnabled) }
+                                            runCatching { p.setFullscreenOrientationMode(importedSettings.fullscreenOrientationMode) }
+                                            runCatching { p.setMaxActiveSessions(importedSettings.maxActiveSessions) }
+                                            runCatching { p.setAutoMorphBubble(importedSettings.autoMorphBubble) }
+                                            runCatching { p.setBubbleMagneticSnap(importedSettings.bubbleMagneticSnap) }
+                                        }
+                                    }
+                                }
+                                attachActiveSession()
+                                refreshToolbar()
+                                backupPendingImportState = null
+                                backupErrorMessageState = null
+                                val parts = buildList {
+                                    if (outcome.workspacesImported > 0) add("${outcome.workspacesImported} workspaces")
+                                    if (outcome.tabsImported > 0) add("${outcome.tabsImported} tabs")
+                                    if (outcome.settingsApplied) add("settings")
+                                }.joinToString(", ")
+                                backupStatusMessageState = "Restored ${parts.ifEmpty { "backup" }}."
+                            },
                         )
                     }
 
