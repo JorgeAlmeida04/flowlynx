@@ -8,6 +8,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.Button
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -85,6 +87,7 @@ fun SettingsPanel(
     onOpenSearchAndLinks: () -> Unit,
     onOpenMediaAndPlayback: () -> Unit,
     onOpenTabsAndWorkspaces: () -> Unit,
+    onOpenBackupAndRestore: () -> Unit = {},
     onOpenClearBrowsingData: () -> Unit,
     onOpenAbout: () -> Unit,
     updateAvailableTag: String? = null,
@@ -150,6 +153,14 @@ fun SettingsPanel(
                     onClick = onOpenTabsAndWorkspaces,
                     modifier = Modifier.testTag("settings-hub-tabs"),
                 )
+                ExpressiveCardDivider()
+                SettingsHubCategoryRow(
+                    icon = FlowlynxIcons.Download,
+                    title = stringResource(R.string.setting_backup_restore_title),
+                    summary = stringResource(R.string.setting_hub_backup_summary),
+                    onClick = onOpenBackupAndRestore,
+                    modifier = Modifier.testTag("settings-hub-backup"),
+                )
             }
 
             // Direct Clear browsing data action (no empty Privacy wrapper)
@@ -196,6 +207,268 @@ sealed interface SettingsUpdateStatus {
     data class UpToDate(val latestTag: String) : SettingsUpdateStatus
     data class UpdateAvailable(val latestTag: String, val releaseUrl: String) : SettingsUpdateStatus
     data object Failed : SettingsUpdateStatus
+}
+
+/** Category sub-page: Privacy-Safe Versioned JSON Backup & Restore (SAF). */
+@Composable
+fun BackupRestoreSettingsPage(
+    isPrivate: Boolean,
+    exportOptions: com.flowlynx.browser.storage.BackupCodec.ExportOptions,
+    pendingImport: com.flowlynx.browser.storage.BackupCodec.ParseResult.Success?,
+    statusMessage: String?,
+    errorMessage: String?,
+    onBack: () -> Unit,
+    onExportOptionsChange: (com.flowlynx.browser.storage.BackupCodec.ExportOptions) -> Unit,
+    onExportClick: () -> Unit,
+    onChooseImportFileClick: () -> Unit,
+    onConfirmImport: (com.flowlynx.browser.storage.BackupCodec.ImportMode) -> Unit,
+    onCancelImport: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var selectedMode by remember(pendingImport) {
+        mutableStateOf(com.flowlynx.browser.storage.BackupCodec.ImportMode.MERGE)
+    }
+    val modeOptions = listOf(
+        com.flowlynx.browser.storage.BackupCodec.ImportMode.MERGE.name to "Merge with current",
+        com.flowlynx.browser.storage.BackupCodec.ImportMode.REPLACE.name to "Replace current",
+    )
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("settings-backup-restore-page"),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        ExpressivePanelHeader(
+            title = stringResource(R.string.setting_backup_restore_title),
+            subtitle = stringResource(R.string.setting_hub_backup_summary),
+            isPrivate = isPrivate,
+            onBack = onBack,
+            backContentDescription = "Back to Settings",
+            backTestTag = "settings-back-button",
+        )
+
+        if (!statusMessage.isNullOrBlank()) {
+            ExpressiveTonalCard(
+                modifier = Modifier.testTag("settings-backup-status"),
+                cornerRadius = 22.dp,
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ) {
+                Text(
+                    text = statusMessage,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                )
+            }
+        }
+        if (!errorMessage.isNullOrBlank()) {
+            ExpressiveTonalCard(
+                modifier = Modifier.testTag("settings-backup-error"),
+                cornerRadius = 22.dp,
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ) {
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                )
+            }
+        }
+
+        // Export card
+        ExpressiveTonalCard(
+            modifier = Modifier.testTag("settings-card-backup-export"),
+            cornerRadius = 26.dp,
+            verticalSpacing = 8.dp,
+        ) {
+            Text(
+                text = "Export JSON backup",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            ExpressiveSwitchRow(
+                title = "Workspaces",
+                summary = "Names, order, vector or custom emoji icons, and 3-color palettes",
+                checked = exportOptions.includeWorkspaces,
+                enabled = true,
+                onCheckedChange = { checked ->
+                    onExportOptionsChange(
+                        exportOptions.copy(
+                            includeWorkspaces = checked,
+                            includeTabs = if (checked) exportOptions.includeTabs else false,
+                        ),
+                    )
+                },
+                modifier = Modifier.testTag("backup-opt-workspaces"),
+            )
+            ExpressiveCardDivider()
+            ExpressiveSwitchRow(
+                title = "Open tabs",
+                summary = "Clean HTTP(S) tab URLs, titles, and pins (query tokens stripped)",
+                checked = exportOptions.includeTabs && exportOptions.includeWorkspaces,
+                enabled = exportOptions.includeWorkspaces,
+                onCheckedChange = { checked ->
+                    onExportOptionsChange(exportOptions.copy(includeTabs = checked))
+                },
+                modifier = Modifier.testTag("backup-opt-tabs"),
+            )
+            ExpressiveCardDivider()
+            ExpressiveSwitchRow(
+                title = "Browser settings",
+                summary = "Appearance, search engine, navigation, media, and memory limit",
+                checked = exportOptions.includeSettings,
+                enabled = true,
+                onCheckedChange = { checked ->
+                    onExportOptionsChange(exportOptions.copy(includeSettings = checked))
+                },
+                modifier = Modifier.testTag("backup-opt-settings"),
+            )
+            Button(
+                onClick = onExportClick,
+                enabled = exportOptions.includeWorkspaces || exportOptions.includeSettings,
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("backup-export-button"),
+            ) {
+                Icon(FlowlynxIcons.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
+                Text("Export JSON backup", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+
+        // Import card with safe Import Preview + Merge vs Replace
+        ExpressiveTonalCard(
+            modifier = Modifier.testTag("settings-card-backup-import"),
+            cornerRadius = 26.dp,
+            verticalSpacing = 12.dp,
+        ) {
+            Text(
+                text = "Import backup",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (pendingImport == null) {
+                Text(
+                    text = "Pick a Flowlynx JSON backup file to preview its contents before anything is written.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FilledTonalButton(
+                    onClick = onChooseImportFileClick,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("backup-choose-file-button"),
+                ) {
+                    Icon(FlowlynxIcons.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
+                    Text("Choose backup file…", style = MaterialTheme.typography.labelLarge)
+                }
+            } else {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("backup-import-preview-card"),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "Import Preview",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        )
+                        Text(
+                            text = pendingImport.preview.summaryLine(),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                        Text(
+                            text = "Schema v${pendingImport.preview.schemaVersion} · Flowlynx ${pendingImport.preview.appVersion}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                        )
+                    }
+                }
+                ExpressiveSegmentedPills(
+                    options = modeOptions,
+                    selected = selectedMode.name,
+                    onSelect = { name ->
+                        selectedMode = if (name == com.flowlynx.browser.storage.BackupCodec.ImportMode.REPLACE.name) {
+                            com.flowlynx.browser.storage.BackupCodec.ImportMode.REPLACE
+                        } else {
+                            com.flowlynx.browser.storage.BackupCodec.ImportMode.MERGE
+                        }
+                    },
+                    enabled = true,
+                    testTagPrefix = "backup-import-mode",
+                )
+                Text(
+                    text = if (selectedMode == com.flowlynx.browser.storage.BackupCodec.ImportMode.REPLACE) {
+                        "Replaces current standard workspaces with this backup. Active Private workspaces stay untouched."
+                    } else {
+                        "Adds workspaces and tabs from this backup alongside your current workspaces."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onCancelImport,
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f).height(46.dp),
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = { onConfirmImport(selectedMode) },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .testTag("backup-confirm-import-button"),
+                    ) {
+                        Text("Restore backup")
+                    }
+                }
+            }
+        }
+
+        // Privacy exclusion note
+        ExpressiveTonalCard(
+            modifier = Modifier.testTag("settings-card-backup-privacy-note"),
+            cornerRadius = 24.dp,
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            verticalSpacing = 6.dp,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = FlowlynxIcons.ShieldLock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = stringResource(R.string.setting_backup_privacy_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
 }
 
 /** Category sub-page: Media & Playback (Background Play, Auto-PiP, Fullscreen orientation, privacy note). */

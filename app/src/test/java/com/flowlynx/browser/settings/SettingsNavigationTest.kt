@@ -17,6 +17,7 @@ class SettingsNavigationTest {
             SettingsRoute.SearchAndLinks,
             SettingsRoute.MediaAndPlayback,
             SettingsRoute.TabsAndWorkspaces,
+            SettingsRoute.BackupAndRestore,
             SettingsRoute.ClearBrowsingData,
             SettingsRoute.About(expandWhatsNew = false, openedFromUpgradePill = false),
         )

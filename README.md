@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>One browser that adapts from a one-handed phone to a multi-pane Android workstation.</strong><br>
-  Workspaces, Firefox extensions, a docked Zen Sidebar, and orientation-aware split view, powered by Mozilla GeckoView and Jetpack Compose (Material 3).
+  Workspaces with Pixel-style 3-color Material 3 palettes, background media &amp; Auto-PiP, Firefox extensions, a docked Zen Sidebar, and orientation-aware split view, powered by Mozilla GeckoView and Jetpack Compose.
 </p>
 
 <p align="center">
@@ -37,9 +37,9 @@
   <a href="https://github.com/JorgeAlmeida04/flowlynx/issues">Report a Bug</a>
 </p>
 
-Flowlynx keeps your tabs organized without getting in your way, no matter what screen you're holding. On a phone, the floating bottom address bar stays within thumb reach and tucks itself into a movable, magnetically snapped bubble while you read. Open Flowlynx on a tablet, foldable, or Android laptop and it transforms into a desktop-class workstation with a docked resizable Zen Sidebar, 2-pane top-and-bottom split view in portrait, 2-pane and 3-pane side-by-side split view in landscape, right-click menus, and hardware keyboard shortcuts.
+Flowlynx keeps your tabs organized without getting in your way, no matter what screen you're holding. On a phone, the floating bottom address bar stays within thumb reach, tucks into a movable magnetically snapped bubble while you read, and supports drag-to-reload and an in-window page menu that never closes active webpage popups. Open Flowlynx on a tablet, foldable, or Android laptop and it transforms into a desktop-class workstation with a docked resizable Zen Sidebar, 2-pane top-and-bottom split view in portrait, 2-pane and 3-pane side-by-side split view in landscape, right-click menus, and hardware keyboard shortcuts.
 
-Everything runs locally on **Mozilla GeckoView** with a 10-second Fast Setup, pre-installed auto-updating **uBlock Origin** (with per-extension Private Tabs control), Mozilla-signed Firefox extensions (`.xpi`), named workspaces with Shared Pins, RAM-only private workspaces, and zero telemetry.
+Everything runs locally on **Mozilla GeckoView** with a 10-second Fast Setup, pre-installed auto-updating **uBlock Origin** (with per-extension Private Tabs control), background media &amp; fullscreen Auto-PiP, Pixel-style 3-color Material 3 workspace personalization, lightweight custom emoji workspace icons, privacy-safe JSON backup &amp; restore, RAM-only private workspaces, and zero telemetry.
 
 <p align="center">
   <img src="docs/screenshots/flowlynx-phone-pill.png" alt="Flowlynx on phone with floating bottom address pill" height="340" />
@@ -49,7 +49,7 @@ Everything runs locally on **Mozilla GeckoView** with a 10-second Fast Setup, pr
   <img src="docs/screenshots/flowlynx-extensions-installed.png" alt="Flowlynx Extensions menu with pre-installed uBlock Origin and Allow in Private Tabs toggle" height="340" />
 </p>
 <p align="center">
-  <em>On phones: floating bottom address bar, Card View tab switcher with workspaces, and pre-installed uBlock Origin with per-extension Private Tabs control.</em>
+  <em>On phones: floating bottom address bar, Card View tab switcher with live previews and workspaces, and pre-installed uBlock Origin with per-extension Private Tabs control.</em>
 </p>
 
 <p align="center">
@@ -57,10 +57,10 @@ Everything runs locally on **Mozilla GeckoView** with a 10-second Fast Setup, pr
   &nbsp;
   <img src="docs/screenshots/flowlynx-split-portrait.png" alt="Flowlynx 2-pane horizontal top and bottom split view on portrait tablet" height="320" />
   &nbsp;
-  <img src="docs/screenshots/flowlynx-settings-hub.png" alt="Flowlynx clean 4-category Settings hub" height="320" />
+  <img src="docs/screenshots/flowlynx-settings-hub.png" alt="Flowlynx Material 3 Expressive Settings hub" height="320" />
 </p>
 <p align="center">
-  <em>Start Page with floating vertical rail, 2-pane portrait top/bottom split view, and the streamlined 4-category Settings hub.</em>
+  <em>Start Page with floating vertical rail, 2-pane portrait top/bottom split view, and the Material 3 Expressive Settings hub.</em>
 </p>
 
 <p align="center">
@@ -87,43 +87,43 @@ Verify the SHA-256 signing certificate fingerprint of GitHub Release APKs with [
 A9:15:93:E0:54:84:5C:D5:8D:FC:C6:7C:59:5D:47:49:8C:B2:B9:BB:5F:83:95:CC:F8:0E:54:EF:15:5E:AB:A9
 ```
 
-*Planned distribution:* Orion Store (pending approval), Google Play, IzzyOnDroid, and F-Droid (with a dedicated GMS-free build flavor) are in progress.
+*Note on future store channels:* Google Play Store (`.aab` Play App Signing), Orion Store, IzzyOnDroid, and a dedicated FOSS / F-Droid track are planned next. Direct GitHub Release APKs are always signed with the fingerprint above and include optional non-Play GitHub update checks (automatically disabled on Play Store installs).
 
 ## Highlights
 
-### 10-second Fast Setup on first launch
-Open Flowlynx for the first time and tailor the essentials right away with a persistent **Skip** button that applies sensible defaults:
-- **Live Workspace Color picker:** Tap any curated dual-ring palette swatch to watch the browser re-tint immediately, paired with brief visual cues for the Floating Bubble and Workspaces.
-- **Search & ad blocker ready in one tap:** Choose your default search engine and toggle **uBlock Origin** on or off directly during setup.
-- **Adaptive Tab Manager choice:** Tablets and foldables choose between **Card View** and **Zen Sidebar** upfront; slab phones automatically skip straight into browsing.
+### Material 3 Expressive Personalization (v1.4.0)
+- **Pixel-Style 3-Slice Material 3 Palettes:** Every workspace uses authentic Primary, Secondary, and Tertiary Material 3 color layers with iconic 3-slice swatches across Fast Setup, Settings, and the Workspace Editor (plus Android 12+ System Wallpaper dynamic color).
+- **3-Color HCT Studio:** Tap any slice (Primary, Secondary, or Tertiary) to tune perceptual **Hue** and **Chroma** independently, hit **Harmonize** for instant tonal harmony, or enter exact `#RRGGBB` hex values while watching a **live Light/Dark mini-browser preview** with automatic WCAG contrast guardrails.
+- **22 Categorized Vector Icons + Custom Emoji Workspaces:** Choose from 22 categorized Material Rounded vectors (Work &amp; Dev, Study &amp; Read, Media &amp; Fun, Life &amp; Travel) or assign any custom UTF-8 emoji as a workspace icon alongside full workspace names.
+- **6 Adaptive App Icons:** Pick `Default`, `Crimson`, `Emerald`, `Violet`, `Amber`, or `Classic` in **Settings -> Appearance -> App icon** with `Auto`, explicit `Dark` OLED glass, Material You monochrome theming, and an Extra-Expressive corner radii toggle.
 
-### Pre-installed uBlock Origin & Firefox extensions on Android
-Flowlynx runs on **GeckoView 162** and supports Mozilla-signed Firefox extensions (`.xpi`) directly inside the browser. **uBlock Origin** comes ready out of the box as a normal Mozilla-signed add-on (preserving automatic Mozilla updates and normal uninstall) with Private Tabs protection enabled by default. Every installed extension includes a native **Allow in Private Tabs** toggle inside the Extensions menu, alongside the built-in Mozilla Add-ons (AMO) catalog, direct HTTPS `.xpi` links, local `.xpi` file installs, toolbar badges, and in-chrome popups.
+### Media & YouTube Powerhouse
+- **Background Video & Audio Playback:** Keep videos and audio playing when switching apps or locking your screen with native lock-screen, notification, and Bluetooth transport controls (ON by default, toggleable in **Settings -> Media & Playback**).
+- **Fullscreen Auto-PiP & Vertical Fullscreen:** Automatically enter Picture-in-Picture when swiping home from a playing fullscreen video, with responsive play/pause controls inside PiP and after returning. Choose your **Fullscreen orientation** mode (**Follow device** for Brave-style vertical fullscreen when Auto-Rotate is off, **Landscape**, or **Portrait**).
+- **Active-Media Chip & Strict Private Redaction:** Jump right back to or pause a background-playing tab from the floating Active-Media chip. Private Tabs never expose titles, channels, or thumbnails to notifications, lock screens, or the media chip.
+
+### Privacy-Safe JSON Backup & Restore (v1.4.0)
+- Export and restore workspaces, custom 3-color palettes, emoji icons, clean open tabs, and browser settings using Android's Storage Access Framework (zero broad storage permissions) in **Settings -> Backup & Restore**.
+- **Hard Privacy Exclusions:** Never exports Private Workspaces, Private Tabs, cookies, auth tokens, passwords, form data, or browsing history, and scrubs query-string parameters and credentials from exported tab URLs.
+- **Safe Import Preview:** Always previews workspace, tab, custom palette, and settings counts before writing, with an explicit **Merge with current** vs. **Replace current** choice.
+
+### 10-second Fast Setup, uBlock Origin & Firefox Extensions
+- **Animated Fast Setup:** Choose your live 3-slice workspace color, search provider, uBlock Origin, Background Play, Auto-PiP, and (on tablets/foldables) Card View vs. Zen Sidebar in seconds, with a persistent **Skip** button.
+- **GeckoView 162 + Firefox Extensions:** Pre-installed auto-updating **uBlock Origin** (enabled in Private Tabs by default), per-extension **Allow in Private Tabs** toggles, built-in Mozilla Add-ons (AMO) catalog, direct HTTPS `.xpi` installs, local `.xpi` file installs, toolbar badges, and in-chrome popups.
 
 ### Adapts to every screen you hold
-- **Phones (`< 600dp`):** A floating bottom address pill that auto-morphs into a draggable bubble with magnetic edge snapping as you scroll, paired with a full-screen Card View tab switcher with swipe gestures and undo.
-- **Tablets, foldables, and Android laptops (`>= 600dp`):** Switch in Settings between **Card View** (floating left or right vertical rail) and a docked, resizable **Zen Sidebar** with Shared Pins and drag-to-collapse.
-- **Desktop input built in:** Mouse right-click and touch long-press context menus (anchored popover on wide screens, thumb-friendly card on phones) plus full hardware keyboard shortcuts.
-
-### Orientation-aware multi-pane split screen
-- **Portrait tablets (`>= 600dp`, portrait):** Top-and-bottom 2-pane split view with a vertical drag divider and unobstructed pane focus bars.
-- **Landscape tablets, foldables, and tri-folds:** Side-by-side **2-pane** (`600-959dp`) and **3-pane** (`>= 960dp`) live split view with smooth resize dividers, double-tap equal sizing, drag-to-dismiss, and automatic 3-to-2 rotation step-down that restores your third pane when you rotate back.
-
-### Workspaces, search, and personalization
-- **Named Workspaces & Shared Pins:** Keep work, study, and personal tabs apart with custom palettes, icons, workspace ordering, and cross-workspace Shared Pins.
-- **Search your way:** Defaults to **DuckDuckGo**, with built-in presets for **Startpage**, **Google**, a self-hosted **SearXNG** endpoint, or any custom `%s` search template.
-- **Thoughtful navigation & media:** Long-press Back or Forward to jump through a tab's history, swipe to scrub between tabs and workspaces, and watch fullscreen HTML5 video edge-to-edge without browser chrome creeping back in on rotation.
-- **Cleaner category-hub Settings:** Organized into four scannable hubs (**Appearance**, **Navigation & Controls**, **Search & Links**, and **Tabs & Workspaces**) plus a direct **Clear browsing data** row and smooth Material 3 Shared Axis transitions.
-- **6 adaptive app icons & Material 3 Expressive:** Pick `Default`, `Crimson`, `Emerald`, `Violet`, `Amber`, or `Classic` in **Settings -> Appearance -> App icon** with `Auto`, explicit `Dark` OLED glass, and Material You monochrome theming, plus dynamic workspace palettes and an Extra-Expressive corner radii toggle.
+- **Phones (`< 600dp`):** Floating bottom address pill with drag-down-to-reload, pill-integrated loading motion, auto-morphing magnetic bubble, an in-window 3-dot page menu that preserves active webpage popups, and a Card View tab switcher with live previews and undo.
+- **Tablets, foldables, and Android laptops (`>= 600dp`):** Switch between **Card View** (floating left/right vertical rail) and a docked, resizable **Zen Sidebar** with Shared Pins, 2-pane portrait top/bottom split view, 2-pane and 3-pane landscape split view, right-click menus, and hardware keyboard shortcuts.
+- **Promoted About & Offline What's New:** Check bundled offline release highlights and optional non-Play GitHub update alerts directly in **Settings -> About Flowlynx**.
 
 ## Explore the details
 
 <details>
 <summary><strong>Workspaces, Privacy Controls, and External Links</strong></summary>
 
-- **RAM-Only Private Workspaces:** Isolated obsidian sessions with `FLAG_SECURE` enabled to block screenshots and Android Recents previews. Private tabs and cookies are never written to Flowlynx's persistent workspace database.
+- **RAM-Only Private Workspaces:** Isolated obsidian sessions with `FLAG_SECURE` enabled to block screenshots and Android Recents previews. Private tabs and cookies are never written to Flowlynx's persistent workspace database or JSON backups.
 - **Workspace-Scoped Site Permissions:** Allow, block, or reset camera, microphone, location, and notification permissions per site inside each individual workspace.
-- **External Link Routing:** Send links tapped in other apps to your active workspace, a dedicated Inbox workspace, or an interactive workspace chooser.
+- **External Link Routing & Default Browser:** Set Flowlynx as your default Android browser right from Settings, and route links tapped in other apps to your active workspace, a dedicated Inbox workspace, or an interactive workspace chooser.
 - **Selective Clear Browsing Data:** Wipe history, cookies, site data, or cached tab previews while keeping your workspace names and order intact.
 
 </details>
@@ -154,8 +154,8 @@ Flowlynx runs on **GeckoView 162** and supports Mozilla-signed Firefox extension
 <details>
 <summary><strong>Under the Hood (Performance, Recovery, and Engine Hygiene)</strong></summary>
 
-- **Sub-200ms Cold Start:** Zero-Compose Frame-0 launch shell, vendored Material Rounded icon vectors, R8 minification, install-time ART Baseline Profile, Gecko child-process startup guards, and parallel Room + DataStore recovery.
-- **Bounded Resident Session Pool:** Configurable active `GeckoSession` ceiling in Settings, with split-pane pinning so visible panes are never evicted while background tabs hibernate cleanly.
+- **Sub-200ms Cold Start:** Zero-Compose Frame-0 launch shell, vendored Material Rounded icon vectors, R8 minification, install-time ART Baseline Profile, Gecko child-process startup guards, speculative search preconnect, and parallel Room + DataStore recovery.
+- **Bounded Resident Session Pool:** Configurable active `GeckoSession` ceiling in Settings with split-pane and media-aware pinning, capture-before-release RAM tab previews, and instant suspended-tab recovery when closing or switching tabs.
 - **Honest Error Recovery:** Dedicated offline, crash, failed-restore, and certificate-blocking recovery surfaces backed by Android Keystore-encrypted session checkpoints.
 - **Verified Quiet Engine Packaging:** Build-time ASM bytecode instrumentation (`buildSrc`) strips verbose and debug logs from packaged Gecko dependency classes, verified on both debug and release APKs by `verifyPackagedGeckoLogs`.
 
@@ -163,28 +163,29 @@ Flowlynx runs on **GeckoView 162** and supports Mozilla-signed Firefox extension
 
 ## Architecture
 
-Flowlynx keeps launch speed and multi-screen ergonomics separate from engine weight. A lightweight native Frame-0 launch shell paints immediately while workspace metadata recovers in parallel from Room and DataStore; once ready, the adaptive Jetpack Compose chrome mounts over a single shared `GeckoRuntime` whose active sessions are managed by a bounded pool that pins every visible split pane.
+Flowlynx keeps launch speed and multi-screen ergonomics separate from engine weight. A lightweight native Frame-0 launch shell paints immediately while workspace metadata recovers in parallel from Room and DataStore; once ready, the adaptive Jetpack Compose chrome mounts over a single shared `GeckoRuntime` whose active sessions are managed by a bounded pool that pins every visible split pane and active media session.
 
 ```mermaid
 flowchart TD
     subgraph UI["Adaptive Chrome (Jetpack Compose & Material 3)"]
         Shell["Fast Frame-0 Launch Shell"]
-        Compact["Phone Floating Pill & Magnetic Bubble"]
+        Compact["Phone Floating Pill, Bubble & In-Window Menu"]
         Wide["Vertical Rail & Docked Zen Sidebar"]
         Split["2-Pane Portrait / 2-3 Pane Landscape Split"]
-        Input["Context Menus & Keyboard Shortcuts"]
+        Personalize["3-Color HCT Studio & Emoji Icons"]
     end
 
     subgraph Core["Browser Coordinator (FlowlynxApp)"]
         Workspaces["Workspaces, Shared Pins & Private Isolation"]
+        Media["Background Play Service, Auto-PiP & Fullscreen"]
         Pool["Bounded Resident Session Pool"]
         Recovery["Cold-Start & Crash/Offline Recovery"]
-        Perms["Workspace-Scoped Site Permissions"]
     end
 
-    subgraph Storage["Local Persistence & Security"]
+    subgraph Storage["Local Persistence & Portability"]
         Room["Room Metadata DB"]
         Prefs["DataStore Preferences"]
+        Backup["Versioned Privacy-Safe JSON Codec (SAF)"]
         Crypto["Keystore Encrypted Checkpoints"]
         RamOnly["RAM-Only Private State (FLAG_SECURE)"]
     end
@@ -200,14 +201,15 @@ flowchart TD
     Compact --> Workspaces
     Wide --> Workspaces
     Split --> Pool
-    Input --> Workspaces
+    Personalize --> Workspaces
 
     Workspaces --> Room
     Workspaces --> Prefs
+    Workspaces --> Backup
     Workspaces --> RamOnly
+    Media --> Sessions
     Recovery --> Crypto
     Recovery --> Pool
-    Perms --> Room
 
     Pool --> Sessions
     Sessions --> Runtime
@@ -221,8 +223,8 @@ Flowlynx collects **no telemetry, analytics, crash reports, or browsing history*
 A few honest boundaries worth knowing upfront:
 
 - **Firefox extension compatibility:** Add-ons run against GeckoView's public Android embedder surface. Desktop Firefox support does not guarantee that every extension works identically on Android.
-- **WebAuthn / Passkeys (`play-services-fido`):** Mozilla GeckoView transitively includes Google's `play-services-fido` library to support Android FIDO2 passkeys when a site requests them. Flowlynx ships zero analytics, Firebase, Crashlytics, or ad SDKs; a dedicated GMS-free flavor is planned for main F-Droid distribution.
-- **Local-only today:** Cross-device sync is not included yet. Everything stays on your device.
+- **WebAuthn / Passkeys (`play-services-fido`):** Mozilla GeckoView transitively includes Google's `play-services-fido` library to support Android FIDO2 passkeys when a site requests them. Flowlynx ships zero analytics, Firebase, Crashlytics, or ad SDKs; a dedicated FOSS / GMS-free build track is planned for `v1.4.1` / F-Droid distribution.
+- **Local-only today:** Cross-device cloud sync is not included yet. Use **Settings -> Backup & Restore** for portable, privacy-safe JSON transfers between devices.
 
 ## Report a bug or request a feature
 

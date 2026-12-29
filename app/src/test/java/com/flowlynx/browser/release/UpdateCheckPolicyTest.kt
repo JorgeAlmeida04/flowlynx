@@ -85,7 +85,7 @@ class UpdateCheckPolicyTest {
     fun releaseNotes_adaptNonPlayDisclosure() {
         val playEntries = ReleaseNotesPolicy.entries(isPlayStoreInstall = true)
         val nonPlayEntries = ReleaseNotesPolicy.entries(isPlayStoreInstall = false)
-        assertEquals("1.3.0", playEntries.first().versionName)
+        assertEquals("1.4.0", playEntries.first().versionName)
         assertFalse(playEntries.first().highlights.any { it.contains("GitHub update", ignoreCase = true) })
         assertTrue(nonPlayEntries.first().highlights.any { it.contains("GitHub update", ignoreCase = true) })
     }

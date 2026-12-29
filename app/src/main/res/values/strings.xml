@@ -346,6 +346,9 @@
     <string name="setting_fullscreen_orientation_summary_portrait">Always keep fullscreen videos upright in vertical portrait view</string>
     <string name="setting_media_privacy_note">Private Tabs are strictly redacted: lock-screen controls, notifications, and the media chip never show private video titles, channels, or thumbnails.</string>
     <string name="setting_about_flowlynx_title">About Flowlynx</string>
+    <string name="setting_backup_restore_title">Backup &amp; Restore</string>
+    <string name="setting_hub_backup_summary">Privacy-safe JSON export and import</string>
+    <string name="setting_backup_privacy_note">Never exported: Private workspaces, private tabs, cookies, auth tokens, passwords, and browsing history.</string>
     <string name="setting_hub_about_summary">Version %1$s · What\'s new &amp; app info</string>
     <string name="setting_whats_new_title">What\'s new</string>
     <string name="setting_whats_new_subtitle">Offline release highlights</string>
