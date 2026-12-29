@@ -1311,7 +1311,7 @@ private fun StoreExtensionDetailDrawer(
 
             ExpressiveCardDivider()
 
-            // Pinned thumb-height footer
+            // Pinned thumb-height primary action footer (header X, scrim tap, and Back handle dismissal)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1323,7 +1323,7 @@ private fun StoreExtensionDetailDrawer(
                             onClick = onInstall,
                             enabled = !installActive,
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .heightIn(min = 48.dp)
                                 .testTag("store-detail-install"),
                         ) {
@@ -1336,7 +1336,7 @@ private fun StoreExtensionDetailDrawer(
                         Button(
                             onClick = onOpen,
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .heightIn(min = 48.dp)
                                 .testTag("store-detail-open"),
                         ) {
@@ -1348,7 +1348,7 @@ private fun StoreExtensionDetailDrawer(
                     else -> {
                         Surface(
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .heightIn(min = 48.dp),
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.secondaryContainer,
@@ -1367,14 +1367,6 @@ private fun StoreExtensionDetailDrawer(
                             }
                         }
                     }
-                }
-                FilledTonalButton(
-                    onClick = onClose,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("store-detail-close"),
-                ) {
-                    Text(stringResource(R.string.extensions_popup_close))
                 }
             }
         }
