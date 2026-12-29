@@ -124,6 +124,60 @@ object PipPolicy {
         isLifecycleAtLeastStarted: Boolean,
     ): Boolean = !isNowInPip && wasInPip && isLifecycleAtLeastStarted
 
+    /**
+     * Always attach our single Play/Pause RemoteAction on PictureInPictureParams
+     * so OEM PiP windows (e.g. OriginOS where `setActions(emptyList())` hides all
+     * transport controls unless `Activity.setMediaController` is bound) always
+     * expose a reliable Play/Pause button whether Background Play is ON or OFF.
+     */
+    fun shouldAttachManualPipActions(hasActivePlatformMediaSession: Boolean): Boolean = true
+
+    /**
+     * Never call `GeckoView.requestNewSurface()` on PiP exit when screen
+     * orientation did not change: recreating the compositor surface mid-stream
+     * detaches fullscreen HTML5 video and locks YouTube controls in a spinner.
+     */
+    fun shouldRequestNewSurfaceOnPipExit(
+        orientationBeforePip: Int,
+        restoredOrientation: Int,
+    ): Boolean = orientationBeforePip != 0 &&
+        restoredOrientation != 0 &&
+        orientationBeforePip != restoredOrientation
+
+    data class RectBounds(
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+    )
+
+    /**
+     * Compute a centered video-aspect source rect inside [container] so Android
+     * 12+ Auto-PiP animates smoothly from the video frame rather than stretching
+     * across a tall portrait viewport.
+     */
+    fun computeCenteredSourceRect(
+        container: RectBounds,
+        aspect: AspectRatio,
+    ): RectBounds {
+        val width = (container.right - container.left).coerceAtLeast(0)
+        val height = (container.bottom - container.top).coerceAtLeast(0)
+        if (width == 0 || height == 0 || aspect.numerator <= 0 || aspect.denominator <= 0) {
+            return container
+        }
+        val targetRatio = aspect.numerator.toFloat() / aspect.denominator.toFloat()
+        val containerRatio = width.toFloat() / height.toFloat()
+        return if (containerRatio > targetRatio) {
+            val rectWidth = (height * targetRatio).roundToInt().coerceIn(1, width)
+            val dx = (width - rectWidth) / 2
+            RectBounds(container.left + dx, container.top, container.left + dx + rectWidth, container.bottom)
+        } else {
+            val rectHeight = (width / targetRatio).roundToInt().coerceIn(1, height)
+            val dy = (height - rectHeight) / 2
+            RectBounds(container.left, container.top + dy, container.right, container.top + dy + rectHeight)
+        }
+    }
+
     /** Browser chrome (toolbar, side rail, Zen sidebar, media chip) hides in fullscreen or PiP. */
     fun shouldHideBrowserChrome(
         isInPictureInPicture: Boolean,

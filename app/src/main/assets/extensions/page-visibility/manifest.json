@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Flowlynx Page Visibility",
-  "version": "1.0.4",
+  "version": "1.0.9",
   "description": "Internal background media helper for Flowlynx.",
   "browser_specific_settings": {
     "gecko": {
