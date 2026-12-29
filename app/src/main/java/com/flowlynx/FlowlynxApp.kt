@@ -104,6 +104,8 @@ class FlowlynxApp : Application() {
         fun onDownloadRequested(request: com.flowlynx.browser.downloads.WebDownloadRequest) {}
         /** Live RAM-only media playback state (for Auto-PiP and Active-Media chip). */
         fun onActiveMediaStateChanged(snapshot: MediaPlaybackPolicy.MediaSnapshot?) {}
+        /** Called when an evicted/killed foreground GeckoSession is transparently reopened. */
+        fun onSessionRecovered() {}
     }
 
     sealed interface MediaControlCommand {
@@ -2800,6 +2802,13 @@ class FlowlynxApp : Application() {
                 } catch (_: Exception) {
                 }
             }
+
+            override fun onKill(sess: GeckoSession) {
+                try {
+                    handleContentKill(sess, ownerId, creationGeneration)
+                } catch (_: Exception) {
+                }
+            }
         }
         newSession.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(sess: GeckoSession, url: String) {
@@ -3530,6 +3539,115 @@ class FlowlynxApp : Application() {
         uiCallbacks?.onRecoveryLoading(null)
         uiCallbacks?.onErrorSurfaceChanged()
         notifyToolbarState()
+    }
+
+    /**
+     * Handle non-fatal Android Low Memory Killer eviction (`ContentDelegate.onKill`)
+     * or a closed dead session (`!session.isOpen`). Detaches and retires the dead
+     * session cleanly while preserving safe URL, title, and (for standard tabs)
+     * encrypted checkpoint state. If the evicted tab is foregrounded, transparently
+     * reopens a fresh session so the viewport never sticks on solid black.
+     */
+    fun handleContentKill(session: GeckoSession, ownerId: UUID?, creationGeneration: Long) {
+        requireMainThread()
+        val ownerPair = workspaces.firstNotNullOfOrNull { ws ->
+            ws.tabs.firstOrNull { it.session === session }?.let { ws to it }
+        } ?: ownerId?.let { findTabById(it) }?.takeIf { it.second.session === session }
+            ?: return
+        val workspace = ownerPair.first
+        val located = ownerPair.second
+        if (located.pendingDelete || located.pendingDismiss) return
+        if (ownerId != null && located.id != ownerId) return
+        if (located.generation != creationGeneration) return
+        cancelRecovery(session)
+        val hasCheckpoint = !workspace.isPrivate && !located.isPrivate &&
+            runCatching { checkpointFile(located.id).isFile }.getOrDefault(false)
+        val retired = com.flowlynx.browser.recovery.ErrorRecovery.prepareKillRetire(
+            tabId = located.id.toString(),
+            generation = located.generation,
+            currentUrl = located.currentUrl,
+            fallbackUrl = located.recoveryFallbackUrl,
+            isPrivate = workspace.isPrivate || located.isPrivate,
+            hasCheckpoint = hasCheckpoint,
+        )
+        pauseAndReleasePinForClosing(located.id)
+        try {
+            located.session?.setActive(false)
+        } catch (_: Exception) {
+        }
+        try {
+            located.session?.close()
+        } catch (_: Exception) {
+        }
+        located.session = null
+        val wasFullscreen = located.isFullscreen
+        located.isFullscreen = false
+        located.latestStateCopy = null
+        located.generation = retired.newGeneration
+        located.recoveryQuality = retired.recoveryQuality
+        located.recoveryFallbackUrl = retired.safeFallbackUrl
+        located.isCrashed = false
+        located.isLoading = false
+        located.loadProgress = 0
+        located.isReloading = false
+        located.retryInFlight = false
+        located.loadFailed = false
+        located.restoreFailed = false
+        clearNavigationAbility(located.id)
+        val isForeground = activeWorkspace().id == workspace.id && activeTabOrNull() === located
+        if (wasFullscreen && isForeground) {
+            uiCallbacks?.onFullScreenChanged(false)
+        }
+        if (com.flowlynx.browser.recovery.ErrorRecovery.shouldAutoRecoverKilledSession(
+                isForeground = isForeground,
+                isPendingDeleteOrDismiss = located.pendingDelete || located.pendingDismiss,
+                hasSafeDestination = retired.safeFallbackUrl.isNotEmpty(),
+                preserveCheckpoint = retired.preserveCheckpoint,
+            )
+        ) {
+            admitSuspendedForegroundTab(workspace, located)
+            activateForeground()
+            uiCallbacks?.onSessionRecovered()
+        } else if (isForeground) {
+            uiCallbacks?.onRecoveryLoading(null)
+            uiCallbacks?.onErrorSurfaceChanged()
+        }
+        notifyToolbarState()
+    }
+
+    /**
+     * Guard resume/attach/reload paths against holding a closed/killed GeckoSession
+     * (`!session.isOpen`). Returns true if recovery reopened the foreground session.
+     */
+    fun ensureLiveForegroundSession(): Boolean {
+        requireMainThread()
+        if (workspaces.isEmpty()) return false
+        val workspace = activeWorkspace()
+        val tab = workspace.activeTabOrNull() ?: return false
+        if (tab.pendingDelete || tab.pendingDismiss || tab.isCrashed) return false
+        val session = tab.session
+        if (session != null) {
+            val isOpen = runCatching { session.isOpen }.getOrDefault(false)
+            if (!isOpen) {
+                handleContentKill(session, tab.id, tab.generation)
+                return tab.session != null
+            }
+            return false
+        }
+        // Also recover a foreground tab that was evicted while backgrounded.
+        val safe = com.flowlynx.browser.recovery.ErrorRecovery.resolveRetryUrl(
+            tab.currentUrl, tab.recoveryFallbackUrl,
+        )
+        val hasCheckpoint = !workspace.isPrivate && !tab.isPrivate &&
+            runCatching { checkpointFile(tab.id).isFile }.getOrDefault(false)
+        if (!tab.isOffline && !tab.certBlocked && !tab.loadFailed && (safe != null || hasCheckpoint)) {
+            admitSuspendedForegroundTab(workspace, tab)
+            if (tab.session != null) {
+                activateForeground()
+                return true
+            }
+        }
+        return false
     }
 
     /**
@@ -4710,6 +4828,10 @@ class FlowlynxApp : Application() {
         val tab = workspace.tabs.getOrNull(tabIndex) ?: return false
         if (tab.pendingDelete || tab.pendingDismiss || tab.id in movingTabIds) return false
         val session = tab.session ?: return false
+        if (!runCatching { session.isOpen }.getOrDefault(false)) {
+            handleContentKill(session, tab.id, tab.generation)
+            return tab.session != null
+        }
         val currentSafe = SafeNavigationUrl.produce(tab.currentUrl) ?: return false
         permissionDocumentChanged(session)
         return runCatching {
@@ -5596,7 +5718,12 @@ class FlowlynxApp : Application() {
         val fallbackSafe = SafeNavigationUrl.revalidate(tab.recoveryFallbackUrl.ifEmpty { null })
         if (currentSafe == null && fallbackSafe == null) return false
         val session = tab.session
-        return if (session != null && currentSafe != null) {
+        val sessionOpen = session != null && runCatching { session.isOpen }.getOrDefault(false)
+        if (session != null && !sessionOpen) {
+            handleContentKill(session, tab.id, tab.generation)
+            return tab.session != null
+        }
+        return if (session != null && sessionOpen && currentSafe != null) {
             permissionDocumentChanged(session)
             runCatching {
                 session.reload()
@@ -6934,12 +7061,14 @@ class FlowlynxApp : Application() {
     internal var purgeEngineResult: ((Long) -> GeckoResult<Void>?)? = null
 
     fun confirmBrowsingDataPurge(
-        categories: Set<BrowsingDataPurge.Category>, scope: BrowsingDataPurge.Scope,
+        categories: Set<BrowsingDataPurge.Category>,
+        scope: BrowsingDataPurge.Scope,
+        closeOpenTabs: Boolean = false,
     ): BrowsingDataPurge.ConfirmedPurge {
         requireMainThread()
         val target = if (scope == BrowsingDataPurge.Scope.ALL_WORKSPACES) BrowsingDataPurge.Target.All
             else BrowsingDataPurge.Target.Workspace(activeWorkspace().id)
-        return BrowsingDataPurge.ConfirmedPurge(categories, target)
+        return BrowsingDataPurge.ConfirmedPurge(categories, target, closeOpenTabs)
     }
 
     fun clearBrowsingData(
@@ -6970,15 +7099,15 @@ class FlowlynxApp : Application() {
             }
             runCatching { onDone?.invoke(outcome) }
         }
-        fun validate(categories: Set<BrowsingDataPurge.Category>) {
+        fun validate(categories: Set<BrowsingDataPurge.Category>, closeTabs: Boolean = operation.closeOpenTabs) {
             val target = operation.target
             if (target is BrowsingDataPurge.Target.Workspace && workspaces.none { it.id == target.id })
                 throw PurgeRejected(BrowsingDataPurge.TARGET_MISSING)
-            val support = BrowsingDataPurge.supportFor(BrowsingDataPurge.Selection(categories, operation.scope),
+            val support = BrowsingDataPurge.supportFor(BrowsingDataPurge.Selection(categories, operation.scope, closeTabs),
                 workspaces.any { it.isPrivate }, privateGlobalVerified)
             if (support is BrowsingDataPurge.Support.Blocked) throw PurgeRejected(support.reasonCode)
         }
-        try { validate(operation.categories) } catch (error: PurgeRejected) {
+        try { validate(operation.categories, operation.closeOpenTabs) } catch (error: PurgeRejected) {
             publish(PurgeOutcome(false, error.reason)); return
         }
         if (movingWorkspaceIds.isNotEmpty() || workspaces.isEmpty()) {
@@ -7005,6 +7134,7 @@ class FlowlynxApp : Application() {
         var committed = false
         var markerSettled = false
         var effectiveCategories = operation.categories
+        var effectiveCloseTabs = operation.closeOpenTabs
         var success = false
         var failureCode = "purge-incomplete"
         val completed = AtomicBoolean(false)
@@ -7018,7 +7148,7 @@ class FlowlynxApp : Application() {
                 var remaining = if (!reconcileDurable) emptyList() else withContext(NonCancellable + Dispatchers.IO) {
                     runCatching { metadataRepository?.listBrowsingDataPurgeMarkers().orEmpty() }.getOrNull()
                 }
-                if (success) try { validate(effectiveCategories) } catch (error: PurgeRejected) {
+                if (success) try { validate(effectiveCategories, effectiveCloseTabs) } catch (error: PurgeRejected) {
                     success = false
                     failureCode = error.reason
                     if (committed && markerSettled) {
@@ -7027,7 +7157,7 @@ class FlowlynxApp : Application() {
                         remaining = withContext(NonCancellable + Dispatchers.IO) {
                             runCatching {
                                 checkNotNull(metadataRepository).markBrowsingDataPurge(scopeKey,
-                                    BrowsingDataPurge.categoriesToBits(effectiveCategories))
+                                    BrowsingDataPurge.markerBitsFor(effectiveCategories, effectiveCloseTabs))
                                 metadataRepository!!.listBrowsingDataPurgeMarkers()
                             }.getOrNull()
                         }
@@ -7066,32 +7196,38 @@ class FlowlynxApp : Application() {
                     val priorBits = if (standardIds.isNotEmpty() || target is BrowsingDataPurge.Target.All)
                         checkNotNull(repository).listBrowsingDataPurgeMarkers().firstOrNull { it.id == scopeKey }?.categories ?: 0
                         else 0
-                    var effective = BrowsingDataPurge.categoriesFromBits(priorBits or BrowsingDataPurge.categoriesToBits(operation.categories))
+                    val mergedBits = priorBits or BrowsingDataPurge.markerBitsFor(operation.categories, operation.closeOpenTabs)
+                    var effective = BrowsingDataPurge.categoriesFromBits(mergedBits)
+                    var closeTabs = BrowsingDataPurge.hasCloseOpenTabsBit(mergedBits)
                     effectiveCategories = effective
+                    effectiveCloseTabs = closeTabs
                     withContext(Dispatchers.Main) {
-                        validate(effective) // Queue waits may change target existence or live capabilities.
+                        validate(effective, closeTabs) // Queue waits may change target existence or live capabilities.
                         standardIds = liveTargets().filterNot { it.isPrivate }.map { it.id.toString() }
                         privateIds = liveTargets().filter { it.isPrivate }.map { it.id }
                     }
                     if (standardIds.isNotEmpty()) {
-                        checkNotNull(repository).markBrowsingDataPurge(scopeKey, BrowsingDataPurge.categoriesToBits(operation.categories))
+                        checkNotNull(repository).markBrowsingDataPurge(scopeKey, BrowsingDataPurge.markerBitsFor(operation.categories, operation.closeOpenTabs))
                         committed = true
-                        effective = BrowsingDataPurge.categoriesFromBits(
-                            repository.listBrowsingDataPurgeMarkers().first { it.id == scopeKey }.categories)
+                        val savedBits = repository.listBrowsingDataPurgeMarkers().first { it.id == scopeKey }.categories
+                        effective = BrowsingDataPurge.categoriesFromBits(savedBits)
+                        closeTabs = BrowsingDataPurge.hasCloseOpenTabsBit(savedBits)
                         effectiveCategories = effective
+                        effectiveCloseTabs = closeTabs
                         purgeBoundary?.invoke("marker-committed")
                     }
                     success = executeBrowsingDataPurgeAlreadyLocked(scopeKey, standardIds, privateIds, effective,
-                        validateFresh = { validate(effective) }, onOwners = { ids ->
+                        closeOpenTabs = closeTabs,
+                        validateFresh = { validate(effective, closeTabs) }, onOwners = { ids ->
                             guardedAtAdmission = guardedAtAdmission + purgingWorkspaceIds.intersect(ids - admittedIds)
                             managedIds = managedIds + ids
                         })
                     if (success && standardIds.isNotEmpty()) {
                         purgeBoundary?.invoke("before-marker-removal")
                         // Owners born after local cleanup are guarded and empty; capability still must be valid.
-                        withContext(Dispatchers.Main) { validate(effective) }
+                        withContext(Dispatchers.Main) { validate(effective, closeTabs) }
                         val outstanding = repository!!.completeBrowsingDataPurge(scopeKey,
-                            BrowsingDataPurge.categoriesToBits(effective))
+                            BrowsingDataPurge.markerBitsFor(effective, closeTabs))
                         markerSettled = true
                         if (outstanding.any { it.id == scopeKey || it.id == BrowsingDataPurge.ALL_SCOPE_KEY ||
                                 standardIds.contains(it.id) }) success = false
@@ -7113,12 +7249,15 @@ class FlowlynxApp : Application() {
         standardIds: List<String>,
         privateIds: List<UUID>,
         categories: Set<BrowsingDataPurge.Category>,
+        closeOpenTabs: Boolean = false,
         validateFresh: (() -> Unit)? = null,
         onOwners: (Set<UUID>) -> Unit = {},
     ): Boolean {
         val repository = metadataRepository
-        check(categories.isNotEmpty()) { "Unknown purge obligation" }
+        check(categories.isNotEmpty() || closeOpenTabs) { "Unknown purge obligation" }
         val history = BrowsingDataPurge.shouldClearHistoryUrls(categories)
+        val shouldCloseTabs = BrowsingDataPurge.shouldCloseOpenTabs(closeOpenTabs)
+        val clearDurableUrls = BrowsingDataPurge.shouldClearDurableTabUrls(categories, closeOpenTabs)
         val inventory = if (standardIds.isEmpty()) emptySet() else checkNotNull(repository).purgeInventory(BrowsingDataPurge.ALL_SCOPE_KEY)
         var cleanupStandardIds = if (scopeKey == BrowsingDataPurge.ALL_SCOPE_KEY && standardIds.isNotEmpty()) {
             (standardIds + inventory.map { it.workspaceId } + checkNotNull(repository).listWorkspacesOrdered().map { it.id }).distinct()
@@ -7156,8 +7295,8 @@ class FlowlynxApp : Application() {
                 attempt { retired?.setActive(false) }
                 if (attempt { retired?.close() }) tab.session = null
                 attempt { clearNavigationAbility(tab.id) }
-                if (BrowsingDataPurge.shouldClearPreviews(categories)) attempt { dropTabPreview(tab.id) }
-                if (history) {
+                if (BrowsingDataPurge.shouldClearPreviews(categories) || shouldCloseTabs) attempt { dropTabPreview(tab.id) }
+                if (shouldCloseTabs) {
                     tab.currentUrl = ""
                     tab.title = ""
                     tab.recoveryFallbackUrl = ""
@@ -7172,6 +7311,15 @@ class FlowlynxApp : Application() {
                     tab.loadFailed = false
                     tab.isReloading = false
                     tab.retryInFlight = false
+                } else if (history) {
+                    // Clear back-forward history & saved checkpoints without closing the live tab.
+                    val preservedUrl = com.flowlynx.browser.recovery.ErrorRecovery.resolveRetryUrl(
+                        tab.currentUrl, tab.recoveryFallbackUrl,
+                    )
+                    tab.checkpointRevision = 0
+                    tab.hasCachedCopy = false
+                    tab.recoveryFallbackUrl = preservedUrl ?: ""
+                    tab.recoveryQuality = if (preservedUrl != null) RecoveryQuality.RELOAD_ONLY else RecoveryQuality.NONE
                 }
             }
             if (BrowsingDataPurge.shouldClearSiteData(categories)) {
@@ -7206,7 +7354,7 @@ class FlowlynxApp : Application() {
             }
         }
         if (cleanupStandardIds.isNotEmpty()) {
-            if (history) checkNotNull(repository).clearPurgeHistoryUrls(scopeKey)
+            if (clearDurableUrls) checkNotNull(repository).clearPurgeHistoryUrls(scopeKey)
             purgeBoundary?.invoke("metadata-cleaned")
             if (BrowsingDataPurge.shouldClearSiteData(categories)) {
                 val store = checkNotNull(permissionStore) { "Permission store unavailable" }
@@ -7215,10 +7363,10 @@ class FlowlynxApp : Application() {
             val storage = checkNotNull(recoveryStorage) { "Recovery storage unavailable" }
             val legacyDirectories = listOf(File(filesDir, "sessions"))
             ownedIds.addAll(storage.ownedArtifactTabIds(scopeKey.takeUnless { it == BrowsingDataPurge.ALL_SCOPE_KEY },
-                knownOwners, legacyDirectories, temporaryOnly = !history))
+                knownOwners, legacyDirectories, temporaryOnly = !(history || shouldCloseTabs)))
             var filesOk = true
             for (tabId in ownedIds) {
-                val deleted = if (history) {
+                val deleted = if (history || shouldCloseTabs) {
                     // Attempt both stores even when one path fails, then retain the obligation.
                     val local = cleanupTabFiles(UUID.fromString(tabId))
                     val checkpoint = storage.delete(tabId)
@@ -7295,12 +7443,14 @@ class FlowlynxApp : Application() {
                 (repository.listWorkspacesOrdered().map { it.id } + repository.purgeInventory(marker.id).map { it.workspaceId }).distinct()
             } else listOf(marker.id)
             var managedIds = standardIds.map { UUID.fromString(it) }.toSet()
+            val markerCategories = BrowsingDataPurge.categoriesFromBits(marker.categories)
+            val markerCloseTabs = BrowsingDataPurge.hasCloseOpenTabsBit(marker.categories)
             val success = executeBrowsingDataPurgeAlreadyLocked(marker.id, standardIds, emptyList(),
-                BrowsingDataPurge.categoriesFromBits(marker.categories)) { managedIds = managedIds + it }
+                markerCategories, closeOpenTabs = markerCloseTabs) { managedIds = managedIds + it }
             check(success) { "Purge replay incomplete" }
             purgeBoundary?.invoke("before-marker-removal")
             val remaining = repository.completeBrowsingDataPurge(marker.id,
-                BrowsingDataPurge.categoriesToBits(BrowsingDataPurge.categoriesFromBits(marker.categories)))
+                BrowsingDataPurge.markerBitsFor(markerCategories, markerCloseTabs))
             check(remaining.none { it.id == marker.id }) { "Unknown purge obligation remains" }
             withContext(Dispatchers.Main) {
                 purgingWorkspaceIds = (purgingWorkspaceIds - managedIds) + managedIds.filter { id ->

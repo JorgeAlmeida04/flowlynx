@@ -3692,6 +3692,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         if (browserActionsReady()) {
             try {
+                if (coordinator.ensureLiveForegroundSession()) {
+                    attachActiveSession()
+                }
                 coordinator.activateForeground()
             } catch (_: Exception) {
             }
@@ -4371,6 +4374,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         abandonActiveOverviewScrub()
         // Spec 5.3: tab/workspace/selection changes end popup ownership.
         closeExtensionPopup(ExtensionPopupGuard.OUTCOME_POPUP_CLOSED)
+        coordinator.ensureLiveForegroundSession()
         rememberWorkspaceSelectionRam()
         if (resolveCurrentSplitLayout() == null) {
             attachSession(coordinator.activeTabOrNull()?.session)
@@ -6410,6 +6414,14 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             action()
         }
 
+        fun replaceSheet(action: () -> Unit) {
+            if (!isSettingsActive()) return
+            suppressSettingsRestoreOnNextStop = true
+            activeSettingsRouteState = null
+            restoreSettingsRouteOnResume = null
+            action()
+        }
+
         sheet = createSurfaceSheet(workspace.theme, workspace.isPrivate, onDismissed = {
             if (activeNavigationToken === token) activeNavigationToken = null
             if (!savingTransientState && restoreSettingsRouteOnResume == null) {
@@ -6838,7 +6850,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             residentPoolSummary = poolSummary,
                             onBack = { navigateBack() },
                             onOpenWorkspaces = {
-                                command {
+                                replaceSheet {
                                     openWorkspaceManager(
                                         create = false,
                                         returnToOverview = false,
@@ -7187,9 +7199,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     SettingsRoute.ClearBrowsingData -> {
                         var selected by remember { mutableStateOf<Set<BrowsingDataPurge.Category>>(emptySet()) }
                         var scope by remember { mutableStateOf(BrowsingDataPurge.Scope.ACTIVE_WORKSPACE) }
+                        var closeOpenTabs by remember { mutableStateOf(false) }
                         val capability by coordinator.purgeCapability.collectAsState()
                         val supported = BrowsingDataPurge.isSelectionCommittable(
-                            BrowsingDataPurge.Selection(selected, scope),
+                            BrowsingDataPurge.Selection(selected, scope, closeOpenTabs),
                             capability.privateWorkspaceOpen,
                             capability.privateGlobalVerified,
                         )
@@ -7212,6 +7225,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                     scope = nextScope
                                 },
                                 capability = capability,
+                                closeOpenTabs = closeOpenTabs,
+                                onCloseOpenTabsChange = { closeOpenTabs = it },
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -7225,7 +7240,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                 }
                                 Button(
                                     onClick = {
-                                        route = SettingsRoute.ClearBrowsingDataConfirm(selected, scope)
+                                        route = SettingsRoute.ClearBrowsingDataConfirm(selected, scope, closeOpenTabs)
                                     },
                                     enabled = supported,
                                     modifier = Modifier.heightIn(min = 48.dp),
@@ -7238,7 +7253,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
                     is SettingsRoute.ClearBrowsingDataConfirm -> {
                         val effects = BrowsingDataPurge.confirmationEffects(
-                            BrowsingDataPurge.Selection(currentRoute.categories, currentRoute.scope),
+                            BrowsingDataPurge.Selection(currentRoute.categories, currentRoute.scope, currentRoute.closeOpenTabs),
                             workspace.name,
                         )
                         Column(
@@ -7272,7 +7287,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                     label = getString(R.string.clear_browsing_data_clear),
                                     onClick = {
                                         val operation = runCatching {
-                                            coordinator.confirmBrowsingDataPurge(currentRoute.categories, currentRoute.scope)
+                                            coordinator.confirmBrowsingDataPurge(
+                                                currentRoute.categories,
+                                                currentRoute.scope,
+                                                currentRoute.closeOpenTabs,
+                                            )
                                         }.getOrNull() ?: return@ExpressiveDestructivePill
                                         sheet.dismissNow()
                                         runBrowsingDataPurge(operation)
@@ -10429,6 +10448,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         if ((hasPrivateRow || startCreatingPrivate) && !updateSecureFlag(forceSecure = true)) return
         lateinit var sheet: WorkspaceSheet
         val managerToken = Any()
+        var sheetCommitted = false
         fun currentManager(): Boolean = activeNavigationToken === managerToken && browserActionsReady() &&
             !savingTransientState && !supportFragmentManager.isStateSaved && !isFinishing && !isDestroyed &&
             lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
@@ -10444,7 +10464,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 if (activeNavigationToken === managerToken) activeNavigationToken = null
                 updateSecureFlag()
                 val returnEpoch = sheetRequestEpoch
-                if ((returnToOverview || returnToSettings) && !replacingNavigationSurface && !savingTransientState && !isFinishing && !isDestroyed && !supportFragmentManager.isStateSaved &&
+                if (sheetCommitted && (returnToOverview || returnToSettings) && !replacingNavigationSurface && !savingTransientState && !isFinishing && !isDestroyed && !supportFragmentManager.isStateSaved &&
                     lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) window.decorView.post {
                     if (sheetRequestEpoch == returnEpoch && (visibleSheet() == null || visibleSheet() === sheet) && compactModalDepth == 0) {
                         if (returnToSettings) showBrowserSettings(initialRoute = returnSettingsRoute) else onTabsClick()
@@ -10596,7 +10616,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 }
             },
         )
-        showSingleSheet(sheet, "WorkspacesSheet", navigationToken = managerToken)
+        showSingleSheet(
+            sheet,
+            "WorkspacesSheet",
+            navigationToken = managerToken,
+            onCommitted = { sheetCommitted = true },
+        )
     }
 
     override fun onPageScroll(session: GeckoSession, workspaceId: java.util.UUID, tabId: java.util.UUID, generation: Long, y: Int) {
@@ -10695,6 +10720,17 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         try {
             refreshRecoveryUi()
         } catch (_: Exception) {
+        }
+    }
+
+    override fun onSessionRecovered() {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || !browserActionsReady()) return@runOnUiThread
+            try {
+                attachActiveSession()
+                refreshToolbar()
+            } catch (_: Exception) {
+            }
         }
     }
 }

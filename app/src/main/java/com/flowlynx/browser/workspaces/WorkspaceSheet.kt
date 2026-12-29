@@ -107,7 +107,13 @@ class WorkspaceSheet(
                 window?.decorView?.post { if (isAdded) applyBars(window) }
             }
         }
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val hasPrivateSurface = startCreatingPrivate || workspaces.any { it.isPrivate }
+        if (hasPrivateSurface) {
+            dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        dialog.setCanceledOnTouchOutside(false)
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         applyBars(dialog.window)
         return dialog
@@ -171,6 +177,15 @@ class WorkspaceSheet(
         var menu by remember { mutableStateOf<UUID?>(null) }
         var error by remember { mutableStateOf<String?>(null) }
         @Suppress("UNUSED_VARIABLE") val observed = revision
+        val needsSecureWindow = startCreatingPrivate || privateDraft || workspaces.any { it.isPrivate }
+        LaunchedEffect(needsSecureWindow) {
+            val win = dialog?.window ?: return@LaunchedEffect
+            if (needsSecureWindow) {
+                win.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                win.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
         fun cancelEditor() { if (directStart) dismiss() else editing = false }
         BackHandler(editing || confirm != null) { if (confirm != null) confirm = null else cancelEditor() }
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {

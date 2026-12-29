@@ -50,6 +50,8 @@ fun ClearBrowsingDataRow(
     onSelectionChange: (Set<BrowsingDataPurge.Category>, BrowsingDataPurge.Scope) -> Unit,
     modifier: Modifier = Modifier,
     capability: BrowsingDataPurge.CapabilityState = BrowsingDataPurge.CapabilityState(false, false),
+    closeOpenTabs: Boolean = false,
+    onCloseOpenTabsChange: (Boolean) -> Unit = {},
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -126,6 +128,61 @@ fun ClearBrowsingDataRow(
                     }
                 }
             }
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .toggleable(
+                        value = closeOpenTabs,
+                        role = Role.Checkbox,
+                        onValueChange = onCloseOpenTabsChange,
+                    ),
+                shape = RoundedCornerShape(20.dp),
+                color = if (closeOpenTabs) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLow
+                },
+                contentColor = if (closeOpenTabs) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (closeOpenTabs) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Checkbox(checked = closeOpenTabs, onCheckedChange = null)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Close open tabs",
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = if (closeOpenTabs) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                        )
+                        Text(
+                            text = "Also close all currently open tabs",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (closeOpenTabs) {
+                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                }
+            }
         }
 
         ExpressiveSectionLabel("Scope")
@@ -180,10 +237,65 @@ fun ClearBrowsingDataRow(
                     }
                 }
             }
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .toggleable(
+                        value = closeOpenTabs,
+                        role = Role.Checkbox,
+                        onValueChange = onCloseOpenTabsChange,
+                    ),
+                shape = RoundedCornerShape(20.dp),
+                color = if (closeOpenTabs) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLow
+                },
+                contentColor = if (closeOpenTabs) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (closeOpenTabs) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Checkbox(checked = closeOpenTabs, onCheckedChange = null)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Close open tabs",
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = if (closeOpenTabs) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                        )
+                        Text(
+                            text = "Also close all currently open tabs",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (closeOpenTabs) {
+                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                }
+            }
         }
 
         val support = BrowsingDataPurge.supportFor(
-            BrowsingDataPurge.Selection(selected, scope),
+            BrowsingDataPurge.Selection(selected, scope, closeOpenTabs),
             capability.privateWorkspaceOpen,
             capability.privateGlobalVerified,
         )
@@ -204,7 +316,7 @@ fun ClearBrowsingDataRow(
         }
 
         val effects = BrowsingDataPurge.confirmationEffects(
-            BrowsingDataPurge.Selection(selected, scope),
+            BrowsingDataPurge.Selection(selected, scope, closeOpenTabs),
             activeWorkspaceName,
         )
         ExpressiveTonalCard(cornerRadius = 20.dp) {
@@ -227,7 +339,7 @@ fun categoryLabel(category: BrowsingDataPurge.Category): String = when (category
 /** One-line scope note per category (mirrors the engine capability matrix). */
 fun categorySummary(category: BrowsingDataPurge.Category, scope: BrowsingDataPurge.Scope): String =
     when (category) {
-        BrowsingDataPurge.Category.HISTORY -> "Page history and saved restore state"
+        BrowsingDataPurge.Category.HISTORY -> "Page history and back-forward stacks (keeps open tabs)"
         BrowsingDataPurge.Category.COOKIES_SITE_DATA -> if (scope == BrowsingDataPurge.Scope.ACTIVE_WORKSPACE) {
             "Workspace clearing is unavailable on this engine"
         } else {

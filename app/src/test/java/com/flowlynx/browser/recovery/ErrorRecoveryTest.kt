@@ -191,4 +191,77 @@ class ErrorRecoveryTest {
             com.flowlynx.browser.storage.SafeNavigationUrl.produce(ErrorRecovery.OFFLINE_PAGE_URL),
         )
     }
+
+    // --- OS Low Memory Killer (ContentDelegate.onKill) recovery ---
+
+    @Test
+    fun killRetire_standardTabPreservesCheckpointAndSafeFallback() {
+        val retired = ErrorRecovery.prepareKillRetire(
+            tabId = "tab-std",
+            generation = 4L,
+            currentUrl = "https://example.com/article?token=secret#top",
+            fallbackUrl = "",
+            isPrivate = false,
+            hasCheckpoint = true,
+        )
+        assertEquals("tab-std", retired.tabId)
+        assertEquals(5L, retired.newGeneration)
+        assertEquals("https://example.com/article", retired.safeFallbackUrl)
+        assertTrue(retired.preserveCheckpoint)
+        assertEquals(RecoveryQuality.CHECKPOINT, retired.recoveryQuality)
+    }
+
+    @Test
+    fun killRetire_privateTabNeverPreservesDiskCheckpoint() {
+        val retired = ErrorRecovery.prepareKillRetire(
+            tabId = "tab-priv",
+            generation = 2L,
+            currentUrl = "https://example.com/private?q=1",
+            fallbackUrl = "",
+            isPrivate = true,
+            hasCheckpoint = true,
+        )
+        assertEquals(3L, retired.newGeneration)
+        assertEquals("https://example.com/private", retired.safeFallbackUrl)
+        assertFalse(retired.preserveCheckpoint)
+        assertEquals(RecoveryQuality.RELOAD_ONLY, retired.recoveryQuality)
+    }
+
+    @Test
+    fun killAutoRecover_reopensForegroundOnlyWhenSafeOrCheckpointed() {
+        assertTrue(
+            ErrorRecovery.shouldAutoRecoverKilledSession(
+                isForeground = true,
+                isPendingDeleteOrDismiss = false,
+                hasSafeDestination = true,
+                preserveCheckpoint = false,
+            ),
+        )
+        assertTrue(
+            ErrorRecovery.shouldAutoRecoverKilledSession(
+                isForeground = true,
+                isPendingDeleteOrDismiss = false,
+                hasSafeDestination = false,
+                preserveCheckpoint = true,
+            ),
+        )
+        // Background tabs stay suspended (zero wasted RAM) until selected.
+        assertFalse(
+            ErrorRecovery.shouldAutoRecoverKilledSession(
+                isForeground = false,
+                isPendingDeleteOrDismiss = false,
+                hasSafeDestination = true,
+                preserveCheckpoint = true,
+            ),
+        )
+        // Pending-delete tabs never auto-revive.
+        assertFalse(
+            ErrorRecovery.shouldAutoRecoverKilledSession(
+                isForeground = true,
+                isPendingDeleteOrDismiss = true,
+                hasSafeDestination = true,
+                preserveCheckpoint = true,
+            ),
+        )
+    }
 }

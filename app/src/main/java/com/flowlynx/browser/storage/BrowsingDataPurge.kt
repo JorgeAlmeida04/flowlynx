@@ -30,6 +30,7 @@ object BrowsingDataPurge {
     data class Selection(
         val categories: Set<Category>,
         val scope: Scope,
+        val closeOpenTabs: Boolean = false,
     )
 
     /** Durable marker scope key: one workspace id, or [ALL_SCOPE_KEY] for global. */
@@ -49,6 +50,7 @@ object BrowsingDataPurge {
     const val HISTORY_BIT: Int = 1
     const val COOKIES_BIT: Int = 2
     const val CACHE_BIT: Int = 4
+    const val CLOSE_TABS_BIT: Int = 8
 
     /** Explicit FR-19 style blocker code when nothing is selected. */
     const val BLOCKED_NO_CATEGORY: String = "no-category"
@@ -71,10 +73,14 @@ object BrowsingDataPurge {
     }
 
     /** Operation identity and private targets remain in RAM; caller sets are defensively copied. */
-    class ConfirmedPurge(categories: Set<Category>, val target: Target) {
+    class ConfirmedPurge(
+        categories: Set<Category>,
+        val target: Target,
+        val closeOpenTabs: Boolean = false,
+    ) {
         val categories: Set<Category> = java.util.Collections.unmodifiableSet(categories.toSet())
         val scope: Scope get() = if (target is Target.All) Scope.ALL_WORKSPACES else Scope.ACTIVE_WORKSPACE
-        val selection: Selection get() = Selection(categories, scope)
+        val selection: Selection get() = Selection(categories, scope, closeOpenTabs)
     }
 
     fun supportFor(
@@ -82,7 +88,7 @@ object BrowsingDataPurge {
         privateWorkspaceOpen: Boolean = false,
         privateGlobalVerified: Boolean = false,
     ): Support = when {
-        selection.categories.isEmpty() -> Support.Blocked(BLOCKED_NO_CATEGORY)
+        selection.categories.isEmpty() && !selection.closeOpenTabs -> Support.Blocked(BLOCKED_NO_CATEGORY)
         selection.scope == Scope.ACTIVE_WORKSPACE && Category.COOKIES_SITE_DATA in selection.categories ->
             Support.Blocked(BLOCKED_WORKSPACE_COOKIES)
         selection.scope == Scope.ACTIVE_WORKSPACE && Category.CACHE in selection.categories ->
@@ -129,9 +135,28 @@ object BrowsingDataPurge {
     /** The void workspace request clears the whole context: no finer isolation exists. */
     fun workspaceEngineClearsFullContext(): Boolean = true
 
-    /** History clears durable safe URLs plus checkpoint/temp/fallback artifacts. */
+    /** History clears back-forward session history and saved checkpoint artifacts. */
     fun shouldClearHistoryUrls(categories: Set<Category>): Boolean =
         Category.HISTORY in categories
+
+    /**
+     * Live open tabs are preserved during Clear History unless the user
+     * explicitly opts in to closing open tabs.
+     */
+    fun shouldCloseOpenTabs(closeOpenTabs: Boolean): Boolean = closeOpenTabs
+
+    /**
+     * Durable tab URLs in Room are cleared only when open tabs are actually
+     * being closed/wiped; clearing History alone keeps open tabs intact while
+     * deleting back-forward history and checkpoints.
+     */
+    fun shouldClearDurableTabUrls(categories: Set<Category>, closeOpenTabs: Boolean): Boolean =
+        closeOpenTabs
+
+    fun markerBitsFor(categories: Set<Category>, closeOpenTabs: Boolean): Int =
+        categoriesToBits(categories) or if (closeOpenTabs) CLOSE_TABS_BIT else 0
+
+    fun hasCloseOpenTabsBit(bits: Int): Boolean = (bits and CLOSE_TABS_BIT) != 0
 
     /** Cookies/site data clears permission overrides plus partition (engine) storage. */
     fun shouldClearSiteData(categories: Set<Category>): Boolean =
@@ -227,13 +252,22 @@ object BrowsingDataPurge {
         val lines = ArrayList<String>()
         lines.add(scopeLabel)
         if (Category.HISTORY in selection.categories) {
-            lines.add("Clears page history and saved restore state")
+            lines.add(
+                if (selection.closeOpenTabs) {
+                    "Clears page history and saved restore state"
+                } else {
+                    "Clears page history and back-forward stacks (open tabs stay open)"
+                },
+            )
         }
         if (Category.COOKIES_SITE_DATA in selection.categories) {
             lines.add("Clears cookies, site storage and permissions")
         }
         if (Category.CACHE in selection.categories) {
             lines.add("Clears cached files and tab previews")
+        }
+        if (selection.closeOpenTabs) {
+            lines.add("Closes open tabs in the selected scope")
         }
         lines.add("Workspace names and order are kept")
         return lines
