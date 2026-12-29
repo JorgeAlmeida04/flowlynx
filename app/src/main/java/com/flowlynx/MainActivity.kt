@@ -6480,6 +6480,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     }
 
                     SettingsRoute.Appearance -> {
+                        var liveWorkspaceTheme by remember(workspace.id) { mutableStateOf(workspace.theme) }
                         com.flowlynx.browser.settings.AppearanceSettingsPage(
                             isPrivate = workspace.isPrivate,
                             prefsAvailable = prefs != null,
@@ -6487,6 +6488,18 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             extraExpressiveRadii = composeExtraExpressiveRadii,
                             appIconVariant = storedAppIconVariant,
                             appIconDark = storedAppIconDark,
+                            activeWorkspaceName = workspace.name,
+                            activeWorkspaceIcon = workspace.emoji,
+                            activeWorkspaceTheme = liveWorkspaceTheme,
+                            onWorkspaceThemeChange = { nextTheme ->
+                                val safe = com.flowlynx.browser.workspaces.WorkspaceTheme.sanitizeTheme(nextTheme)
+                                if (!workspace.isPrivate && coordinator.workspaces.any { it.id == workspace.id }) {
+                                    coordinator.renameWorkspace(workspace.id, workspace.name, workspace.emoji, safe)
+                                    liveWorkspaceTheme = safe
+                                    updateWorkspaceChromeTheme(safe, isPrivate = false)
+                                    refreshToolbar()
+                                }
+                            },
                             onBack = { navigateBack() },
                             onThemeModeChange = mode@{ nextMode ->
                                 val activePrefs = prefs ?: return@mode

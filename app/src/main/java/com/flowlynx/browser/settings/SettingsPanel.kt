@@ -667,7 +667,8 @@ private fun SettingsHubCategoryRow(
     }
 }
 
-/** Category sub-page: Appearance (Theme mode, Extra-Expressive radii, App icon). */
+/** Category sub-page: Appearance (Theme mode, Active Workspace 3-Color Palette, Extra-Expressive radii, App icon). */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppearanceSettingsPage(
     isPrivate: Boolean,
@@ -680,6 +681,10 @@ fun AppearanceSettingsPage(
     onThemeModeChange: (String) -> Unit,
     onExtraExpressiveRadiiChange: (Boolean) -> Unit,
     onAppIconChange: (variant: String, dark: Boolean) -> Unit,
+    activeWorkspaceName: String = "",
+    activeWorkspaceIcon: String = "",
+    activeWorkspaceTheme: String = com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
+    onWorkspaceThemeChange: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val themeModeOptions = listOf(
@@ -687,6 +692,11 @@ fun AppearanceSettingsPage(
         AppPreferences.THEME_MODE_LIGHT to stringResource(R.string.setting_theme_light),
         AppPreferences.THEME_MODE_DARK to stringResource(R.string.setting_theme_dark),
     )
+    val darkPreview = com.flowlynx.ui.theme.resolveDarkTheme(
+        themeMode,
+        androidx.compose.foundation.isSystemInDarkTheme(),
+    )
+    var showHctStudio by remember { mutableStateOf(false) }
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -699,6 +709,76 @@ fun AppearanceSettingsPage(
             backContentDescription = "Back to Settings",
             backTestTag = "settings-back-button",
         )
+        if (!isPrivate && onWorkspaceThemeChange != null) {
+            ExpressiveTonalCard(
+                modifier = Modifier.testTag("settings-card-workspace-palette"),
+                cornerRadius = 26.dp,
+                verticalSpacing = 12.dp,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Workspace palette",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = activeWorkspaceName.ifBlank { "Active workspace" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = com.flowlynx.browser.workspaces.WorkspaceTheme.presetLabel(activeWorkspaceTheme)
+                            ?: if (com.flowlynx.browser.workspaces.WorkspaceTheme.isTriColor(activeWorkspaceTheme)) "Custom 3-color" else "Custom",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    com.flowlynx.browser.workspaces.WorkspaceTheme.PRESETS.forEachIndexed { index, preset ->
+                        val picked = com.flowlynx.browser.workspaces.WorkspaceTheme.sanitizeTheme(activeWorkspaceTheme) == preset
+                        val label = com.flowlynx.browser.workspaces.WorkspaceTheme.presetLabel(preset)
+                            ?: com.flowlynx.browser.workspaces.WorkspaceTheme.PRESET_LABELS.getOrElse(index) { preset }
+                        com.flowlynx.browser.workspaces.TriColorPresetSwatch(
+                            preset = preset,
+                            label = label,
+                            selected = picked,
+                            darkTheme = darkPreview,
+                            onClick = { onWorkspaceThemeChange(preset) },
+                            modifier = Modifier.testTag("settings-palette-$preset"),
+                            size = 46.dp,
+                        )
+                    }
+                }
+                androidx.compose.material3.TextButton(
+                    onClick = { showHctStudio = !showHctStudio },
+                    modifier = Modifier.testTag("settings-toggle-hct-studio"),
+                ) {
+                    Icon(FlowlynxIcons.Palette, contentDescription = null, modifier = Modifier.size(16.dp))
+                    androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
+                    Text(if (showHctStudio) "Hide 3-color HCT studio" else "Customize 3 colors (HCT)")
+                }
+                if (showHctStudio) {
+                    com.flowlynx.browser.workspaces.HctTriColorPickerCard(
+                        currentTheme = activeWorkspaceTheme,
+                        workspaceName = activeWorkspaceName,
+                        workspaceIconToken = activeWorkspaceIcon,
+                        initialDarkPreview = darkPreview,
+                        extraExpressiveRadii = extraExpressiveRadii,
+                        onThemeChanged = onWorkspaceThemeChange,
+                    )
+                }
+            }
+        }
         ExpressiveTonalCard(
             modifier = Modifier.testTag("settings-card-appearance"),
             cornerRadius = 26.dp,
