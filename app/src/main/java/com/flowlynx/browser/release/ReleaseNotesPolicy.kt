@@ -7,8 +7,8 @@ package com.flowlynx.browser.release
  */
 object ReleaseNotesPolicy {
 
-    const val LATEST_VERSION_NAME = "1.4.0"
-    const val LATEST_VERSION_CODE = 5
+    const val LATEST_VERSION_NAME = "1.5.0"
+    const val LATEST_VERSION_CODE = 6
 
     data class ReleaseEntry(
         val versionName: String,
@@ -19,6 +19,23 @@ object ReleaseNotesPolicy {
     )
 
     fun entries(isPlayStoreInstall: Boolean): List<ReleaseEntry> = listOf(
+        ReleaseEntry(
+            versionName = "1.5.0",
+            versionCode = 6,
+            headline = "Low-RAM Stability, Extensions Overhaul & Global Text Zoom",
+            highlights = buildList {
+                add("Automatic recovery from OS low-memory kills (ContentDelegate.onKill) so foreground tabs never stick on a black screen on 4GB devices")
+                add("Fixed Settings -> Tabs & Workspaces -> Workspaces opening cleanly on the first tap without bouncing back")
+                add("Clear History now wipes browsing history and back-forward stacks while keeping live open tabs intact, plus a new unchecked-by-default Close open tabs option")
+                add("Extensions overhaul: working Open button with active-tab sync, browser.tabs.create support, private popup isolation, options-page fallback, and a new in-sheet Store detail drawer")
+                add("Polished Tab Manager with a cleaner header and compact drag-to-workspace pill, movable and dismissible floating media chip, and auto-shrinking nav bubble on YouTube Shorts")
+                add("Global Text scale (Zoom) from 80% to 150% in both the 3-dot Page Menu and Settings -> Appearance")
+                if (!isPlayStoreInstall) {
+                    add("Direct in-app ABI-matched APK updater with live progress and SHA-256 verification against SHA256SUMS.txt in About (automatic GitHub update checks stay optional)")
+                }
+            },
+            hasMediaSettingsShortcut = true,
+        ),
         ReleaseEntry(
             versionName = "1.4.0",
             versionCode = 5,

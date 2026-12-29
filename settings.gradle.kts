@@ -26,5 +26,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "flowlynx"
-include(":app")
+include(":app", ":direct-updater")
  

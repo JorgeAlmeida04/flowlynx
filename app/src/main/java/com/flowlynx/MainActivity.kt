@@ -2386,7 +2386,14 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             is com.flowlynx.browser.release.UpgradeBannerPolicy.BubblePillModel.UpdateAvailable -> {
                                 dismissedUpdateTagThisSession = pill.latestTag
                                 refreshUpgradeBubblePill()
-                                if (browserActionsReady() &&
+                                if (com.flowlynx.browser.release.DirectUpdateBridge.isEnabledForContext(this@MainActivity)) {
+                                    showBrowserSettings(
+                                        initialRoute = SettingsRoute.About(
+                                            expandWhatsNew = false,
+                                            openedFromUpgradePill = true,
+                                        ),
+                                    )
+                                } else if (browserActionsReady() &&
                                     coordinator.openUrlInNewTab(pill.releaseUrl, inBackground = false, openInPrivate = false) != null
                                 ) {
                                     attachActiveSession()
@@ -2420,9 +2427,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         "1.0"
     }
 
+    private var directUpdateDownloadJob: kotlinx.coroutines.Job? = null
+
     private fun triggerUpdateCheck(manual: Boolean) {
         if (isPlayStoreBuild) return
         if (updateCheckJob?.isActive == true) return
+        if (directUpdateDownloadJob?.isActive == true) return
         if (manual) {
             settingsUpdateStatusState = com.flowlynx.browser.settings.SettingsUpdateStatus.Checking
         }
@@ -2436,11 +2446,21 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             settingsUpdateStatusState = when (result) {
                 is com.flowlynx.browser.release.UpdateCheckPolicy.UpdateCheckResult.UpToDate ->
                     com.flowlynx.browser.settings.SettingsUpdateStatus.UpToDate(result.latestTag)
-                is com.flowlynx.browser.release.UpdateCheckPolicy.UpdateCheckResult.UpdateAvailable ->
+                is com.flowlynx.browser.release.UpdateCheckPolicy.UpdateCheckResult.UpdateAvailable -> {
+                    val directPkg = if (com.flowlynx.browser.release.DirectUpdateBridge.isEnabledForContext(this@MainActivity)) {
+                        com.flowlynx.browser.release.UpdateCheckPolicy.selectDirectUpdatePackage(
+                            assets = result.assets,
+                            supportedAbis = android.os.Build.SUPPORTED_ABIS.toList(),
+                        )
+                    } else {
+                        null
+                    }
                     com.flowlynx.browser.settings.SettingsUpdateStatus.UpdateAvailable(
                         latestTag = result.latestTag,
                         releaseUrl = result.releaseUrl,
+                        directPackage = directPkg,
                     )
+                }
                 com.flowlynx.browser.release.UpdateCheckPolicy.UpdateCheckResult.Failed ->
                     if (manual) {
                         com.flowlynx.browser.settings.SettingsUpdateStatus.Failed
@@ -2449,6 +2469,106 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     }
             }
             refreshUpgradeBubblePill()
+        }
+    }
+
+    private fun startDirectUpdateDownload(
+        latestTag: String,
+        pkg: com.flowlynx.browser.release.UpdateCheckPolicy.DirectUpdatePackage,
+    ) {
+        if (!com.flowlynx.browser.release.DirectUpdateBridge.isEnabledForContext(this)) return
+        if (directUpdateDownloadJob?.isActive == true) return
+        val fallbackReleaseUrl = (settingsUpdateStatusState as? com.flowlynx.browser.settings.SettingsUpdateStatus.UpdateAvailable)?.releaseUrl
+            ?: com.flowlynx.browser.release.UpdateCheckPolicy.GITHUB_RELEASES_PAGE_URL
+        fun formatMb(bytes: Long): String =
+            if (bytes > 0L) String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0)) else "…"
+        settingsUpdateStatusState = com.flowlynx.browser.settings.SettingsUpdateStatus.Downloading(
+            latestTag = latestTag,
+            progressPercent = 0,
+            downloadedMb = "0.0 MB",
+            totalMb = formatMb(pkg.apkAsset.sizeBytes),
+        )
+        directUpdateDownloadJob = lifecycleScope.launch {
+            val outcome = try {
+                com.flowlynx.browser.release.DirectUpdateDownloader.downloadAndVerify(
+                    context = applicationContext,
+                    pkg = pkg,
+                    onProgress = { downloaded, total ->
+                        val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                settingsUpdateStatusState = com.flowlynx.browser.settings.SettingsUpdateStatus.Downloading(
+                                    latestTag = latestTag,
+                                    progressPercent = pct,
+                                    downloadedMb = formatMb(downloaded),
+                                    totalMb = formatMb(total),
+                                )
+                            }
+                        }
+                    },
+                    onVerifying = {
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                settingsUpdateStatusState = com.flowlynx.browser.settings.SettingsUpdateStatus.Verifying(latestTag)
+                            }
+                        }
+                    },
+                )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                settingsUpdateStatusState = com.flowlynx.browser.settings.SettingsUpdateStatus.UpdateAvailable(
+                    latestTag = latestTag,
+                    releaseUrl = fallbackReleaseUrl,
+                    directPackage = pkg,
+                )
+                throw ce
+            }
+            if (isFinishing || isDestroyed) return@launch
+            when (outcome) {
+                is com.flowlynx.browser.release.DirectUpdateDownloader.DownloadOutcome.Verified -> {
+                    val canInstall = com.flowlynx.browser.release.DirectUpdateBridge.canRequestPackageInstalls(this@MainActivity)
+                    settingsUpdateStatusState = com.flowlynx.browser.settings.SettingsUpdateStatus.ReadyToInstall(
+                        latestTag = latestTag,
+                        apkPath = outcome.apkFile.absolutePath,
+                        needsInstallPermission = !canInstall,
+                    )
+                    if (canInstall) {
+                        launchReadyUpdateInstall(outcome.apkFile.absolutePath)
+                    }
+                }
+                is com.flowlynx.browser.release.DirectUpdateDownloader.DownloadOutcome.Failed -> {
+                    settingsUpdateStatusState = com.flowlynx.browser.settings.SettingsUpdateStatus.InstallError(
+                        latestTag = latestTag,
+                        message = outcome.message,
+                        releaseUrl = fallbackReleaseUrl,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun cancelDirectUpdateDownload() {
+        directUpdateDownloadJob?.cancel()
+        directUpdateDownloadJob = null
+    }
+
+    private fun launchReadyUpdateInstall(apkPath: String) {
+        if (!com.flowlynx.browser.release.DirectUpdateBridge.isEnabledForContext(this)) return
+        val file = java.io.File(apkPath)
+        if (!file.isFile) {
+            toastShort("Update file missing. Please download again.")
+            triggerUpdateCheck(manual = true)
+            return
+        }
+        if (!com.flowlynx.browser.release.DirectUpdateBridge.canRequestPackageInstalls(this)) {
+            val permIntent = com.flowlynx.browser.release.DirectUpdateBridge.createInstallPermissionSettingsIntent(this)
+            if (permIntent != null) {
+                runCatching { startActivity(permIntent) }
+            }
+            return
+        }
+        val installIntent = com.flowlynx.browser.release.DirectUpdateBridge.createInstallApkIntent(this, file)
+        if (installIntent != null) {
+            runCatching { startActivity(installIntent) }
         }
     }
     private var wasInPictureInPictureMode: Boolean = false
@@ -3751,6 +3871,18 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         refreshActiveMediaChip()
         refreshUpgradeBubblePill()
         maybeScheduleAutoUpdateCheck()
+        // Refresh ReadyToInstall permission state when returning from OS Install Unknown Apps settings.
+        val ready = settingsUpdateStatusState as? com.flowlynx.browser.settings.SettingsUpdateStatus.ReadyToInstall
+        if (ready != null) {
+            val canInstall = com.flowlynx.browser.release.DirectUpdateBridge.canRequestPackageInstalls(this)
+            if (ready.needsInstallPermission && canInstall) {
+                settingsUpdateStatusState = ready.copy(needsInstallPermission = false)
+            }
+        } else if (directUpdateDownloadJob?.isActive != true) {
+            lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                com.flowlynx.browser.release.DirectUpdateBridge.sweepStaleUpdates(applicationContext)
+            }
+        }
         suppressSettingsRestoreOnNextStop = false
         val pendingSettingsRoute = restoreSettingsRouteOnResume
         if (pendingSettingsRoute != null && browserActionsReady() && visibleSheet() == null) {
@@ -6775,6 +6907,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                     }
                                 }
                             },
+                            onDownloadDirectUpdate = { tag, pkg ->
+                                startDirectUpdateDownload(tag, pkg)
+                            },
+                            onCancelDirectUpdate = { cancelDirectUpdateDownload() },
+                            onInstallReadyUpdate = { apkPath -> launchReadyUpdateInstall(apkPath) },
+                            directUpdaterEnabled = com.flowlynx.browser.release.DirectUpdateBridge.isEnabledForContext(this@MainActivity),
                             onOpenUrl = { url ->
                                 command {
                                     if (coordinator.openUrlInNewTab(url, inBackground = false, openInPrivate = false) != null) {

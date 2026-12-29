@@ -205,7 +205,28 @@ sealed interface SettingsUpdateStatus {
     data object Idle : SettingsUpdateStatus
     data object Checking : SettingsUpdateStatus
     data class UpToDate(val latestTag: String) : SettingsUpdateStatus
-    data class UpdateAvailable(val latestTag: String, val releaseUrl: String) : SettingsUpdateStatus
+    data class UpdateAvailable(
+        val latestTag: String,
+        val releaseUrl: String,
+        val directPackage: com.flowlynx.browser.release.UpdateCheckPolicy.DirectUpdatePackage? = null,
+    ) : SettingsUpdateStatus
+    data class Downloading(
+        val latestTag: String,
+        val progressPercent: Int,
+        val downloadedMb: String,
+        val totalMb: String,
+    ) : SettingsUpdateStatus
+    data class Verifying(val latestTag: String) : SettingsUpdateStatus
+    data class ReadyToInstall(
+        val latestTag: String,
+        val apkPath: String,
+        val needsInstallPermission: Boolean,
+    ) : SettingsUpdateStatus
+    data class InstallError(
+        val latestTag: String,
+        val message: String,
+        val releaseUrl: String,
+    ) : SettingsUpdateStatus
     data object Failed : SettingsUpdateStatus
 }
 
@@ -624,6 +645,10 @@ fun AboutFlowlynxSettingsPage(
     onCheckForUpdates: () -> Unit,
     onAutoUpdateCheckChange: (Boolean) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onDownloadDirectUpdate: (String, com.flowlynx.browser.release.UpdateCheckPolicy.DirectUpdatePackage) -> Unit = { _, _ -> },
+    onCancelDirectUpdate: () -> Unit = {},
+    onInstallReadyUpdate: (String) -> Unit = {},
+    directUpdaterEnabled: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var whatsNewExpanded by remember(initialWhatsNewExpanded) {
@@ -825,7 +850,22 @@ fun AboutFlowlynxSettingsPage(
                     is SettingsUpdateStatus.UpToDate ->
                         stringResource(R.string.setting_check_updates_uptodate, "v${appVersion.ifBlank { "1.0" }}")
                     is SettingsUpdateStatus.UpdateAvailable ->
-                        stringResource(R.string.setting_check_updates_available, updateStatus.latestTag)
+                        if (directUpdaterEnabled && updateStatus.directPackage != null) {
+                            "${updateStatus.latestTag} (${updateStatus.directPackage.matchedAbi}) ready for verified in-app install"
+                        } else {
+                            stringResource(R.string.setting_check_updates_available, updateStatus.latestTag)
+                        }
+                    is SettingsUpdateStatus.Downloading ->
+                        "Downloading ${updateStatus.latestTag}: ${updateStatus.downloadedMb} / ${updateStatus.totalMb} (${updateStatus.progressPercent}%)"
+                    is SettingsUpdateStatus.Verifying ->
+                        "Verifying SHA-256 checksum for ${updateStatus.latestTag}…"
+                    is SettingsUpdateStatus.ReadyToInstall ->
+                        if (updateStatus.needsInstallPermission) {
+                            "SHA-256 verified. Allow Install unknown apps for Flowlynx to continue."
+                        } else {
+                            "SHA-256 verified. Tap Install update to upgrade to ${updateStatus.latestTag}."
+                        }
+                    is SettingsUpdateStatus.InstallError -> updateStatus.message
                     SettingsUpdateStatus.Failed -> stringResource(R.string.setting_check_updates_failed)
                 }
                 val updateBadge = when (updateStatus) {
@@ -833,22 +873,135 @@ fun AboutFlowlynxSettingsPage(
                     SettingsUpdateStatus.Checking -> "…"
                     is SettingsUpdateStatus.UpToDate -> "Current"
                     is SettingsUpdateStatus.UpdateAvailable -> updateStatus.latestTag
+                    is SettingsUpdateStatus.Downloading -> "${updateStatus.progressPercent}%"
+                    is SettingsUpdateStatus.Verifying -> "SHA-256"
+                    is SettingsUpdateStatus.ReadyToInstall -> "Verified"
+                    is SettingsUpdateStatus.InstallError -> "Retry"
                     SettingsUpdateStatus.Failed -> "Retry"
                 }
                 ExpressiveActionRow(
                     title = stringResource(R.string.setting_check_updates_title),
                     summary = updateSummary,
                     valueBadge = updateBadge,
-                    enabled = updateStatus !is SettingsUpdateStatus.Checking,
+                    enabled = updateStatus !is SettingsUpdateStatus.Checking &&
+                        updateStatus !is SettingsUpdateStatus.Downloading &&
+                        updateStatus !is SettingsUpdateStatus.Verifying,
                     onClick = {
-                        if (updateStatus is SettingsUpdateStatus.UpdateAvailable) {
-                            onOpenUrl(updateStatus.releaseUrl)
-                        } else {
-                            onCheckForUpdates()
+                        when (updateStatus) {
+                            is SettingsUpdateStatus.UpdateAvailable -> {
+                                val directPkg = updateStatus.directPackage
+                                if (directUpdaterEnabled && directPkg != null) {
+                                    onDownloadDirectUpdate(updateStatus.latestTag, directPkg)
+                                } else {
+                                    onOpenUrl(updateStatus.releaseUrl)
+                                }
+                            }
+                            is SettingsUpdateStatus.ReadyToInstall -> onInstallReadyUpdate(updateStatus.apkPath)
+                            else -> onCheckForUpdates()
                         }
                     },
                     modifier = Modifier.testTag("settings-check-updates-row"),
                 )
+                when (updateStatus) {
+                    is SettingsUpdateStatus.UpdateAvailable -> {
+                        val directPkg = updateStatus.directPackage
+                        if (directUpdaterEnabled && directPkg != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp, bottom = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                androidx.compose.material3.Button(
+                                    onClick = { onDownloadDirectUpdate(updateStatus.latestTag, directPkg) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings-direct-update-download"),
+                                ) {
+                                    Text("Download & install ${updateStatus.latestTag}")
+                                }
+                                androidx.compose.material3.FilledTonalButton(
+                                    onClick = { onOpenUrl(updateStatus.releaseUrl) },
+                                    modifier = Modifier.testTag("settings-direct-update-github"),
+                                ) {
+                                    Text("GitHub")
+                                }
+                            }
+                        }
+                    }
+                    is SettingsUpdateStatus.Downloading -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, bottom = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = { (updateStatus.progressPercent / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings-direct-update-progress"),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                androidx.compose.material3.TextButton(
+                                    onClick = onCancelDirectUpdate,
+                                    modifier = Modifier.testTag("settings-direct-update-cancel"),
+                                ) {
+                                    Text("Cancel download")
+                                }
+                            }
+                        }
+                    }
+                    is SettingsUpdateStatus.Verifying -> {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp)
+                                .testTag("settings-direct-update-verifying"),
+                        )
+                    }
+                    is SettingsUpdateStatus.ReadyToInstall -> {
+                        androidx.compose.material3.Button(
+                            onClick = { onInstallReadyUpdate(updateStatus.apkPath) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                                .testTag("settings-direct-update-install"),
+                        ) {
+                            Text(
+                                if (updateStatus.needsInstallPermission) {
+                                    "Allow install unknown apps"
+                                } else {
+                                    "Install ${updateStatus.latestTag}"
+                                },
+                            )
+                        }
+                    }
+                    is SettingsUpdateStatus.InstallError -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            androidx.compose.material3.FilledTonalButton(
+                                onClick = onCheckForUpdates,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Retry check")
+                            }
+                            androidx.compose.material3.TextButton(
+                                onClick = { onOpenUrl(updateStatus.releaseUrl) },
+                            ) {
+                                Text("Open GitHub")
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
                 ExpressiveCardDivider()
                 ExpressiveSwitchRow(
                     title = stringResource(R.string.setting_auto_update_check_title),

@@ -28,3 +28,4 @@ skills-lock.json
 *.keystore
 *.p12
 *.pk8
+direct-updater/build/
