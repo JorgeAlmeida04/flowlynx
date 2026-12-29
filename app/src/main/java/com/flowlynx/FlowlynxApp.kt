@@ -1897,6 +1897,14 @@ class FlowlynxApp : Application() {
             } catch (_: Exception) {
             }
         }
+        metadataScope.launch {
+            try {
+                appPreferences?.hapticFeedbackEnabled?.collect { value ->
+                    com.flowlynx.browser.input.FlowlynxHaptics.enabled = value
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
 
     /**

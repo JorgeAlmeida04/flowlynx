@@ -2254,6 +2254,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             bubbleMagneticSnap = AppPreferences.resolveBubbleMagneticSnap(raw[AppPreferences.BUBBLE_MAGNETIC_SNAP]),
                             showActiveMediaChip = AppPreferences.resolveShowActiveMediaChip(raw[AppPreferences.SHOW_ACTIVE_MEDIA_CHIP]),
                             pageZoomFactor = AppPreferences.resolvePageZoomFactor(raw[AppPreferences.PAGE_ZOOM_FACTOR]),
+                            hapticFeedbackEnabled = AppPreferences.resolveHapticFeedbackEnabled(raw[AppPreferences.HAPTIC_FEEDBACK_ENABLED]),
                         )
                     } else {
                         null
@@ -6701,6 +6702,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 .collectAsState(initial = AppPreferences.DEFAULT_SHOW_ACTIVE_MEDIA_CHIP)
             val storedPageZoom by (prefs?.pageZoomFactor ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR))
                 .collectAsState(initial = AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR)
+            val storedHapticFeedback by (prefs?.hapticFeedbackEnabled ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_HAPTIC_FEEDBACK_ENABLED))
+                .collectAsState(initial = AppPreferences.DEFAULT_HAPTIC_FEEDBACK_ENABLED)
             var activeTabDesktop by remember(tabId) {
                 mutableStateOf(coordinator.activeTabOrNull()?.desktopSite == true)
             }
@@ -6851,6 +6854,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                             runCatching { p.setBubbleMagneticSnap(importedSettings.bubbleMagneticSnap) }
                                             runCatching { p.setShowActiveMediaChip(importedSettings.showActiveMediaChip) }
                                             runCatching { p.setPageZoomFactor(importedSettings.pageZoomFactor) }
+                                            runCatching { p.setHapticFeedbackEnabled(importedSettings.hapticFeedbackEnabled) }
+                                            com.flowlynx.browser.input.FlowlynxHaptics.enabled = importedSettings.hapticFeedbackEnabled
                                             pageZoomFactorState = importedSettings.pageZoomFactor
                                             coordinator.applyPageZoomFactor(importedSettings.pageZoomFactor)
                                         }
@@ -7063,6 +7068,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             prefsAvailable = prefs != null,
                             autoMorphBubble = autoMorph,
                             bubbleMagneticSnap = magneticSnap,
+                            hapticFeedbackEnabled = storedHapticFeedback,
                             sideRailSummary = sideRailSummary,
                             handleSummary = handleSummary,
                             onBack = { navigateBack() },
@@ -7080,6 +7086,17 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                 lifecycleScope.launch {
                                     try {
                                         prefs?.setBubbleMagneticSnap(checked)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                            onHapticFeedbackChange = { checked ->
+                                com.flowlynx.browser.input.FlowlynxHaptics.enabled = checked
+                                lifecycleScope.launch {
+                                    try {
+                                        prefs?.setHapticFeedbackEnabled(checked)
                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                         throw e
                                     } catch (_: Exception) {

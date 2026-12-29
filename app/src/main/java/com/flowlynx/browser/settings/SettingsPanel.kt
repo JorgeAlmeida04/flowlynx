@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.flowlynx.R
+import com.flowlynx.browser.input.rememberFlowlynxHaptics
 import com.flowlynx.browser.panels.ExpressiveActionRow
 import com.flowlynx.browser.panels.ExpressiveCardDivider
 import com.flowlynx.browser.panels.ExpressiveMonoBadge
@@ -1054,11 +1055,15 @@ private fun SettingsHubCategoryRow(
     iconContainerColor: Color = MaterialTheme.colorScheme.primaryContainer,
     iconContentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
 ) {
+    val haptics = rememberFlowlynxHaptics()
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button) {
+                haptics.tap()
+                onClick()
+            }
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -1313,13 +1318,17 @@ fun AppearanceSettingsPage(
                     }
                     ExpressiveMonoBadge(text = zoomLabel, highlighted = !isDefaultZoom)
                 }
+                val zoomHaptics = rememberFlowlynxHaptics()
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilledTonalButton(
-                        onClick = { onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, -1)) },
+                        onClick = {
+                            zoomHaptics.tick()
+                            onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, -1))
+                        },
                         enabled = canZoomOut,
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
@@ -1335,7 +1344,10 @@ fun AppearanceSettingsPage(
                         )
                     }
                     FilledTonalButton(
-                        onClick = { onPageZoomChange(AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR) },
+                        onClick = {
+                            zoomHaptics.tick()
+                            onPageZoomChange(AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR)
+                        },
                         enabled = prefsAvailable && !isDefaultZoom,
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
@@ -1349,7 +1361,10 @@ fun AppearanceSettingsPage(
                         )
                     }
                     FilledTonalButton(
-                        onClick = { onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, +1)) },
+                        onClick = {
+                            zoomHaptics.tick()
+                            onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, +1))
+                        },
                         enabled = canZoomIn,
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier
@@ -1384,11 +1399,13 @@ fun NavigationControlsSettingsPage(
     prefsAvailable: Boolean,
     autoMorphBubble: Boolean,
     bubbleMagneticSnap: Boolean,
+    hapticFeedbackEnabled: Boolean = AppPreferences.DEFAULT_HAPTIC_FEEDBACK_ENABLED,
     sideRailSummary: String,
     handleSummary: String,
     onBack: () -> Unit,
     onAutoMorphBubbleChange: (Boolean) -> Unit,
     onBubbleMagneticSnapChange: (Boolean) -> Unit,
+    onHapticFeedbackChange: (Boolean) -> Unit = {},
     onOpenSideRailPosition: () -> Unit,
     onOpenHandlePosition: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1409,6 +1426,16 @@ fun NavigationControlsSettingsPage(
             modifier = Modifier.testTag("settings-card-controls"),
             cornerRadius = 26.dp,
         ) {
+            ExpressiveSwitchRow(
+                title = stringResource(R.string.setting_haptic_feedback_title),
+                summary = stringResource(R.string.setting_haptic_feedback_summary),
+                checked = hapticFeedbackEnabled,
+                enabled = prefsAvailable,
+                onCheckedChange = onHapticFeedbackChange,
+                badge = if (hapticFeedbackEnabled) "ON" else "OFF",
+                modifier = Modifier.testTag("settings-haptic-feedback-row"),
+            )
+            ExpressiveCardDivider()
             ExpressiveSwitchRow(
                 title = stringResource(R.string.setting_auto_morph_title),
                 summary = stringResource(R.string.setting_auto_morph_summary),

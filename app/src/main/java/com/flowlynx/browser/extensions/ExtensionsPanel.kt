@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.flowlynx.R
 import com.flowlynx.browser.ime.PrivateKeyboardGuard
+import com.flowlynx.browser.input.rememberFlowlynxHaptics
 import com.flowlynx.browser.panels.ExpressiveCardDivider
 import com.flowlynx.browser.panels.ExpressiveDestructivePill
 import com.flowlynx.browser.panels.ExpressiveMonoBadge
@@ -131,6 +132,7 @@ fun ExtensionsPanel(
     modifier: Modifier = Modifier,
 ) {
     val motionEnabled = rememberOverviewMotionEnabled()
+    val haptics = rememberFlowlynxHaptics()
     var activeTab by remember { mutableStateOf(ExtensionsTab.INSTALLED) }
 
     // RAM-only input drafts.
@@ -235,7 +237,10 @@ fun ExtensionsPanel(
                         label = if (state.items.isEmpty()) "Installed" else "Installed (${state.items.size})",
                         icon = FlowlynxIcons.Extension,
                         selected = activeTab == ExtensionsTab.INSTALLED,
-                        onClick = { activeTab = ExtensionsTab.INSTALLED },
+                        onClick = {
+                            haptics.tick()
+                            activeTab = ExtensionsTab.INSTALLED
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("extensions-tab-installed"),
@@ -244,7 +249,10 @@ fun ExtensionsPanel(
                         label = "Store",
                         icon = FlowlynxIcons.Storefront,
                         selected = activeTab == ExtensionsTab.STORE,
-                        onClick = { activeTab = ExtensionsTab.STORE },
+                        onClick = {
+                            haptics.tick()
+                            activeTab = ExtensionsTab.STORE
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("extensions-tab-store"),
@@ -804,6 +812,7 @@ private fun InstalledExtensionCard(
     val openDesc = stringResource(R.string.extensions_popup_open_desc, item.name)
     val uninstallLabel = stringResource(R.string.extensions_uninstall)
     val contentAlpha = if (!busy) 1f else 0.5f
+    val haptics = rememberFlowlynxHaptics()
 
     ExpressiveTonalCard(
         modifier = Modifier.testTag("extension-card-${item.id}"),
@@ -818,7 +827,10 @@ private fun InstalledExtensionCard(
                     value = item.enabled,
                     enabled = !busy,
                     role = Role.Switch,
-                    onValueChange = onToggleEnabled,
+                    onValueChange = { next ->
+                        haptics.toggle(next)
+                        onToggleEnabled(next)
+                    },
                 )
                 .semantics(mergeDescendants = true) {
                     stateDescription = if (item.enabled) "On" else "Off"
@@ -889,7 +901,10 @@ private fun InstalledExtensionCard(
                     value = item.allowedInPrivateBrowsing,
                     enabled = !busy,
                     role = Role.Switch,
-                    onValueChange = onTogglePrivateBrowsing,
+                    onValueChange = { next ->
+                        haptics.toggle(next)
+                        onTogglePrivateBrowsing(next)
+                    },
                 )
                 .semantics(mergeDescendants = true) {
                     stateDescription = if (item.allowedInPrivateBrowsing) "Allowed" else "Off"
@@ -938,7 +953,10 @@ private fun InstalledExtensionCard(
             // Three-way Open contract: hide completely when neither popup nor options page exists.
             if (item.isOpenable) {
                 FilledTonalButton(
-                    onClick = onOpenPopup,
+                    onClick = {
+                        haptics.tap()
+                        onOpenPopup()
+                    },
                     enabled = item.enabled && !busy,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     modifier = Modifier
@@ -1311,6 +1329,7 @@ private fun StoreExtensionDetailDrawer(
 
             ExpressiveCardDivider()
 
+            val detailHaptics = rememberFlowlynxHaptics()
             // Pinned thumb-height primary action footer (header X, scrim tap, and Back handle dismissal)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1320,7 +1339,10 @@ private fun StoreExtensionDetailDrawer(
                 when {
                     installed == null -> {
                         Button(
-                            onClick = onInstall,
+                            onClick = {
+                                detailHaptics.confirm()
+                                onInstall()
+                            },
                             enabled = !installActive,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1334,7 +1356,10 @@ private fun StoreExtensionDetailDrawer(
                     }
                     canOpen -> {
                         Button(
-                            onClick = onOpen,
+                            onClick = {
+                                detailHaptics.tap()
+                                onOpen()
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)

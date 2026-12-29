@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import com.flowlynx.browser.input.rememberFlowlynxHaptics
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.tabs.TabsSheet
@@ -808,6 +809,7 @@ fun ScopedMenuPanelRow(
     onClick: () -> Unit,
 ) {
     val radii = LocalFlowlynxRadii.current
+    val haptics = rememberFlowlynxHaptics()
     val containerColor = when {
         destructive -> MaterialTheme.colorScheme.errorContainer
         highlighted -> MaterialTheme.colorScheme.primaryContainer
@@ -835,7 +837,10 @@ fun ScopedMenuPanelRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button) {
+                if (destructive) haptics.reject() else haptics.tap()
+                onClick()
+            }
             .semantics { contentDescription = contentDescriptionText },
         shape = RoundedCornerShape(radii.actionRow),
         color = containerColor,
@@ -946,6 +951,7 @@ fun PageScopedMenu(
     onPageZoomChange: (Float) -> Unit = {},
 ) {
     val radii = LocalFlowlynxRadii.current
+    val haptics = rememberFlowlynxHaptics()
     val model = remember(
         hasActiveTab, hasSafeUrl, isPrivate, isPinned, isDesktopSite, historyCount, extensionCount, canReload, canCollapseToBubble,
     ) {
@@ -995,7 +1001,10 @@ fun PageScopedMenu(
             )
             if (isPrivate) PrivateModeBadge()
             Surface(
-                onClick = onCloseMenu,
+                onClick = {
+                    haptics.tap()
+                    onCloseMenu()
+                },
                 modifier = Modifier
                     .size(36.dp)
                     .testTag("page-menu-close")
@@ -1052,12 +1061,30 @@ fun PageScopedMenu(
                                 .testTag("page-quick-${item.id.name.lowercase()}")
                                 .clickable(enabled = item.enabled, role = Role.Button) {
                                     when (item.id) {
-                                        ScopedMenus.PageQuickActionId.NEW_TAB -> onNewTab()
-                                        ScopedMenus.PageQuickActionId.PRIVATE -> onNewPrivateTab()
-                                        ScopedMenus.PageQuickActionId.BUBBLE -> onCollapseToBubble()
-                                        ScopedMenus.PageQuickActionId.RELOAD -> onReload()
-                                        ScopedMenus.PageQuickActionId.PIN -> onTogglePin()
-                                        ScopedMenus.PageQuickActionId.COPY_URL -> onCopyUrl()
+                                        ScopedMenus.PageQuickActionId.NEW_TAB -> {
+                                            haptics.confirm()
+                                            onNewTab()
+                                        }
+                                        ScopedMenus.PageQuickActionId.PRIVATE -> {
+                                            haptics.tap()
+                                            onNewPrivateTab()
+                                        }
+                                        ScopedMenus.PageQuickActionId.BUBBLE -> {
+                                            haptics.tap()
+                                            onCollapseToBubble()
+                                        }
+                                        ScopedMenus.PageQuickActionId.RELOAD -> {
+                                            haptics.tap()
+                                            onReload()
+                                        }
+                                        ScopedMenus.PageQuickActionId.PIN -> {
+                                            haptics.confirm()
+                                            onTogglePin()
+                                        }
+                                        ScopedMenus.PageQuickActionId.COPY_URL -> {
+                                            haptics.confirm()
+                                            onCopyUrl()
+                                        }
                                     }
                                 }
                                 .semantics { contentDescription = item.contentDescription },
@@ -1140,7 +1167,10 @@ fun PageScopedMenu(
                     value = model.desktopSiteChecked,
                     enabled = model.desktopSiteEnabled,
                     role = Role.Switch,
-                    onValueChange = onToggleDesktopSite,
+                    onValueChange = { next ->
+                        haptics.toggle(next)
+                        onToggleDesktopSite(next)
+                    },
                 )
                 .semantics {
                     contentDescription = "Desktop site"
@@ -1233,7 +1263,10 @@ fun PageScopedMenu(
                 )
                 Surface(
                     onClick = {
-                        if (canZoomOut) onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, -1))
+                        if (canZoomOut) {
+                            haptics.tick()
+                            onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, -1))
+                        }
                     },
                     enabled = canZoomOut,
                     modifier = Modifier
@@ -1249,7 +1282,10 @@ fun PageScopedMenu(
                     }
                 }
                 Surface(
-                    onClick = { onPageZoomChange(AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR) },
+                    onClick = {
+                        haptics.tick()
+                        onPageZoomChange(AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR)
+                    },
                     enabled = !isDefaultZoom,
                     modifier = Modifier
                         .height(34.dp)
@@ -1279,7 +1315,10 @@ fun PageScopedMenu(
                 }
                 Surface(
                     onClick = {
-                        if (canZoomIn) onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, +1))
+                        if (canZoomIn) {
+                            haptics.tick()
+                            onPageZoomChange(AppPreferences.stepPageZoomFactor(zoomSanitized, +1))
+                        }
                     },
                     enabled = canZoomIn,
                     modifier = Modifier
@@ -1323,6 +1362,7 @@ fun OverviewScopedMenu(
     hasPendingPrivateHolds: Boolean = false,
 ) {
     val radii = LocalFlowlynxRadii.current
+    val haptics = rememberFlowlynxHaptics()
     val model = remember(
         workspaceName, isPrivate, tabCount, filterActive, historyCount, extensionCount, hasPendingPrivateHolds,
     ) {

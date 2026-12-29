@@ -80,6 +80,7 @@ object BackupCodec {
         val bubbleMagneticSnap: Boolean = AppPreferences.DEFAULT_BUBBLE_MAGNETIC_SNAP,
         val showActiveMediaChip: Boolean = AppPreferences.DEFAULT_SHOW_ACTIVE_MEDIA_CHIP,
         val pageZoomFactor: Float = AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR,
+        val hapticFeedbackEnabled: Boolean = AppPreferences.DEFAULT_HAPTIC_FEEDBACK_ENABLED,
     )
 
     data class BackupDocument(
@@ -202,6 +203,7 @@ object BackupCodec {
         bubbleMagneticSnap = raw.bubbleMagneticSnap,
         showActiveMediaChip = raw.showActiveMediaChip,
         pageZoomFactor = AppPreferences.sanitizePageZoomFactor(raw.pageZoomFactor),
+        hapticFeedbackEnabled = raw.hapticFeedbackEnabled,
     )
 
     /** Serialize a [BackupDocument] to canonical UTF-8 JSON. */
@@ -241,6 +243,7 @@ object BackupCodec {
                     "bubbleMagneticSnap" to s.bubbleMagneticSnap,
                     "showActiveMediaChip" to s.showActiveMediaChip,
                     "pageZoomFactor" to s.pageZoomFactor.toDouble(),
+                    "hapticFeedbackEnabled" to s.hapticFeedbackEnabled,
                 )
             },
         )
@@ -349,6 +352,8 @@ object BackupCodec {
                     showActiveMediaChip = sMap["showActiveMediaChip"] as? Boolean ?: AppPreferences.DEFAULT_SHOW_ACTIVE_MEDIA_CHIP,
                     pageZoomFactor = (sMap["pageZoomFactor"] as? Number)?.toFloat()
                         ?: AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR,
+                    hapticFeedbackEnabled = sMap["hapticFeedbackEnabled"] as? Boolean
+                        ?: AppPreferences.DEFAULT_HAPTIC_FEEDBACK_ENABLED,
                 ),
             )
         }

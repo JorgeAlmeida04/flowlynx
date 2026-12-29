@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.clickable
+import com.flowlynx.browser.input.rememberFlowlynxHaptics
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.workspaces.WorkspaceTheme
@@ -181,6 +182,7 @@ class ExtensionPopupSheet(
                     extraExpressiveRadii = extraExpressiveRadii,
                 ) {
                     val radii = LocalFlowlynxRadii.current
+                    val haptics = rememberFlowlynxHaptics()
                     val maxHeightDp = with(LocalDensity.current) {
                         maxHeightPx.toDp().coerceAtLeast(48.dp)
                     }
@@ -242,7 +244,10 @@ class ExtensionPopupSheet(
                                     PrivateModeBadge()
                                 }
                                 Surface(
-                                    onClick = { dismissAllowingStateLoss() },
+                                    onClick = {
+                                        haptics.tap()
+                                        dismissAllowingStateLoss()
+                                    },
                                     modifier = Modifier
                                         .size(36.dp)
                                         .testTag("extension-popup-header-close")

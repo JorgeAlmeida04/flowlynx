@@ -261,9 +261,7 @@ internal class PullToRefreshHost(
         val ready = progress >= 1f
         if (ready && !crossedThreshold) {
             crossedThreshold = true
-            if (isHapticFeedbackEnabled) {
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            }
+            com.flowlynx.browser.input.FlowlynxHaptics.tick(this)
         } else if (!ready && crossedThreshold) {
             crossedThreshold = false
         }

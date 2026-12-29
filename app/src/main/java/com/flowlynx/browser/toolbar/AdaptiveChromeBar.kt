@@ -117,6 +117,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import com.flowlynx.R
 import com.flowlynx.browser.ime.PrivateKeyboardGuard
+import com.flowlynx.browser.input.FlowlynxHaptics
+import com.flowlynx.browser.input.rememberFlowlynxHaptics
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
@@ -531,8 +533,8 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                                     scrubSteps = nextSteps
                                     val preview = cb.onPillScrubPreview(nextSteps)
                                     scrubPreviewText = preview?.takeIf { it.isNotBlank() } ?: liveDomainText.value
-                                    if (DockGestures.shouldPlayHaptic(hostView.isHapticFeedbackEnabled)) {
-                                        hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    if (DockGestures.shouldPlayHaptic(FlowlynxHaptics.shouldPerform(viewEnabled = hostView.isHapticFeedbackEnabled))) {
+                                        FlowlynxHaptics.tick(hostView)
                                     }
                                 }
                                 primary.consume()
@@ -767,7 +769,10 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                                         .clickable(
                                             enabled = actionsEnabled,
                                             role = Role.Button,
-                                            onClick = callbacks.onSecurityClick,
+                                            onClick = {
+                                                FlowlynxHaptics.tap(hostView)
+                                                callbacks.onSecurityClick()
+                                            },
                                         )
                                         .semantics {
                                             contentDescription = lockDesc
@@ -807,7 +812,10 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                                         .clickable(
                                             enabled = actionsEnabled,
                                             role = Role.Button,
-                                            onClick = callbacks.onUrlPillClick,
+                                            onClick = {
+                                                FlowlynxHaptics.tap(hostView)
+                                                callbacks.onUrlPillClick()
+                                            },
                                         )
                                         .semantics {
                                             contentDescription = collapsedUrlDesc
@@ -1029,8 +1037,8 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
                         railTabSwipeOffsetX = (lastDx * 0.28f).coerceIn(-maxVisualShiftPx, maxVisualShiftPx)
                         if (!hapticFired && abs(lastDx) >= commitThresholdPx) {
                             hapticFired = true
-                            if (DockGestures.shouldPlayHaptic(hostView.isHapticFeedbackEnabled)) {
-                                hostView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            if (DockGestures.shouldPlayHaptic(FlowlynxHaptics.shouldPerform(viewEnabled = hostView.isHapticFeedbackEnabled))) {
+                                FlowlynxHaptics.tick(hostView)
                             }
                         }
                     }
@@ -1653,9 +1661,13 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
     val latestOnDragDelta = rememberUpdatedState(onDragDelta)
     val latestOnDragEnd = rememberUpdatedState(onDragEnd)
     val latestOnExpand = rememberUpdatedState(onExpand)
+    val bubbleHaptics = rememberFlowlynxHaptics()
     val interactiveModifier = if (visible) {
         Modifier
-            .clickable(role = Role.Button, onClick = { latestOnExpand.value() })
+            .clickable(role = Role.Button, onClick = {
+                bubbleHaptics.tap()
+                latestOnExpand.value()
+            })
             .pointerInput(wide, magneticSnap, paneWidthPx, paneHeightPx, edgeInsetPx) {
                 var dragActive = false
                 fun finishDrag(cancelled: Boolean) {
@@ -1845,6 +1857,7 @@ private fun HistoryNavButton(
 ) {
     // Spec 3.4 tap/long-press split: long-press stays reachable even when
     // the tap direction is disabled; taps gate on [canGo] and dim visually.
+    val haptics = rememberFlowlynxHaptics()
     Box(
         modifier = modifier
             .testTag(tag)
@@ -1853,8 +1866,16 @@ private fun HistoryNavButton(
             .alpha(if (canGo) 1f else NavigationDockConfig.NAV_DISABLED_ALPHA)
             .combinedClickable(
                 enabled = enabled,
-                onClick = { if (canGo) onClick() },
-                onLongClick = onLongPress,
+                onClick = {
+                    if (canGo) {
+                        haptics.tap()
+                        onClick()
+                    }
+                },
+                onLongClick = {
+                    haptics.longPress()
+                    onLongPress()
+                },
             )
             .semantics {
                 contentDescription = description
@@ -1895,6 +1916,7 @@ private fun TabsCountButton(
     onNextWorkspace: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptics = rememberFlowlynxHaptics()
     Box(
         modifier = modifier
             .testTag(tag)
@@ -1902,8 +1924,14 @@ private fun TabsCountButton(
             .focusable()
             .combinedClickable(
                 enabled = enabled,
-                onClick = onClick,
-                onLongClick = onLongPress,
+                onClick = {
+                    haptics.tap()
+                    onClick()
+                },
+                onLongClick = {
+                    haptics.longPress()
+                    onLongPress()
+                },
             )
             .semantics {
                 contentDescription = badgeDesc
@@ -1959,6 +1987,7 @@ private fun ChromeIconTarget(
     focusRequester: FocusRequester? = null,
     icon: @Composable () -> Unit,
 ) {
+    val haptics = rememberFlowlynxHaptics()
     Box(
         modifier = modifier
             .testTag(tag)
@@ -1966,7 +1995,10 @@ private fun ChromeIconTarget(
             .clickable(
                 enabled = enabled,
                 role = Role.Button,
-                onClick = onClick,
+                onClick = {
+                    haptics.tap()
+                    onClick()
+                },
             )
             .semantics {
                 this.contentDescription = contentDescription

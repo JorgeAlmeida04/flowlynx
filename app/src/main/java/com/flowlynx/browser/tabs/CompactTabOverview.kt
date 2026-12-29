@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.flowlynx.R
 import com.flowlynx.browser.ime.PrivateKeyboardGuard
+import com.flowlynx.browser.input.rememberFlowlynxHaptics
 import com.flowlynx.browser.history.HistoryInspector
 import com.flowlynx.browser.menu.OverviewScopedMenu
 import com.flowlynx.browser.storage.SafeNavigationUrl
@@ -139,6 +140,7 @@ fun CompactTabOverview(
 ) {
     val focus = LocalFocusManager.current
     val motionEnabled = rememberOverviewMotionEnabled()
+    val haptics = rememberFlowlynxHaptics()
     var query by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
@@ -540,7 +542,12 @@ fun CompactTabOverview(
                         ) {
                             if (isPrivate && owned.isNotEmpty()) {
                                 Surface(
-                                    onClick = { if (interactive) mutate(onCloseAll) },
+                                    onClick = {
+                                        if (interactive) {
+                                            haptics.reject()
+                                            mutate(onCloseAll)
+                                        }
+                                    },
                                     shape = CircleShape,
                                     color = MaterialTheme.colorScheme.errorContainer,
                                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -565,6 +572,7 @@ fun CompactTabOverview(
                             Surface(
                                 onClick = {
                                     if (!interactive) return@Surface
+                                    haptics.tap()
                                     if (searchOpen) closeSearch() else {
                                         searchOpen = true
                                         searchQuery = ""
@@ -590,7 +598,13 @@ fun CompactTabOverview(
                                 }
                             }
                             Surface(
-                                onClick = { if (interactive) { focus.clearFocus(force = true); more = !more } },
+                                onClick = {
+                                    if (interactive) {
+                                        haptics.tap()
+                                        focus.clearFocus(force = true)
+                                        more = !more
+                                    }
+                                },
                                 modifier = Modifier
                                     .size(36.dp)
                                     .testTag("overview-menu-button")
@@ -611,7 +625,12 @@ fun CompactTabOverview(
                                 }
                             }
                             Surface(
-                                onClick = { if (interactive) onDismissOverview() },
+                                onClick = {
+                                    if (interactive) {
+                                        haptics.tap()
+                                        onDismissOverview()
+                                    }
+                                },
                                 modifier = Modifier
                                     .size(36.dp)
                                     .testTag("overview-close-button")
@@ -1123,6 +1142,7 @@ fun CompactTabOverview(
                                                     val heroActive = currentHeroProgress() < 0.99f
                                                     when {
                                                         releasedNormally && currentInteractive && totalDy > 0f && dropTargetId != null && !currentSelecting && !heroActive -> {
+                                                            haptics.confirm()
                                                             dragOffsetYPx = 0f
                                                             mutate { currentOnDirectMove(tab.id, dropTargetId) }
                                                         }
@@ -1132,6 +1152,7 @@ fun CompactTabOverview(
                                                             selecting = currentSelecting,
                                                             heroActive = heroActive,
                                                         ) -> {
+                                                            haptics.reject()
                                                             if (!currentMotion) {
                                                                 mutate { currentOnClose(tab.id) }
                                                                 dragOffsetYPx = 0f
@@ -1362,7 +1383,10 @@ fun CompactTabOverview(
                                                         }
                                                     }
                                                     Surface(
-                                                        onClick = { mutate { onClose(tab.id) } },
+                                                        onClick = {
+                                                            haptics.reject()
+                                                            mutate { onClose(tab.id) }
+                                                        },
                                                         modifier = Modifier
                                                             .size(32.dp)
                                                             .testTag("tab-close-${tab.id}")
@@ -1422,6 +1446,7 @@ fun CompactTabOverview(
                                                 clip = true
                                             }.background(MaterialTheme.colorScheme.surfaceContainerLowest)
                                                 .testTag("tab-preview-${tab.id}").clickable {
+                                                    haptics.tap()
                                                     if (selecting) selection = if (tab.id in currentSelection) selection - tab.id else selection + tab.id else onSelect(tab.id)
                                                 }.semantics {
                                                     contentDescription = TabsSheet.cardContentDescription(label, status, owned.indexOf(tab) + 1, owned.size, highlighted)
@@ -1749,12 +1774,18 @@ fun CompactTabOverview(
                                                 onClickLabel = "Switch workspace",
                                                 onLongClickLabel = "Edit workspace",
                                                 onClick = {
+                                                    haptics.confirm()
                                                     rememberSelectorPosition()
                                                     triggerWash(ws.id.toString())
                                                     resetLocalTransient()
                                                     onWorkspace(ws.id)
                                                 },
-                                                onLongClick = { if (interactive) onEditWorkspace(ws.id) },
+                                                onLongClick = {
+                                                    if (interactive) {
+                                                        haptics.longPress()
+                                                        onEditWorkspace(ws.id)
+                                                    }
+                                                },
                                             )
                                             .semantics {
                                                 contentDescription = a11y
@@ -1852,7 +1883,12 @@ fun CompactTabOverview(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Surface(
-                            onClick = { if (interactive) onManage(true) },
+                            onClick = {
+                                if (interactive) {
+                                    haptics.tap()
+                                    onManage(true)
+                                }
+                            },
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.secondaryContainer,
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -1878,7 +1914,10 @@ fun CompactTabOverview(
                             }
                         }
                         Surface(
-                            onClick = onNew,
+                            onClick = {
+                                haptics.confirm()
+                                onNew()
+                            },
                             shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,

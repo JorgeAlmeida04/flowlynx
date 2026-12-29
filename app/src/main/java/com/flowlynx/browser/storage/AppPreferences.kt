@@ -63,10 +63,12 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         val LAST_UPDATE_CHECK_EPOCH_MS = longPreferencesKey("last_update_check_epoch_ms")
         val SHOW_ACTIVE_MEDIA_CHIP = booleanPreferencesKey("show_active_media_chip")
         val PAGE_ZOOM_FACTOR = floatPreferencesKey("page_zoom_factor")
+        val HAPTIC_FEEDBACK_ENABLED = booleanPreferencesKey("haptic_feedback_enabled")
 
         const val DEFAULT_BACKGROUND_PLAY_ENABLED = true
         const val DEFAULT_AUTO_PIP_ENABLED = true
         const val DEFAULT_SHOW_ACTIVE_MEDIA_CHIP = true
+        const val DEFAULT_HAPTIC_FEEDBACK_ENABLED = true
         const val DEFAULT_PAGE_ZOOM_FACTOR = 1.0f
         const val MIN_PAGE_ZOOM_FACTOR = 0.80f
         const val MAX_PAGE_ZOOM_FACTOR = 1.50f
@@ -77,6 +79,9 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
         fun resolveShowActiveMediaChip(stored: Boolean?): Boolean =
             stored ?: DEFAULT_SHOW_ACTIVE_MEDIA_CHIP
+
+        fun resolveHapticFeedbackEnabled(stored: Boolean?): Boolean =
+            stored ?: DEFAULT_HAPTIC_FEEDBACK_ENABLED
 
         fun sanitizePageZoomFactor(raw: Float?): Float {
             if (raw == null || !raw.isFinite()) return DEFAULT_PAGE_ZOOM_FACTOR
@@ -563,6 +568,13 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setShowActiveMediaChip(enabled: Boolean) = editPreferences {
         it[SHOW_ACTIVE_MEDIA_CHIP] = enabled
+    }
+
+    val hapticFeedbackEnabled: Flow<Boolean> =
+        dataStore.data.map { resolveHapticFeedbackEnabled(it[HAPTIC_FEEDBACK_ENABLED]) }
+
+    suspend fun setHapticFeedbackEnabled(enabled: Boolean) = editPreferences {
+        it[HAPTIC_FEEDBACK_ENABLED] = enabled
     }
 
     val pageZoomFactor: Flow<Float> =

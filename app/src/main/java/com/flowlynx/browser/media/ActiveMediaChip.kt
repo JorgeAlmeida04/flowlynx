@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.flowlynx.R
+import com.flowlynx.browser.input.rememberFlowlynxHaptics
 import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
 import com.flowlynx.ui.theme.FlowlynxIcons
 import kotlinx.coroutines.launch
@@ -82,6 +83,7 @@ fun ActiveMediaChipOverlay(
     modifier: Modifier = Modifier,
 ) {
     val motionEnabled = rememberOverviewMotionEnabled()
+    val haptics = rememberFlowlynxHaptics()
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
@@ -171,6 +173,7 @@ fun ActiveMediaChipOverlay(
                         },
                         onDragEnd = {
                             dragging = false
+                            haptics.tick()
                             val currentX = offsetX.value
                             val centerX = currentX + effectiveChipW / 2f
                             val snapRight = ActiveMediaChipPolicy.snapToRightEdge(centerX, paneWidthPx)
@@ -254,6 +257,7 @@ private fun ActiveMediaChipPill(
 
     val jumpCd = stringResource(R.string.media_chip_jump_cd, model.label)
     val pauseCd = stringResource(R.string.media_action_pause)
+    val haptics = rememberFlowlynxHaptics()
 
     Surface(
         modifier = Modifier
@@ -268,7 +272,10 @@ private fun ActiveMediaChipPill(
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
-                .clickable(role = Role.Button, onClick = onJumpToTab)
+                .clickable(role = Role.Button) {
+                    haptics.tap()
+                    onJumpToTab()
+                }
                 .semantics { contentDescription = jumpCd }
                 .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -293,7 +300,10 @@ private fun ActiveMediaChipPill(
                 modifier = Modifier.weight(1f, fill = false),
             )
             Surface(
-                onClick = onPauseMedia,
+                onClick = {
+                    haptics.tap()
+                    onPauseMedia()
+                },
                 modifier = Modifier
                     .size(30.dp)
                     .testTag("active-media-chip-pause")
@@ -311,7 +321,10 @@ private fun ActiveMediaChipPill(
                 }
             }
             Surface(
-                onClick = onDismiss,
+                onClick = {
+                    haptics.tap()
+                    onDismiss()
+                },
                 modifier = Modifier
                     .size(26.dp)
                     .testTag("active-media-chip-dismiss")
