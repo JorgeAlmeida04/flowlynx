@@ -28,20 +28,30 @@
     host.endsWith(".youtube-nocookie.com");
 
   let backgroundPlayEnabled = true;
+  let activityInPip = false;
   let mediaSeenPlaying = false;
   let lastUserGestureMs = 0;
-  let allowExplicitPauseUntilMs = 0;
 
   try {
     if (typeof browser !== "undefined" && browser.runtime) {
       browser.runtime.onMessage.addListener((msg) => {
-        if (msg && msg.type === "flowlynx-bg-play-state" && typeof msg.enabled === "boolean") {
+        if (!msg) return;
+        if (msg.type === "flowlynx-bg-play-state" && typeof msg.enabled === "boolean") {
           backgroundPlayEnabled = msg.enabled;
+        } else if (msg.type === "flowlynx-pip-state" && typeof msg.inPip === "boolean") {
+          const wasInPip = activityInPip;
+          activityInPip = msg.inPip;
+          if (wasInPip && !activityInPip && isYouTubeHost && hasFullscreenElement()) {
+            triggerFullscreenLayoutRecalc();
+          }
         }
       });
       browser.runtime.sendMessage({ type: "flowlynx-bg-play-query" }).then((reply) => {
         if (reply && typeof reply.enabled === "boolean") {
           backgroundPlayEnabled = reply.enabled;
+        }
+        if (reply && typeof reply.inPip === "boolean") {
+          activityInPip = reply.inPip;
         }
       }).catch(() => {});
     }
@@ -62,9 +72,10 @@
   }
 
   function isPipSizedViewport() {
+    if (activityInPip) return true;
     try {
-      const w = Math.min(window.innerWidth || 9999, window.outerWidth || 9999);
-      const h = Math.min(window.innerHeight || 9999, window.outerHeight || 9999);
+      const w = window.innerWidth || 9999;
+      const h = window.innerHeight || 9999;
       return w <= 340 || h <= 260;
     } catch (_) {
       return false;
@@ -84,31 +95,32 @@
   }
 
   function shouldBlockAutomaticPipFullscreenExit() {
-    if (!backgroundPlayEnabled || !isYouTubeHost) return false;
+    if (!isYouTubeHost) return false;
     try {
       if (!hasFullscreenElement()) return false;
       const recentGesture = Date.now() - lastUserGestureMs < 700;
-      return !recentGesture && (isPipSizedViewport() || !document.hasFocus());
+      return !recentGesture && isPipSizedViewport();
     } catch (_) {
       return false;
     }
   }
 
-  function shouldBlockAutomaticPipPause(mediaEl) {
-    if (!backgroundPlayEnabled || !isYouTubeHost) return false;
-    try {
-      if (mediaEl && mediaEl.ended) return false;
-      const now = Date.now();
-      if (now <= allowExplicitPauseUntilMs) return false;
-      if (now - lastUserGestureMs < 700) return false;
-      return isPipSizedViewport() && (hasFullscreenElement() || !document.hasFocus());
-    } catch (_) {
-      return false;
+  function triggerFullscreenLayoutRecalc() {
+    if (!hasFullscreenElement() || isPipSizedViewport()) return;
+    for (const delayMs of [60, 220]) {
+      setTimeout(() => {
+        try {
+          if (hasFullscreenElement() && !isPipSizedViewport()) {
+            window.dispatchEvent(new Event("resize"));
+          }
+        } catch (_) {
+        }
+      }, delayMs);
     }
   }
 
   function shouldSpoofVisibility() {
-    if (!backgroundPlayEnabled) {
+    if (!backgroundPlayEnabled && !activityInPip) {
       return false;
     }
     if (isKnownMediaHost || mediaSeenPlaying) {
@@ -129,6 +141,7 @@
   const origVisibilityDesc =
     Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState") ||
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(document), "visibilityState");
+  const nativeHasFocus = Document.prototype.hasFocus;
 
   const getHidden = () => {
     if (shouldSpoofVisibility()) {
@@ -154,6 +167,84 @@
     }
   };
 
+  const spoofedHasFocus = () => {
+    if (shouldSpoofVisibility()) {
+      return true;
+    }
+    try {
+      return typeof nativeHasFocus === "function" ? Boolean(nativeHasFocus.call(document)) : true;
+    } catch (_) {
+      return true;
+    }
+  };
+
+  const getPipDisabled = () => false;
+  const getPipElementNull = () => null;
+
+  const origOuterWidthDesc =
+    Object.getOwnPropertyDescriptor(window, "outerWidth") ||
+    Object.getOwnPropertyDescriptor(Window.prototype, "outerWidth");
+  const origOuterHeightDesc =
+    Object.getOwnPropertyDescriptor(window, "outerHeight") ||
+    Object.getOwnPropertyDescriptor(Window.prototype, "outerHeight");
+
+  const getOuterWidth = () => {
+    let raw = 0;
+    try {
+      raw = origOuterWidthDesc && origOuterWidthDesc.get ? Number(origOuterWidthDesc.get.call(window)) : (window.outerWidth || 0);
+    } catch (_) {
+    }
+    if (isYouTubeHost && isPipSizedViewport()) {
+      const sw = (window.screen && window.screen.width) || 360;
+      return Math.max(raw, sw);
+    }
+    return raw;
+  };
+
+  const getOuterHeight = () => {
+    let raw = 0;
+    try {
+      raw = origOuterHeightDesc && origOuterHeightDesc.get ? Number(origOuterHeightDesc.get.call(window)) : (window.outerHeight || 0);
+    } catch (_) {
+    }
+    if (isYouTubeHost && isPipSizedViewport()) {
+      const sh = (window.screen && window.screen.height) || 800;
+      return Math.max(raw, sh);
+    }
+    return raw;
+  };
+
+  try {
+    if (isYouTubeHost) {
+      const exportedOuterW = typeof exportFunction === "function"
+        ? exportFunction(getOuterWidth, pageWindow)
+        : getOuterWidth;
+      const exportedOuterH = typeof exportFunction === "function"
+        ? exportFunction(getOuterHeight, pageWindow)
+        : getOuterHeight;
+      const winTargets = [pageWindow];
+      if (pageWindow.Window && pageWindow.Window.prototype) {
+        winTargets.push(pageWindow.Window.prototype);
+      }
+      for (const wt of winTargets) {
+        try {
+          Object.defineProperty(wt, "outerWidth", {
+            configurable: true,
+            enumerable: true,
+            get: exportedOuterW,
+          });
+          Object.defineProperty(wt, "outerHeight", {
+            configurable: true,
+            enumerable: true,
+            get: exportedOuterH,
+          });
+        } catch (_) {
+        }
+      }
+    }
+  } catch (_) {
+  }
+
   try {
     const exportedHidden = typeof exportFunction === "function"
       ? exportFunction(getHidden, pageDocument)
@@ -161,17 +252,62 @@
     const exportedState = typeof exportFunction === "function"
       ? exportFunction(getVisibilityState, pageDocument)
       : getVisibilityState;
+    const exportedHasFocus = typeof exportFunction === "function"
+      ? exportFunction(spoofedHasFocus, pageDocument)
+      : spoofedHasFocus;
+    const exportedPipDisabled = typeof exportFunction === "function"
+      ? exportFunction(getPipDisabled, pageDocument)
+      : getPipDisabled;
+    const exportedPipNull = typeof exportFunction === "function"
+      ? exportFunction(getPipElementNull, pageDocument)
+      : getPipElementNull;
 
-    Object.defineProperty(pageDocument, "hidden", {
-      configurable: true,
-      enumerable: true,
-      get: exportedHidden,
-    });
-    Object.defineProperty(pageDocument, "visibilityState", {
-      configurable: true,
-      enumerable: true,
-      get: exportedState,
-    });
+    const targets = [pageDocument];
+    if (pageWindow.Document && pageWindow.Document.prototype) {
+      targets.push(pageWindow.Document.prototype);
+    }
+    for (const target of targets) {
+      try {
+        for (const prop of ["hidden", "webkitHidden", "mozHidden"]) {
+          Object.defineProperty(target, prop, {
+            configurable: true,
+            enumerable: true,
+            get: exportedHidden,
+          });
+        }
+        for (const prop of ["visibilityState", "webkitVisibilityState", "mozVisibilityState"]) {
+          Object.defineProperty(target, prop, {
+            configurable: true,
+            enumerable: true,
+            get: exportedState,
+          });
+        }
+        Object.defineProperty(target, "hasFocus", {
+          configurable: true,
+          writable: true,
+          value: exportedHasFocus,
+        });
+        // GeckoView 162+ exposes the W3C Picture-in-Picture API and dispatches
+        // `enterpictureinpicture` when Android enters OS PiP. Mobile YouTube
+        // listens for that event to enforce a non-backgroundable PiP pause loop
+        // (`this.visibility.pictureInPicture && !backgroundable -> pauseVideo()`).
+        // Keep Android's OS PiP transparent to YouTube's web player so native
+        // PiP Play/Pause works cleanly without fighting YouTube's player state.
+        if (isYouTubeHost) {
+          Object.defineProperty(target, "pictureInPictureEnabled", {
+            configurable: true,
+            enumerable: true,
+            get: exportedPipDisabled,
+          });
+          Object.defineProperty(target, "pictureInPictureElement", {
+            configurable: true,
+            enumerable: true,
+            get: exportedPipNull,
+          });
+        }
+      } catch (_) {
+      }
+    }
   } catch (_) {
     // Best-effort; some sandboxed frames disallow property redefinition.
   }
@@ -182,15 +318,29 @@
     }
   };
 
-  for (const eventName of ["visibilitychange", "webkitvisibilitychange", "mozvisibilitychange"]) {
+  for (const eventName of [
+    "visibilitychange",
+    "webkitvisibilitychange",
+    "mozvisibilitychange",
+    "pagehide",
+    "freeze",
+  ]) {
     window.addEventListener(eventName, suppressVisibilityEvent, true);
     document.addEventListener(eventName, suppressVisibilityEvent, true);
   }
 
-  // Prevent mobile YouTube from auto-exiting fullscreen and auto-pausing when
-  // Android shrinks the Activity into a floating Picture-in-Picture window,
-  // while keeping explicit user and MediaSession pause actions working.
   if (isYouTubeHost) {
+    const suppressPipEvent = (event) => {
+      event.stopImmediatePropagation();
+    };
+    for (const pipEventName of ["enterpictureinpicture", "leavepictureinpicture"]) {
+      window.addEventListener(pipEventName, suppressPipEvent, true);
+      document.addEventListener(pipEventName, suppressPipEvent, true);
+    }
+
+    document.addEventListener("fullscreenchange", triggerFullscreenLayoutRecalc, true);
+    document.addEventListener("mozfullscreenchange", triggerFullscreenLayoutRecalc, true);
+
     try {
       const nativeExitFullscreen = Document.prototype.exitFullscreen;
       if (typeof nativeExitFullscreen === "function") {
@@ -212,70 +362,13 @@
     } catch (_) {
     }
 
-    // Tag OS/PiP/notification MediaSession pause/stop invocations so our PiP
-    // pause guard always allows explicit user pause commands through.
-    try {
-      const nativeSetActionHandler =
-        window.MediaSession &&
-        window.MediaSession.prototype &&
-        window.MediaSession.prototype.setActionHandler;
-      const pageMediaSessionProto =
-        pageWindow.MediaSession && pageWindow.MediaSession.prototype;
-      if (typeof nativeSetActionHandler === "function" && pageMediaSessionProto) {
-        const guardedSetActionHandler = function (action, handler) {
-          if ((action === "pause" || action === "stop") && typeof handler === "function") {
-            const wrappedHandler = function () {
-              allowExplicitPauseUntilMs = Date.now() + 800;
-              return handler.apply(this, arguments);
-            };
-            const exportedHandler = typeof exportFunction === "function"
-              ? exportFunction(wrappedHandler, pageWindow, { allowCrossOriginArguments: true })
-              : wrappedHandler;
-            return nativeSetActionHandler.call(navigator.mediaSession, action, exportedHandler);
-          }
-          return nativeSetActionHandler.call(navigator.mediaSession, action, handler);
-        };
-        const exportedSetter = typeof exportFunction === "function"
-          ? exportFunction(guardedSetActionHandler, pageWindow, { allowCrossOriginArguments: true })
-          : guardedSetActionHandler;
-        Object.defineProperty(pageMediaSessionProto, "setActionHandler", {
-          configurable: true,
-          writable: true,
-          value: exportedSetter,
-        });
-      }
-    } catch (_) {
-    }
-
-    try {
-      const nativePause = HTMLMediaElement.prototype.pause;
-      const pageMediaProto =
-        pageWindow.HTMLMediaElement && pageWindow.HTMLMediaElement.prototype;
-      if (typeof nativePause === "function" && pageMediaProto) {
-        const guardedPause = function () {
-          if (shouldBlockAutomaticPipPause(this)) {
-            return;
-          }
-          return nativePause.call(this);
-        };
-        const exportedPause = typeof exportFunction === "function"
-          ? exportFunction(guardedPause, pageWindow)
-          : guardedPause;
-        Object.defineProperty(pageMediaProto, "pause", {
-          configurable: true,
-          writable: true,
-          value: exportedPause,
-        });
-      }
-    } catch (_) {
-    }
-
     const suppressPipDisruption = (event) => {
-      if (shouldBlockAutomaticPipFullscreenExit()) {
+      if (shouldBlockAutomaticPipFullscreenExit() || (shouldSpoofVisibility() && isPipSizedViewport())) {
         event.stopImmediatePropagation();
       }
     };
     window.addEventListener("blur", suppressPipDisruption, true);
+    window.addEventListener("focusout", suppressPipDisruption, true);
     window.addEventListener("orientationchange", suppressPipDisruption, true);
     try {
       if (screen && screen.orientation) {

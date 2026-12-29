@@ -114,4 +114,25 @@ class PipPolicyTest {
         assertFalse(PipPolicy.shouldResumeSessionActiveOnPipExit(false, true, false))
         assertFalse(PipPolicy.shouldResumeSessionActiveOnPipExit(true, false, true))
     }
+
+    @Test
+    fun pipActions_alwaysProvidePlayPauseAndPreserveSurfaceWhenOrientationUnchanged() {
+        assertTrue(PipPolicy.shouldAttachManualPipActions(hasActivePlatformMediaSession = true))
+        assertTrue(PipPolicy.shouldAttachManualPipActions(hasActivePlatformMediaSession = false))
+
+        // Portrait -> PiP -> Portrait must NOT recreate the GeckoView surface.
+        assertFalse(PipPolicy.shouldRequestNewSurfaceOnPipExit(orientationBeforePip = 1, restoredOrientation = 1))
+        assertFalse(PipPolicy.shouldRequestNewSurfaceOnPipExit(orientationBeforePip = 0, restoredOrientation = 1))
+        // Landscape -> PiP -> Portrait genuinely changed orientation.
+        assertTrue(PipPolicy.shouldRequestNewSurfaceOnPipExit(orientationBeforePip = 2, restoredOrientation = 1))
+
+        val centered = PipPolicy.computeCenteredSourceRect(
+            container = PipPolicy.RectBounds(0, 0, 1080, 2400),
+            aspect = PipPolicy.AspectRatio(16, 9),
+        )
+        assertEquals(0, centered.left)
+        assertEquals(1080, centered.right)
+        assertEquals(608, centered.bottom - centered.top)
+        assertEquals(896, centered.top)
+    }
 }
