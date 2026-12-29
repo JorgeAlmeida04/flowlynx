@@ -22,19 +22,21 @@ object ReleaseNotesPolicy {
         ReleaseEntry(
             versionName = "1.5.0",
             versionCode = 6,
-            headline = "Low-RAM Stability, Extensions Overhaul & Global Text Zoom",
+            headline = "Low-RAM Stability, Extensions Overhaul, Tactile UX & Global Zoom",
             highlights = buildList {
-                add("Automatic recovery from OS low-memory kills (ContentDelegate.onKill) so foreground tabs never stick on a black screen on 4GB devices")
+                add("Automatic recovery from OS low-memory kills so foreground tabs never get stuck on a black screen on lower-RAM devices")
                 add("Fixed Settings -> Tabs & Workspaces -> Workspaces opening cleanly on the first tap without bouncing back")
                 add("Clear History now wipes browsing history and back-forward stacks while keeping live open tabs intact, plus a new unchecked-by-default Close open tabs option")
-                add("Extensions overhaul: working Open button with active-tab sync, browser.tabs.create support, private popup isolation, options-page fallback, and a new in-sheet Store detail drawer")
-                add("Polished Tab Manager with a cleaner header and compact drag-to-workspace pill, movable and dismissible floating media chip, and auto-shrinking nav bubble on YouTube Shorts")
+                add("Extensions overhaul: working Open button with active-tab sync, extension tab creation, private popup isolation, options-page fallback, cleaner popup drawer, and a new in-sheet Store detail drawer")
+                add("Polished Tab Manager with a cleaner header and pointer-anchored drag-to-workspace pill, movable and dismissible floating media chip, and auto-shrinking nav bubble on YouTube Shorts")
                 add("Global Text scale (Zoom) from 80% to 150% in both the 3-dot Page Menu and Settings -> Appearance")
+                add("Tactile haptic feedback across browser buttons, switches, menus, tabs, and gestures with a toggle in Settings -> Navigation & Controls")
+                add("Full drag-down-to-dismiss on the 3-dot Page Menu and smoother scroll-up without Pull-to-Refresh hijacking extension pages or nested web views")
                 if (!isPlayStoreInstall) {
-                    add("Direct in-app ABI-matched APK updater with live progress and SHA-256 verification against SHA256SUMS.txt in About (automatic GitHub update checks stay optional)")
+                    add("Direct in-app ABI-matched APK updater with live progress and SHA-256 verification in About (automatic GitHub update checks stay optional)")
                 }
             },
-            hasMediaSettingsShortcut = true,
+            hasMediaSettingsShortcut = false,
         ),
         ReleaseEntry(
             versionName = "1.4.0",
@@ -51,7 +53,7 @@ object ReleaseNotesPolicy {
                     add("Automatic GitHub update checks stay optional in About (toggle off anytime)")
                 }
             },
-            hasMediaSettingsShortcut = true,
+            hasMediaSettingsShortcut = false,
         ),
         ReleaseEntry(
             versionName = "1.3.0",

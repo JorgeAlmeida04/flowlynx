@@ -89,6 +89,10 @@ class UpdateCheckPolicyTest {
         assertEquals(6, playEntries.first().versionCode)
         assertFalse(playEntries.first().highlights.any { it.contains("GitHub update", ignoreCase = true) })
         assertTrue(nonPlayEntries.first().highlights.any { it.contains("GitHub update", ignoreCase = true) })
+        assertTrue(playEntries.first().highlights.any { it.contains("haptic", ignoreCase = true) })
+        assertFalse(playEntries.first().hasMediaSettingsShortcut)
+        assertFalse(playEntries.first { it.versionName == "1.4.0" }.hasMediaSettingsShortcut)
+        assertTrue(playEntries.first { it.versionName == "1.3.0" }.hasMediaSettingsShortcut)
         // Zero em dashes in v1.5.0 release notes.
         assertFalse(playEntries.first().headline.contains("—"))
         assertTrue(playEntries.first().highlights.none { it.contains("—") })
