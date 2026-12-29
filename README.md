@@ -80,6 +80,7 @@ Flowlynx is an independent, open-source project built from scratch around Mozill
 
 - <a href="https://github.com/JorgeAlmeida04/flowlynx/releases/latest"><img alt="GitHub Releases" src="https://img.shields.io/badge/GitHub%20Releases-Download%20APK-181717?style=for-the-badge&amp;logo=github&amp;logoColor=white" height="36" align="middle"></a> Download the APK matching your device (`arm64-v8a` for almost all modern Android phones, foldables, and tablets; `armeabi-v7a` for older 32-bit ARM devices; `x86_64` for emulators and x86 laptops).
 - <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/JorgeAlmeida04/flowlynx"><img alt="Add to Obtainium" src="https://img.shields.io/badge/Obtainium-Track%20Releases-6750A4?style=for-the-badge&amp;logo=android&amp;logoColor=white" height="36" align="middle"></a> Track and auto-update directly from GitHub Releases.
+- <a href="https://github.com/RookieEnough/Orion-Store"><img alt="Available on Orion Store" src="https://img.shields.io/badge/Orion%20Store-Available%20Now-1E3A8A?style=for-the-badge&amp;logo=android&amp;logoColor=white" height="36" align="middle"></a> Install and update Flowlynx directly from **Orion Store**.
 
 Verify the SHA-256 signing certificate fingerprint of GitHub Release APKs with [AppVerifier](https://github.com/soupslurpr/AppVerifier):
 
@@ -87,13 +88,13 @@ Verify the SHA-256 signing certificate fingerprint of GitHub Release APKs with [
 A9:15:93:E0:54:84:5C:D5:8D:FC:C6:7C:59:5D:47:49:8C:B2:B9:BB:5F:83:95:CC:F8:0E:54:EF:15:5E:AB:A9
 ```
 
-*Note on future store channels:* Google Play Store (`.aab` Play App Signing), Orion Store, IzzyOnDroid, and a dedicated FOSS / F-Droid track are planned next. Direct GitHub Release APKs are always signed with the fingerprint above and include optional non-Play GitHub update checks (automatically disabled on Play Store installs).
+*Note on store channels:* Google Play Store (`.aab` Play App Signing) is coming soon now that the Play Console developer account is approved, alongside IzzyOnDroid and a dedicated FOSS / F-Droid track. Direct GitHub Release, Obtainium, and Orion Store APKs are always signed with the fingerprint above and include optional non-Play GitHub update checks (automatically disabled on Play Store installs).
 
 ## Highlights
 
 ### Material 3 Expressive Personalization (v1.4.0)
 - **Pixel-Style 3-Slice Material 3 Palettes:** Every workspace uses authentic Primary, Secondary, and Tertiary Material 3 color layers with iconic 3-slice swatches across Fast Setup, Settings, and the Workspace Editor (plus Android 12+ System Wallpaper dynamic color).
-- **3-Color HCT Studio:** Tap any slice (Primary, Secondary, or Tertiary) to tune perceptual **Hue** and **Chroma** independently, hit **Harmonize** for instant tonal harmony, or enter exact `#RRGGBB` hex values while watching a **live Light/Dark mini-browser preview** with automatic WCAG contrast guardrails.
+- **3-Color HCT Studio:** Tap any slice (Primary, Secondary, or Tertiary) to tune perceptual **Hue** and **Chroma** independently, hit **Match** for instant tonal harmony, or enter exact `#RRGGBB` hex values while watching a **live Light/Dark mini-browser preview** with automatic WCAG contrast guardrails.
 - **22 Categorized Vector Icons + Custom Emoji Workspaces:** Choose from 22 categorized Material Rounded vectors (Work &amp; Dev, Study &amp; Read, Media &amp; Fun, Life &amp; Travel) or assign any custom UTF-8 emoji as a workspace icon alongside full workspace names.
 - **6 Adaptive App Icons:** Pick `Default`, `Crimson`, `Emerald`, `Violet`, `Amber`, or `Classic` in **Settings -> Appearance -> App icon** with `Auto`, explicit `Dark` OLED glass, Material You monochrome theming, and an Extra-Expressive corner radii toggle.
 
