@@ -394,6 +394,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
     private var contentFullscreen: Boolean = false
     private var lastAppliedOrientation: Int = android.content.res.Configuration.ORIENTATION_UNDEFINED
+    private var orientationBeforePip: Int = android.content.res.Configuration.ORIENTATION_UNDEFINED
     private var lastDisplayRotation: Int = -1
     private var orientationLockedByContent: Boolean = false
     private var orientationSyncRunnable: Runnable? = null
@@ -2428,7 +2429,6 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             coordinator.handleMediaControlCommand(
                 if (isPlaying) FlowlynxApp.MediaControlCommand.Pause else FlowlynxApp.MediaControlCommand.Play,
             )
-            updatePictureInPictureParams()
         }
     }
 
@@ -2467,29 +2467,49 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     private fun buildPictureInPictureParams(autoEnter: Boolean): android.app.PictureInPictureParams {
         val snap = if (::coordinator.isInitialized) coordinator.activeMediaSnapshot else null
         val isPlaying = snap?.state == com.flowlynx.browser.media.MediaPlaybackPolicy.PlaybackState.PLAYING
+        val hasPlatformMediaSession = ::coordinator.isInitialized &&
+            com.flowlynx.browser.media.MediaPlaybackPolicy.shouldKeepMediaServiceAlive(
+                snap,
+                coordinator.backgroundPlayEnabled,
+            )
         val aspect = com.flowlynx.browser.media.PipPolicy.resolveAspectRatio(
             videoWidth = snap?.videoWidth ?: 0,
             videoHeight = snap?.videoHeight ?: 0,
         )
-        val toggleIntent = android.app.PendingIntent.getBroadcast(
-            this,
-            1320,
-            Intent(ACTION_PIP_TOGGLE_PLAY_PAUSE).setPackage(packageName),
-            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
-        )
-        val actionTitle = getString(if (isPlaying) R.string.media_action_pause else R.string.media_action_play)
-        val actionIcon = android.graphics.drawable.Icon.createWithResource(
-            this,
-            if (isPlaying) R.drawable.ic_media_pause else R.drawable.ic_media_play,
-        )
-        val toggleAction = android.app.RemoteAction(actionIcon, actionTitle, actionTitle, toggleIntent)
+        val actions = if (com.flowlynx.browser.media.PipPolicy.shouldAttachManualPipActions(hasPlatformMediaSession)) {
+            val toggleIntent = android.app.PendingIntent.getBroadcast(
+                this,
+                1320,
+                Intent(ACTION_PIP_TOGGLE_PLAY_PAUSE).setPackage(packageName),
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+            )
+            val actionTitle = getString(if (isPlaying) R.string.media_action_pause else R.string.media_action_play)
+            val actionIcon = android.graphics.drawable.Icon.createWithResource(
+                this,
+                if (isPlaying) R.drawable.ic_media_pause else R.drawable.ic_media_play,
+            )
+            listOf(android.app.RemoteAction(actionIcon, actionTitle, actionTitle, toggleIntent))
+        } else {
+            emptyList()
+        }
         val builder = android.app.PictureInPictureParams.Builder()
             .setAspectRatio(android.util.Rational(aspect.numerator, aspect.denominator))
-            .setActions(listOf(toggleAction))
+            .setActions(actions)
         if (::geckoView.isInitialized) {
             val rect = android.graphics.Rect()
             if (geckoView.getGlobalVisibleRect(rect) && !rect.isEmpty) {
-                builder.setSourceRectHint(rect)
+                val centered = com.flowlynx.browser.media.PipPolicy.computeCenteredSourceRect(
+                    container = com.flowlynx.browser.media.PipPolicy.RectBounds(
+                        rect.left,
+                        rect.top,
+                        rect.right,
+                        rect.bottom,
+                    ),
+                    aspect = aspect,
+                )
+                builder.setSourceRectHint(
+                    android.graphics.Rect(centered.left, centered.top, centered.right, centered.bottom),
+                )
             }
         }
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
@@ -3720,10 +3740,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (::coordinator.isInitialized) {
-            coordinator.isActivityInPictureInPicture = isInPictureInPictureMode
+            coordinator.updateActivityPictureInPictureState(isInPictureInPictureMode)
         }
         if (isInPictureInPictureMode) {
             wasInPictureInPictureMode = true
+            orientationBeforePip = lastAppliedOrientation
             // Cancel any queued orientation resync so requestNewSurface() never runs inside PiP.
             findViewById<View>(R.id.main_column)?.let { col ->
                 orientationSyncRunnable?.let(col::removeCallbacks)
@@ -3761,6 +3782,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 wasInPip = wasInPictureInPictureMode,
                 isLifecycleAtLeastStarted = atLeastStarted,
             )
+            val prevOrientation = orientationBeforePip
+            orientationBeforePip = android.content.res.Configuration.ORIENTATION_UNDEFINED
             wasInPictureInPictureMode = false
             if (shouldPause && ::coordinator.isInitialized) {
                 coordinator.handleMediaControlCommand(FlowlynxApp.MediaControlCommand.Pause)
@@ -3776,10 +3799,25 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             if (shouldResyncViewport) {
                 if (::coordinator.isInitialized) {
                     coordinator.notifyRuntimeConfigurationChanged(newConfig)
-                    coordinator.notifyRuntimeOrientationChanged(newConfig.orientation)
                 }
                 applyAdaptiveLayout()
-                scheduleGeckoViewportResync(newConfig.orientation)
+                if (com.flowlynx.browser.media.PipPolicy.shouldRequestNewSurfaceOnPipExit(
+                        orientationBeforePip = prevOrientation,
+                        restoredOrientation = newConfig.orientation,
+                    )
+                ) {
+                    if (::coordinator.isInitialized) {
+                        coordinator.notifyRuntimeOrientationChanged(newConfig.orientation)
+                    }
+                    scheduleGeckoViewportResync(newConfig.orientation)
+                } else {
+                    findViewById<View>(R.id.main_column)?.let { mainCol ->
+                        androidx.core.view.ViewCompat.requestApplyInsets(mainCol)
+                    }
+                    if (::geckoView.isInitialized && geckoView.isAttachedToWindow) {
+                        geckoView.requestLayout()
+                    }
+                }
             }
             syncFullscreenPresentation()
             updatePictureInPictureParams()

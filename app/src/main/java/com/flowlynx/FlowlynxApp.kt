@@ -1342,6 +1342,18 @@ class FlowlynxApp : Application() {
         }
     }
 
+    fun updateActivityPictureInPictureState(inPip: Boolean) {
+        isActivityInPictureInPicture = inPip
+        try {
+            pageVisibilityPort?.postMessage(
+                org.json.JSONObject()
+                    .put("type", "pipState")
+                    .put("inPip", inPip),
+            )
+        } catch (_: Exception) {
+        }
+    }
+
     /** Store the latest media session without pinning (`onActivated` is not playback). */
     private fun trackAudioMediaSession(tabId: UUID, callbackGeneration: Long, media: MediaSession) {
         val (ownerWorkspace, tab) = findTabById(tabId) ?: return
