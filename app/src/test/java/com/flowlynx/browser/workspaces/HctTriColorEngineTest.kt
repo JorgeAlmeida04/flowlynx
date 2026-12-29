@@ -118,4 +118,19 @@ class HctTriColorEngineTest {
             WorkspaceTheme.deriveTonalTokens(raw, isPrivate = true, isDark = true),
         )
     }
+
+    @Test
+    fun maxChroma_mapsFullVibrancySliderToReachableSrgbGamutWithoutDeadZone() {
+        for (deg in 0 until 360 step 15) {
+            val maxC = HctColorEngine.maxChroma(deg.toDouble(), 48.0)
+            assertTrue("Expected positive maxChroma at hue=$deg, got $maxC", maxC in 15.0..100.0)
+            val atMax = HctColorEngine.toArgb(deg.toDouble(), maxC, 48.0)
+            val roundTrip = HctColorEngine.fromArgb(atMax)
+            // Chroma at 100% vibrancy stays near maxC (never jumping backward from 100 to 57).
+            assertTrue(
+                "Expected round-trip chroma near maxC=$maxC at hue=$deg, got ${roundTrip.chroma}",
+                kotlin.math.abs(roundTrip.chroma - maxC) <= 4.0,
+            )
+        }
+    }
 }

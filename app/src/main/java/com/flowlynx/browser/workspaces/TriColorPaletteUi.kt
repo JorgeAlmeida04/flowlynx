@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -237,6 +239,55 @@ fun TriColorPresetSwatch(
 }
 
 /**
+ * Trailing custom palette slot at the end of the swatch grid:
+ * - Shows the user's live custom 3-slice palette (checked when active) once customized
+ * - Otherwise shows a clean palette circle to open the 3-Color HCT Studio directly
+ */
+@Composable
+fun CustomPaletteSwatchSlot(
+    customTheme: String?,
+    selected: Boolean,
+    darkTheme: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 46.dp,
+) {
+    if (customTheme != null) {
+        TriColorPresetSwatch(
+            preset = customTheme,
+            label = if (WorkspaceTheme.isTriColor(customTheme)) "Custom 3-color" else "Custom palette",
+            selected = selected,
+            darkTheme = darkTheme,
+            onClick = onClick,
+            modifier = modifier,
+            size = size,
+        )
+    } else {
+        Surface(
+            onClick = onClick,
+            modifier = modifier
+                .size(size)
+                .semantics {
+                    contentDescription = "Customize 3 colors"
+                    this.selected = false
+                },
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = FlowlynxIcons.Palette,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
  * Interactive perceptual **HCT (Hue + Chroma)** 3-color Material 3 palette studio:
  * - Tap any of the 3 slices (Primary, Secondary, Tertiary) on the swatch wheel or chips
  * - Smooth perceptual Hue (0–360°) & Chroma (0–100) sliders with live gradient rails
@@ -259,34 +310,91 @@ fun HctTriColorPickerCard(
     var activeSlice by remember { mutableStateOf(PaletteSliceRole.PRIMARY) }
     var previewDark by remember { mutableStateOf(initialDarkPreview) }
 
-    val activeHex = when (activeSlice) {
-        PaletteSliceRole.PRIMARY -> spec.primaryHex
-        PaletteSliceRole.SECONDARY -> spec.secondaryHex
-        PaletteSliceRole.TERTIARY -> spec.tertiaryHex
+    fun hexForSlice(targetSpec: WorkspaceTheme.TriColorSpec, role: PaletteSliceRole): String = when (role) {
+        PaletteSliceRole.PRIMARY -> targetSpec.primaryHex
+        PaletteSliceRole.SECONDARY -> targetSpec.secondaryHex
+        PaletteSliceRole.TERTIARY -> targetSpec.tertiaryHex
     }
-    val activeArgb = WorkspaceTheme.parseHexToArgb(activeHex) ?: 0xFF4B44D6.toInt()
-    val parsedHct = remember(activeArgb) { HctColorEngine.fromArgb(activeArgb) }
 
-    var hue by remember { mutableDoubleStateOf(parsedHct.hue) }
-    var chroma by remember { mutableDoubleStateOf(parsedHct.chroma.coerceAtLeast(16.0)) }
+    val activeHex = hexForSlice(spec, activeSlice)
+    val activeArgb = WorkspaceTheme.parseHexToArgb(activeHex) ?: 0xFF4B44D6.toInt()
+    val studioTone = 48.0
+
+    fun vibrancyPercentFromArgb(argb: Int): Pair<Double, Double> {
+        val hct = HctColorEngine.fromArgb(argb)
+        val maxC = HctColorEngine.maxChroma(hct.hue, studioTone).coerceAtLeast(1.0)
+        val pct = ((hct.chroma / maxC) * 100.0).coerceIn(0.0, 100.0)
+        return hct.hue to pct
+    }
+
+    val initialPair = remember { vibrancyPercentFromArgb(activeArgb) }
+    var hue by remember { mutableDoubleStateOf(initialPair.first) }
+    // Normalized vibrancy (0..100% of reachable sRGB chroma at this hue) so
+    // the slider has zero gamut-clipped dead zone and never snaps backward.
+    var vibrancyPct by remember { mutableDoubleStateOf(initialPair.second) }
     var hexDraft by remember { mutableStateOf(activeHex) }
     var hexError by remember { mutableStateOf<String?>(null) }
 
-    // Keep sliders synced when switching slices or picking an external preset.
-    LaunchedEffect(activeSlice, activeHex) {
-        val hct = HctColorEngine.fromArgb(activeArgb)
-        hue = hct.hue
-        chroma = hct.chroma.coerceAtLeast(12.0)
-        hexDraft = activeHex
+    // Remember the exact user-chosen (hue, vibrancyPct) per slice+hex so
+    // dragging never fights quantization and switching Primary/Secondary/Tertiary
+    // restores the exact thumb positions the user left behind.
+    val rememberedSliceHct = remember { mutableStateMapOf<PaletteSliceRole, Triple<String, Double, Double>>() }
+    var lastEmittedTheme by remember { mutableStateOf<String?>(null) }
+
+    fun syncFromSlice(role: PaletteSliceRole, hex: String) {
+        val cached = rememberedSliceHct[role]
+        if (cached != null && cached.first.equals(hex, ignoreCase = true)) {
+            hue = cached.second
+            vibrancyPct = cached.third
+        } else {
+            val argb = WorkspaceTheme.parseHexToArgb(hex) ?: 0xFF4B44D6.toInt()
+            val (parsedHue, parsedPct) = vibrancyPercentFromArgb(argb)
+            hue = parsedHue
+            vibrancyPct = parsedPct
+            rememberedSliceHct[role] = Triple(hex.uppercase(), parsedHue, parsedPct)
+        }
+        hexDraft = hex
         hexError = null
     }
 
-    fun emitSliceHex(nextHex: String) {
+    fun selectSlice(role: PaletteSliceRole) {
+        activeSlice = role
+        lastEmittedTheme = null
+        syncFromSlice(role, hexForSlice(spec, role))
+    }
+
+    // Sync sliders only when currentTheme changes externally (preset tap, Match,
+    // or manual Hex entry) — never overwrite in-flight drags or block slice switches.
+    LaunchedEffect(currentTheme) {
+        val sanitizedCurrent = WorkspaceTheme.sanitizeTheme(currentTheme)
+        if (lastEmittedTheme != null && lastEmittedTheme == sanitizedCurrent) {
+            lastEmittedTheme = null
+            return@LaunchedEffect
+        }
+        lastEmittedTheme = null
+        PaletteSliceRole.entries.forEach { role ->
+            val expectedHex = hexForSlice(spec, role)
+            val cached = rememberedSliceHct[role]
+            if (cached != null && !cached.first.equals(expectedHex, ignoreCase = true)) {
+                rememberedSliceHct.remove(role)
+            }
+        }
+        syncFromSlice(activeSlice, hexForSlice(spec, activeSlice))
+    }
+
+    fun emitSliceHex(nextHex: String, rememberCurrentSlider: Boolean = false) {
         val normalized = WorkspaceTheme.normalizeHex(nextHex) ?: return
         val nextTheme = when (activeSlice) {
             PaletteSliceRole.PRIMARY -> WorkspaceTheme.formatTriColor(normalized, spec.secondaryHex, spec.tertiaryHex)
             PaletteSliceRole.SECONDARY -> WorkspaceTheme.formatTriColor(spec.primaryHex, normalized, spec.tertiaryHex)
             PaletteSliceRole.TERTIARY -> WorkspaceTheme.formatTriColor(spec.primaryHex, spec.secondaryHex, normalized)
+        }
+        if (rememberCurrentSlider) {
+            rememberedSliceHct[activeSlice] = Triple(normalized.uppercase(), hue, vibrancyPct)
+            lastEmittedTheme = WorkspaceTheme.sanitizeTheme(nextTheme)
+        } else {
+            rememberedSliceHct.remove(activeSlice)
+            lastEmittedTheme = null
         }
         onThemeChanged(nextTheme)
     }
@@ -295,15 +403,17 @@ fun HctTriColorPickerCard(
     val previewSlices = remember(previewThemeToken, previewDark) {
         WorkspaceTheme.swatchSlices(previewThemeToken, isDark = previewDark)
     }
+    val maxReachableChroma = remember(hue) { HctColorEngine.maxChroma(hue, studioTone) }
+    val resolvedChroma = (vibrancyPct / 100.0) * maxReachableChroma
     val hueStops = remember {
         (0..360 step 20).map { deg -> Color(HctColorEngine.toArgb(deg.toDouble(), 72.0, 58.0)) }
     }
-    val chromaStops = remember(hue) {
+    val chromaStops = remember(hue, maxReachableChroma) {
         listOf(
             Color(HctColorEngine.toArgb(hue, 0.0, 54.0)),
-            Color(HctColorEngine.toArgb(hue, 35.0, 54.0)),
-            Color(HctColorEngine.toArgb(hue, 70.0, 54.0)),
-            Color(HctColorEngine.toArgb(hue, 100.0, 54.0)),
+            Color(HctColorEngine.toArgb(hue, maxReachableChroma * 0.35, 54.0)),
+            Color(HctColorEngine.toArgb(hue, maxReachableChroma * 0.7, 54.0)),
+            Color(HctColorEngine.toArgb(hue, maxReachableChroma, 54.0)),
         )
     }
     @Suppress("DEPRECATION")
@@ -335,13 +445,14 @@ fun HctTriColorPickerCard(
                         .size(70.dp)
                         .clip(CircleShape)
                         .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                        .pointerInput(Unit) {
+                        .pointerInput(spec) {
                             detectTapGestures { offset ->
-                                activeSlice = when {
+                                val tapped = when {
                                     offset.y < size.height / 2f -> PaletteSliceRole.PRIMARY
                                     offset.x < size.width / 2f -> PaletteSliceRole.SECONDARY
                                     else -> PaletteSliceRole.TERTIARY
                                 }
+                                selectSlice(tapped)
                             }
                         }
                         .testTag("hct-interactive-wheel")
@@ -373,10 +484,10 @@ fun HctTriColorPickerCard(
                 }
             }
 
-            // 3 Slice Chips + Auto-harmonize button
+            // 3 Slice Chips
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 PaletteSliceRole.entries.forEach { role ->
                     val isPicked = activeSlice == role
@@ -386,7 +497,7 @@ fun HctTriColorPickerCard(
                         PaletteSliceRole.TERTIARY -> Color(previewSlices.tertiarySlice)
                     }
                     Surface(
-                        onClick = { activeSlice = role },
+                        onClick = { selectSlice(role) },
                         modifier = Modifier
                             .weight(1f)
                             .height(40.dp)
@@ -398,21 +509,22 @@ fun HctTriColorPickerCard(
                         border = if (isPicked) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(12.dp)
+                                    .size(10.dp)
                                     .clip(CircleShape)
                                     .background(dotColor)
                                     .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), CircleShape),
                             )
                             Text(
                                 text = role.label,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -423,16 +535,21 @@ fun HctTriColorPickerCard(
             // Auto-harmonize from Primary seed
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Editing ${activeSlice.label} (${activeHex})",
+                    text = "${activeSlice.label} · $activeHex",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 FilledTonalButton(
                     onClick = {
+                        rememberedSliceHct.clear()
+                        lastEmittedTheme = null
                         val pArgb = WorkspaceTheme.parseHexToArgb(spec.primaryHex) ?: 0xFF4B44D6.toInt()
                         val harmonized = HctColorEngine.harmonizeFromSeed(pArgb)
                         onThemeChanged(
@@ -444,11 +561,17 @@ fun HctTriColorPickerCard(
                         )
                     },
                     shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     modifier = Modifier.height(34.dp).testTag("hct-auto-harmonize"),
                 ) {
                     Icon(FlowlynxIcons.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Harmonize", style = MaterialTheme.typography.labelMedium)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Match",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
 
@@ -472,29 +595,31 @@ fun HctTriColorPickerCard(
                     value = hue.toFloat().coerceIn(0f, 359f),
                     onValueChange = { nextHue ->
                         hue = nextHue.toDouble()
-                        val nextArgb = HctColorEngine.toArgb(hue, chroma, 48.0)
+                        val nextMaxC = HctColorEngine.maxChroma(hue, studioTone)
+                        val nextC = (vibrancyPct / 100.0) * nextMaxC
+                        val nextArgb = HctColorEngine.toArgb(hue, nextC, studioTone)
                         val nextHex = WorkspaceTheme.argbToHex(nextArgb)
                         hexDraft = nextHex
                         hexError = null
-                        emitSliceHex(nextHex)
+                        emitSliceHex(nextHex, rememberCurrentSlider = true)
                     },
                     valueRange = 0f..359f,
                     modifier = Modifier.fillMaxWidth().testTag("hct-hue-slider"),
                     colors = SliderDefaults.colors(
-                        thumbColor = Color(HctColorEngine.toArgb(hue, chroma, 50.0)),
-                        activeTrackColor = Color(HctColorEngine.toArgb(hue, chroma, 50.0)),
+                        thumbColor = Color(HctColorEngine.toArgb(hue, resolvedChroma, 50.0)),
+                        activeTrackColor = Color(HctColorEngine.toArgb(hue, resolvedChroma, 50.0)),
                     ),
                 )
             }
 
-            // Perceptual HCT Chroma slider (0..100)
+            // Perceptual HCT Chroma (Vibrancy) slider normalized to 0..100% of reachable gamut
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text("Chroma (Vibrancy)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("${chroma.roundToInt()}", style = FlowlynxMonoStyle, color = MaterialTheme.colorScheme.onSurface)
+                    Text("${vibrancyPct.roundToInt()}%", style = FlowlynxMonoStyle, color = MaterialTheme.colorScheme.onSurface)
                 }
                 Box(
                     modifier = Modifier
@@ -504,20 +629,21 @@ fun HctTriColorPickerCard(
                         .background(Brush.horizontalGradient(chromaStops)),
                 )
                 Slider(
-                    value = chroma.toFloat().coerceIn(0f, 100f),
-                    onValueChange = { nextChroma ->
-                        chroma = nextChroma.toDouble()
-                        val nextArgb = HctColorEngine.toArgb(hue, chroma, 48.0)
+                    value = vibrancyPct.toFloat().coerceIn(0f, 100f),
+                    onValueChange = { nextPct ->
+                        vibrancyPct = nextPct.toDouble()
+                        val nextC = (vibrancyPct / 100.0) * maxReachableChroma
+                        val nextArgb = HctColorEngine.toArgb(hue, nextC, studioTone)
                         val nextHex = WorkspaceTheme.argbToHex(nextArgb)
                         hexDraft = nextHex
                         hexError = null
-                        emitSliceHex(nextHex)
+                        emitSliceHex(nextHex, rememberCurrentSlider = true)
                     },
                     valueRange = 0f..100f,
                     modifier = Modifier.fillMaxWidth().testTag("hct-chroma-slider"),
                     colors = SliderDefaults.colors(
-                        thumbColor = Color(HctColorEngine.toArgb(hue, chroma, 50.0)),
-                        activeTrackColor = Color(HctColorEngine.toArgb(hue, chroma, 50.0)),
+                        thumbColor = Color(HctColorEngine.toArgb(hue, resolvedChroma, 50.0)),
+                        activeTrackColor = Color(HctColorEngine.toArgb(hue, resolvedChroma, 50.0)),
                     ),
                 )
             }
@@ -542,22 +668,24 @@ fun HctTriColorPickerCard(
                                 shape = CircleShape,
                             )
                             .clickable(role = Role.Button) {
-                                val hct = HctColorEngine.fromArgb(seedArgb)
-                                hue = hct.hue
-                                chroma = hct.chroma.coerceAtLeast(16.0)
+                                val (seedHue, seedPct) = vibrancyPercentFromArgb(seedArgb)
+                                hue = seedHue
+                                vibrancyPct = seedPct
                                 hexDraft = seedHex
                                 hexError = null
                                 if (activeSlice == PaletteSliceRole.PRIMARY) {
+                                    rememberedSliceHct.clear()
+                                    rememberedSliceHct[PaletteSliceRole.PRIMARY] = Triple(seedHex.uppercase(), seedHue, seedPct)
                                     val harmonized = HctColorEngine.harmonizeFromSeed(seedArgb)
-                                    onThemeChanged(
-                                        WorkspaceTheme.formatTriColor(
-                                            seedHex,
-                                            WorkspaceTheme.argbToHex(harmonized.secondaryArgb),
-                                            WorkspaceTheme.argbToHex(harmonized.tertiaryArgb),
-                                        ),
+                                    val nextTheme = WorkspaceTheme.formatTriColor(
+                                        seedHex,
+                                        WorkspaceTheme.argbToHex(harmonized.secondaryArgb),
+                                        WorkspaceTheme.argbToHex(harmonized.tertiaryArgb),
                                     )
+                                    lastEmittedTheme = WorkspaceTheme.sanitizeTheme(nextTheme)
+                                    onThemeChanged(nextTheme)
                                 } else {
-                                    emitSliceHex(seedHex)
+                                    emitSliceHex(seedHex, rememberCurrentSlider = true)
                                 }
                             }
                             .semantics { contentDescription = "Seed $seedName" },
@@ -605,16 +733,20 @@ fun HctTriColorPickerCard(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "LIVE MINI-BROWSER PREVIEW",
+                        text = "LIVE PREVIEW",
                         style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.8.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                     TextButton(
                         onClick = { previewDark = !previewDark },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier.testTag("hct-preview-mode-toggle"),
                     ) {
                         Icon(
@@ -623,7 +755,11 @@ fun HctTriColorPickerCard(
                             modifier = Modifier.size(15.dp),
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text(if (previewDark) "Dark preview" else "Light preview")
+                        Text(
+                            text = if (previewDark) "Dark" else "Light",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
                 LiveMiniBrowserPreview(

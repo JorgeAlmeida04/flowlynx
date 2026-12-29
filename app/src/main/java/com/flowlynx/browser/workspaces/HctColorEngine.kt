@@ -202,6 +202,31 @@ object HctColorEngine {
     }
 
     /**
+     * Compute the maximum in-gamut sRGB perceptual chroma (`0..100`) reachable
+     * at the given `(hue, tone)`. Used by UI vibrancy sliders so 0..100% maps
+     * linearly across real visible colors with zero clipped dead zone.
+     */
+    fun maxChroma(hue: Double, tone: Double): Double {
+        val t = sanitizeTone(tone)
+        if (t <= 0.05 || t >= 99.95) return 0.0
+        val targetY = toneToLuminance(t)
+        val rad = sanitizeHue(hue) * PI / 180.0
+        val cosH = cos(rad)
+        val sinH = sin(rad)
+        var lo = 0.0
+        var hi = 100.0 / CHROMA_SCALE
+        for (i in 0 until 16) {
+            val mid = (lo + hi) * 0.5
+            if (solveAtLuminance(cosH, sinH, mid, targetY) != null) {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        return (lo * CHROMA_SCALE).coerceIn(1.0, 100.0)
+    }
+
+    /**
      * Generate a harmonious Material 3 **Primary / Secondary / Tertiary** seed trio
      * from a single primary seed color (or Hue + Chroma).
      */

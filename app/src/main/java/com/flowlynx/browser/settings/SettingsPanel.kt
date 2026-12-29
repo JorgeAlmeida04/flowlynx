@@ -970,6 +970,18 @@ fun AppearanceSettingsPage(
         androidx.compose.foundation.isSystemInDarkTheme(),
     )
     var showHctStudio by remember { mutableStateOf(false) }
+    val sanitizedWorkspaceTheme = com.flowlynx.browser.workspaces.WorkspaceTheme.sanitizeTheme(activeWorkspaceTheme)
+    val isCustomWorkspaceTheme = com.flowlynx.browser.workspaces.WorkspaceTheme.PRESETS.none {
+        it.equals(sanitizedWorkspaceTheme, ignoreCase = true)
+    }
+    var lastCustomWorkspaceTheme by remember {
+        mutableStateOf(if (isCustomWorkspaceTheme) sanitizedWorkspaceTheme else null)
+    }
+    androidx.compose.runtime.LaunchedEffect(sanitizedWorkspaceTheme, isCustomWorkspaceTheme) {
+        if (isCustomWorkspaceTheme) {
+            lastCustomWorkspaceTheme = sanitizedWorkspaceTheme
+        }
+    }
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -1018,7 +1030,7 @@ fun AppearanceSettingsPage(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     com.flowlynx.browser.workspaces.WorkspaceTheme.PRESETS.forEachIndexed { index, preset ->
-                        val picked = com.flowlynx.browser.workspaces.WorkspaceTheme.sanitizeTheme(activeWorkspaceTheme) == preset
+                        val picked = sanitizedWorkspaceTheme == preset
                         val label = com.flowlynx.browser.workspaces.WorkspaceTheme.presetLabel(preset)
                             ?: com.flowlynx.browser.workspaces.WorkspaceTheme.PRESET_LABELS.getOrElse(index) { preset }
                         com.flowlynx.browser.workspaces.TriColorPresetSwatch(
@@ -1031,6 +1043,22 @@ fun AppearanceSettingsPage(
                             size = 46.dp,
                         )
                     }
+                    com.flowlynx.browser.workspaces.CustomPaletteSwatchSlot(
+                        customTheme = if (isCustomWorkspaceTheme) sanitizedWorkspaceTheme else lastCustomWorkspaceTheme,
+                        selected = isCustomWorkspaceTheme,
+                        darkTheme = darkPreview,
+                        onClick = {
+                            if (isCustomWorkspaceTheme) {
+                                showHctStudio = !showHctStudio
+                            } else if (lastCustomWorkspaceTheme != null) {
+                                onWorkspaceThemeChange(lastCustomWorkspaceTheme!!)
+                            } else {
+                                showHctStudio = true
+                            }
+                        },
+                        modifier = Modifier.testTag("settings-palette-custom"),
+                        size = 46.dp,
+                    )
                 }
                 androidx.compose.material3.TextButton(
                     onClick = { showHctStudio = !showHctStudio },

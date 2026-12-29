@@ -387,6 +387,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         fullHeight = fullHeight,
         themeMode = composeThemeMode,
         extraExpressiveRadii = composeExtraExpressiveRadii,
+        themeProvider = { composeWorkspaceTheme },
         themeModeProvider = { composeThemeMode },
         extraExpressiveRadiiProvider = { composeExtraExpressiveRadii },
         content = content,

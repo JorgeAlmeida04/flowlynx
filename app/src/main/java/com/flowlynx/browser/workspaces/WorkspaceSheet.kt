@@ -611,9 +611,21 @@ class WorkspaceSheet(
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
+                    val sanitizedSheetTheme = WorkspaceTheme.sanitizeTheme(theme)
+                    val isCustomSheetTheme = WorkspaceTheme.PRESETS.none {
+                        it.equals(sanitizedSheetTheme, ignoreCase = true)
+                    }
+                    var lastCustomSheetTheme by remember {
+                        mutableStateOf(if (isCustomSheetTheme) sanitizedSheetTheme else null)
+                    }
+                    LaunchedEffect(sanitizedSheetTheme, isCustomSheetTheme) {
+                        if (isCustomSheetTheme) {
+                            lastCustomSheetTheme = sanitizedSheetTheme
+                        }
+                    }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         WorkspaceTheme.PRESETS.forEachIndexed { index, preset ->
-                            val picked = WorkspaceTheme.sanitizeTheme(theme) == preset &&
+                            val picked = sanitizedSheetTheme == preset &&
                                 (WorkspaceTheme.isSystemTheme(theme) || WorkspaceTheme.isValidHex(theme))
                             val swatchLabel = WorkspaceTheme.presetLabel(preset)
                                 ?: WorkspaceTheme.PRESET_LABELS.getOrElse(index) { preset }
@@ -626,6 +638,22 @@ class WorkspaceSheet(
                                 size = 46.dp,
                             )
                         }
+                        CustomPaletteSwatchSlot(
+                            customTheme = if (isCustomSheetTheme) sanitizedSheetTheme else lastCustomSheetTheme,
+                            selected = isCustomSheetTheme,
+                            darkTheme = darkTheme,
+                            onClick = {
+                                if (isCustomSheetTheme) {
+                                    advanced = !advanced
+                                } else if (lastCustomSheetTheme != null) {
+                                    theme = lastCustomSheetTheme!!
+                                    themeError = null
+                                } else {
+                                    advanced = true
+                                }
+                            },
+                            size = 46.dp,
+                        )
                     }
                 }
             }

@@ -340,11 +340,16 @@ class BrowserSurfaceSheet(
     private val fullHeight: Boolean = true,
     private val themeMode: String = AppPreferences.DEFAULT_THEME_MODE,
     private val extraExpressiveRadii: Boolean = AppPreferences.DEFAULT_EXTRA_EXPRESSIVE_RADII,
+    private val themeProvider: (() -> String)? = null,
     private val themeModeProvider: (() -> String)? = null,
     private val extraExpressiveRadiiProvider: (() -> Boolean)? = null,
     private val content: @Composable () -> Unit,
 ) : BottomSheetDialogFragment() {
-    private fun syncDialogSystemBars(win: android.view.Window?, resolvedDark: Boolean) {
+    private fun syncDialogSystemBars(
+        win: android.view.Window?,
+        resolvedDark: Boolean,
+        activeTheme: String = themeProvider?.invoke() ?: theme,
+    ) {
         val window = win ?: return
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         val lightBars = !private && !resolvedDark
@@ -353,7 +358,7 @@ class BrowserSurfaceSheet(
             isAppearanceLightNavigationBars = lightBars
         }
         if (fullHeight) {
-            val surfaceArgb = com.flowlynx.ui.theme.surfaceColorForTheme(theme, private, resolvedDark)
+            val surfaceArgb = com.flowlynx.ui.theme.surfaceColorForTheme(activeTheme, private, resolvedDark)
             window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(surfaceArgb))
             window.decorView.setBackgroundColor(surfaceArgb)
         } else {
@@ -407,15 +412,16 @@ class BrowserSurfaceSheet(
             isSaveFromParentEnabled = false
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
+                val activeTheme = themeProvider?.invoke() ?: theme
                 val activeThemeMode = themeModeProvider?.invoke() ?: themeMode
                 val activeExtraRadii = extraExpressiveRadiiProvider?.invoke() ?: extraExpressiveRadii
                 val systemDark = isSystemInDarkTheme()
                 val resolvedDark = resolveDarkTheme(activeThemeMode, systemDark)
                 SideEffect {
-                    syncDialogSystemBars(dialog?.window, resolvedDark)
+                    syncDialogSystemBars(dialog?.window, resolvedDark, activeTheme)
                 }
                 Flowlynx_Theme(
-                    workspaceTheme = theme,
+                    workspaceTheme = activeTheme,
                     isPrivate = private,
                     themeMode = activeThemeMode,
                     extraExpressiveRadii = activeExtraRadii,
