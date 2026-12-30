@@ -3,12 +3,16 @@ package com.flowlynx.browser.downloads
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilledTonalButton
@@ -67,7 +71,8 @@ fun DownloadsPanelContent(
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 14.dp)
             .testTag("downloads-panel"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -98,74 +103,86 @@ fun DownloadsPanelContent(
             },
         )
 
-        if (isPrivate) {
-            ExpressiveTonalCard(cornerRadius = 20.dp) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = FlowlynxIcons.ShieldLock,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.downloads_private_notice),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("downloads-private-notice"),
-                    )
-                }
-            }
-        }
-
-        if (state.isEmpty) {
-            ExpressiveTonalCard(
-                modifier = Modifier.testTag("downloads-empty-state"),
-                cornerRadius = 22.dp,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Surface(
-                        modifier = Modifier.size(42.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (isPrivate) {
+                item(key = "downloads-private-notice") {
+                    ExpressiveTonalCard(cornerRadius = 20.dp) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                             Icon(
-                                imageVector = FlowlynxIcons.Download,
+                                imageVector = FlowlynxIcons.ShieldLock,
                                 contentDescription = null,
-                                modifier = Modifier.size(22.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.downloads_private_notice),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("downloads-private-notice"),
                             )
                         }
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            text = stringResource(R.string.downloads_empty_title),
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = stringResource(R.string.downloads_empty_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                }
+            }
+
+            if (state.isEmpty) {
+                item(key = "downloads-empty") {
+                    ExpressiveTonalCard(
+                        modifier = Modifier.testTag("downloads-empty-state"),
+                        cornerRadius = 22.dp,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Surface(
+                                modifier = Modifier.size(42.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = FlowlynxIcons.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = stringResource(R.string.downloads_empty_title),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(R.string.downloads_empty_subtitle),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        if (state.active.isNotEmpty()) {
-            ExpressiveSectionLabel(stringResource(R.string.downloads_section_active))
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (item in state.active) {
+            if (state.active.isNotEmpty()) {
+                item(key = "section-active") {
+                    ExpressiveSectionLabel(stringResource(R.string.downloads_section_active))
+                }
+                items(
+                    items = state.active,
+                    key = { "active-${it.id}" },
+                ) { item ->
                     ActiveDownloadCard(
                         item = item,
                         onCancel = {
@@ -175,15 +192,15 @@ fun DownloadsPanelContent(
                     )
                 }
             }
-        }
 
-        if (state.finished.isNotEmpty()) {
-            ExpressiveSectionLabel(stringResource(R.string.downloads_section_completed))
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (item in state.finished) {
+            if (state.finished.isNotEmpty()) {
+                item(key = "section-completed") {
+                    ExpressiveSectionLabel(stringResource(R.string.downloads_section_completed))
+                }
+                items(
+                    items = state.finished,
+                    key = { "done-${it.id}" },
+                ) { item ->
                     FinishedDownloadCard(
                         item = item,
                         relativeTime = GlobalHistoryPolicy.relativeTimeLabel(item.createdAtEpochMs, nowEpochMs),

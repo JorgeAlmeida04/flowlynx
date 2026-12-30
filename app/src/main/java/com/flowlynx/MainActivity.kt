@@ -2363,12 +2363,16 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 refreshDownloadsSheetState()
             }
         }
+        coordinator.setDownloadsPanelVisible(true)
         val sheet = com.flowlynx.browser.menu.BrowserSurfaceSheet(
             theme = workspace.theme,
             private = isPrivate,
-            onDismissed = { focusHistoryInvoker() },
+            onDismissed = {
+                if (::coordinator.isInitialized) coordinator.setDownloadsPanelVisible(false)
+                focusHistoryInvoker()
+            },
             fullHeight = true,
-            scrollable = true,
+            scrollable = false,
             themeMode = composeThemeMode,
             extraExpressiveRadii = composeExtraExpressiveRadii,
         ) {

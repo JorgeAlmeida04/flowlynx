@@ -268,6 +268,9 @@ class FlowlynxApp : Application() {
     private val sessionDownloadRetryMap = mutableMapOf<String, com.flowlynx.browser.downloads.WebDownloadRequest>()
     private var downloadsHydratedFromDb = false
     private var downloadPollJob: Job? = null
+    @Volatile private var downloadsPanelVisible = false
+    // RAM cache avoiding redundant SQLite writes on repeated onTitleChange pings per tab.
+    private val lastRecordedHistoryByTab = mutableMapOf<UUID, Pair<String, String>>()
 
     fun currentVersionCode(): Int = try {
         packageManager.getPackageInfo(packageName, 0).longVersionCode.toInt()
@@ -2845,15 +2848,22 @@ class FlowlynxApp : Application() {
                         val recordUrl = tab.currentUrl
                         val recordTitle = tab.title
                         val recordWorkspaceId = workspace.id.toString()
-                        metadataScope.launch {
-                            runCatching {
-                                metadataRepository?.recordGlobalHistoryVisit(
-                                    rawUrl = recordUrl,
-                                    rawTitle = recordTitle,
-                                    isPrivateWorkspace = false,
-                                    isPrivateTab = false,
-                                    workspaceId = recordWorkspaceId,
-                                )
+                        val safe = SafeNavigationUrl.produce(recordUrl)
+                        if (safe != null) {
+                            val host = SafeNavigationUrl.domainLabel(safe)
+                            val cleanTitle = com.flowlynx.browser.history.GlobalHistoryPolicy.sanitizeTitle(recordTitle, host)
+                            if (lastRecordedHistoryByTab.size > 128) lastRecordedHistoryByTab.clear()
+                            lastRecordedHistoryByTab[tab.id] = safe to cleanTitle
+                            metadataScope.launch {
+                                runCatching {
+                                    metadataRepository?.recordGlobalHistoryVisit(
+                                        rawUrl = recordUrl,
+                                        rawTitle = recordTitle,
+                                        isPrivateWorkspace = false,
+                                        isPrivateTab = false,
+                                        workspaceId = recordWorkspaceId,
+                                    )
+                                }
                             }
                         }
                     }
@@ -2921,14 +2931,23 @@ class FlowlynxApp : Application() {
                     if (!workspace.isPrivate && !tab.isPrivate && tab.currentUrl.isNotBlank()) {
                         val updateUrl = tab.currentUrl
                         val updateTitle = tab.title
-                        metadataScope.launch {
-                            runCatching {
-                                metadataRepository?.updateGlobalHistoryTitle(
-                                    rawUrl = updateUrl,
-                                    rawTitle = updateTitle,
-                                    isPrivateWorkspace = false,
-                                    isPrivateTab = false,
-                                )
+                        val safe = SafeNavigationUrl.produce(updateUrl)
+                        if (safe != null) {
+                            val host = SafeNavigationUrl.domainLabel(safe)
+                            val cleanTitle = com.flowlynx.browser.history.GlobalHistoryPolicy.sanitizeTitle(updateTitle, host)
+                            val cached = lastRecordedHistoryByTab[tab.id]
+                            if (cleanTitle != host && (cached == null || cached.first != safe || cached.second != cleanTitle)) {
+                                lastRecordedHistoryByTab[tab.id] = safe to cleanTitle
+                                metadataScope.launch {
+                                    runCatching {
+                                        metadataRepository?.updateGlobalHistoryTitle(
+                                            rawUrl = updateUrl,
+                                            rawTitle = updateTitle,
+                                            isPrivateWorkspace = false,
+                                            isPrivateTab = false,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -7620,7 +7639,10 @@ class FlowlynxApp : Application() {
         }
         if (cleanupStandardIds.isNotEmpty()) {
             if (clearDurableUrls) checkNotNull(repository).clearPurgeHistoryUrls(scopeKey)
-            if (history) checkNotNull(repository).clearGlobalHistory(scopeKey)
+            if (history) {
+                withContext(Dispatchers.Main) { lastRecordedHistoryByTab.clear() }
+                checkNotNull(repository).clearGlobalHistory(scopeKey)
+            }
             purgeBoundary?.invoke("metadata-cleaned")
             if (BrowsingDataPurge.shouldClearSiteData(categories)) {
                 val store = checkNotNull(permissionStore) { "Permission store unavailable" }
@@ -8284,14 +8306,28 @@ class FlowlynxApp : Application() {
         }.getOrDefault(false)
     }
 
+    fun setDownloadsPanelVisible(visible: Boolean) {
+        requireMainThread()
+        downloadsPanelVisible = visible
+        if (visible) {
+            refreshDownloadsFromSystem()
+            startDownloadPollingIfNeeded()
+        } else {
+            downloadPollJob?.cancel()
+            downloadPollJob = null
+        }
+    }
+
     private fun startDownloadPollingIfNeeded() {
+        if (!downloadsPanelVisible) return
         val anyActive = standardDownloads.any { it.status.isActive } ||
             privateDownloads.any { it.status.isActive }
         if (!anyActive) return
         if (downloadPollJob?.isActive == true) return
         downloadPollJob = startupScope.launch {
-            while (true) {
+            while (downloadsPanelVisible) {
                 delay(1_000L)
+                if (!downloadsPanelVisible) break
                 val stillActive = standardDownloads.any { it.status.isActive } ||
                     privateDownloads.any { it.status.isActive }
                 if (!stillActive) break

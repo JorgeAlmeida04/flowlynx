@@ -129,6 +129,15 @@ android {
         compose = true
         buildConfig = true
     }
+    packaging {
+        resources {
+            excludes += setOf(
+                "DebugProbesKt.bin",
+                "META-INF/*.kotlin_module",
+                "play-services-*.properties",
+            )
+        }
+    }
     splits {
         abi {
             isEnable = true

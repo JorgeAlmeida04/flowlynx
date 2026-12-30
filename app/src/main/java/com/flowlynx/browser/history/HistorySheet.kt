@@ -11,16 +11,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -389,8 +390,7 @@ internal fun HistoryPanelContent(
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
+            .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .testTag("history-panel"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -538,125 +538,139 @@ internal fun HistoryPanelContent(
             }
         }
 
-        if (selectedTab == HistorySheet.InitialTab.ALL_HISTORY) {
-            if (isPrivate) {
-                ExpressiveTonalCard(cornerRadius = 22.dp) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = FlowlynxIcons.ShieldLock,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = stringResource(R.string.history_private_paused_title),
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = stringResource(R.string.history_private_paused_body),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("history-private-notice"),
-                            )
-                        }
-                    }
-                }
-            } else if (globalEntries.isEmpty()) {
-                ExpressiveTonalCard(cornerRadius = 20.dp) {
-                    Text(
-                        text = stringResource(R.string.history_global_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("history-global-empty-state"),
-                    )
-                }
-            } else if (groupedGlobalSections.isEmpty()) {
-                ExpressiveTonalCard(cornerRadius = 20.dp) {
-                    Text(
-                        text = stringResource(R.string.history_filter_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("history-filter-empty"),
-                    )
-                    FilledTonalButton(
-                        onClick = { filterQuery = "" },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(stringResource(R.string.history_filter_clear))
-                    }
-                }
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    for (section in groupedGlobalSections) {
-                        ExpressiveSectionLabel(section.bucket.label)
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            for (entry in section.items) {
-                                GlobalHistoryEntryCard(
-                                    entry = entry,
-                                    relativeTime = GlobalHistoryPolicy.relativeTimeLabel(
-                                        entry.visitedAtEpochMs,
-                                        nowEpochMs,
-                                    ),
-                                    onOpen = {
-                                        haptics.tap()
-                                        onOpenGlobalUrl(entry.sanitizedUrl, false)
-                                    },
-                                    onOpenNewTab = {
-                                        haptics.tap()
-                                        onOpenGlobalUrl(entry.sanitizedUrl, true)
-                                    },
-                                    onDelete = {
-                                        haptics.tap()
-                                        onDeleteGlobalEntry(entry.id)
-                                    },
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (selectedTab == HistorySheet.InitialTab.ALL_HISTORY) {
+                if (isPrivate) {
+                    item(key = "private-notice") {
+                        ExpressiveTonalCard(cornerRadius = 22.dp) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = FlowlynxIcons.ShieldLock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp),
                                 )
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.history_private_paused_title),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.history_private_paused_body),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.testTag("history-private-notice"),
+                                    )
+                                }
                             }
                         }
                     }
-                }
-            }
-        } else {
-            if (snapshot.entries.isEmpty()) {
-                ExpressiveTonalCard(cornerRadius = 20.dp) {
-                    Text(
-                        text = stringResource(R.string.history_sheet_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("history-empty-state"),
-                    )
-                }
-            } else if (filteredTabEntries.isEmpty()) {
-                ExpressiveTonalCard(cornerRadius = 20.dp) {
-                    Text(
-                        text = stringResource(R.string.history_filter_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("history-filter-empty"),
-                    )
-                    FilledTonalButton(
-                        onClick = { filterQuery = "" },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(stringResource(R.string.history_filter_clear))
+                } else if (globalEntries.isEmpty()) {
+                    item(key = "global-empty") {
+                        ExpressiveTonalCard(cornerRadius = 20.dp) {
+                            Text(
+                                text = stringResource(R.string.history_global_empty),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("history-global-empty-state"),
+                            )
+                        }
+                    }
+                } else if (groupedGlobalSections.isEmpty()) {
+                    item(key = "global-filter-empty") {
+                        ExpressiveTonalCard(cornerRadius = 20.dp) {
+                            Text(
+                                text = stringResource(R.string.history_filter_empty),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("history-filter-empty"),
+                            )
+                            FilledTonalButton(
+                                onClick = { filterQuery = "" },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(stringResource(R.string.history_filter_clear))
+                            }
+                        }
+                    }
+                } else {
+                    for (section in groupedGlobalSections) {
+                        item(key = "section-${section.bucket.name}") {
+                            ExpressiveSectionLabel(
+                                text = section.bucket.label,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                        items(
+                            items = section.items,
+                            key = { it.id },
+                        ) { entry ->
+                            GlobalHistoryEntryCard(
+                                entry = entry,
+                                relativeTime = GlobalHistoryPolicy.relativeTimeLabel(
+                                    entry.visitedAtEpochMs,
+                                    nowEpochMs,
+                                ),
+                                onOpen = {
+                                    haptics.tap()
+                                    onOpenGlobalUrl(entry.sanitizedUrl, false)
+                                },
+                                onOpenNewTab = {
+                                    haptics.tap()
+                                    onOpenGlobalUrl(entry.sanitizedUrl, true)
+                                },
+                                onDelete = {
+                                    haptics.tap()
+                                    onDeleteGlobalEntry(entry.id)
+                                },
+                            )
+                        }
                     }
                 }
             } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for (item in filteredTabEntries) {
+                if (snapshot.entries.isEmpty()) {
+                    item(key = "tab-empty") {
+                        ExpressiveTonalCard(cornerRadius = 20.dp) {
+                            Text(
+                                text = stringResource(R.string.history_sheet_empty),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("history-empty-state"),
+                            )
+                        }
+                    }
+                } else if (filteredTabEntries.isEmpty()) {
+                    item(key = "tab-filter-empty") {
+                        ExpressiveTonalCard(cornerRadius = 20.dp) {
+                            Text(
+                                text = stringResource(R.string.history_filter_empty),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("history-filter-empty"),
+                            )
+                            FilledTonalButton(
+                                onClick = { filterQuery = "" },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(stringResource(R.string.history_filter_clear))
+                            }
+                        }
+                    }
+                } else {
+                    items(
+                        items = filteredTabEntries,
+                        key = { "tab-${it.originalIndex}" },
+                    ) { item ->
                         HistoryEntryCard(
                             item = item,
                             onClick = { onSelectEntry(item.originalIndex) },
