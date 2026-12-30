@@ -57,9 +57,9 @@ object UpgradeBannerPolicy {
     ): BubblePillModel.UpgradeWhatsNew {
         val cleanVersion = versionName.trim().ifEmpty { ReleaseNotesPolicy.LATEST_VERSION_NAME }
         val subtitle = if (isPlayStoreInstall) {
-            "Global History, M3 Download Manager & quick-close Private Workspaces. Tap for What's new"
+            "Big-screen side-anchored page menu & 1-tap Zen-to-Bubble. Tap for What's new"
         } else {
-            "Global History, M3 Download Manager, quick-close Private Workspaces & auto update checks on. Tap for details"
+            "Big-screen side-anchored page menu, 1-tap Zen-to-Bubble & auto update checks on. Tap for details"
         }
         return BubblePillModel.UpgradeWhatsNew(
             versionName = cleanVersion,

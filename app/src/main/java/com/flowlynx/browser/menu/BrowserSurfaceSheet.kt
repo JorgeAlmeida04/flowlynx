@@ -6,9 +6,12 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -26,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -49,6 +53,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,7 +62,9 @@ import com.flowlynx.browser.input.rememberFlowlynxHaptics
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.tabs.OverviewMotion
 import com.flowlynx.browser.tabs.TabsSheet
+import com.flowlynx.browser.toolbar.BubbleGeometry
 import com.flowlynx.browser.toolbar.SafeChromeOverlay
+import com.flowlynx.browser.toolbar.ZenSidebarPolicy
 import com.flowlynx.ui.theme.FlowlynxIcons
 import com.flowlynx.ui.theme.FlowlynxMonoStyle
 import com.flowlynx.ui.theme.Flowlynx_Theme
@@ -114,6 +121,128 @@ object ScopedMenus {
             proportionalThreshold.coerceAtLeast(1f),
         )
         return offset >= distanceThreshold
+    }
+
+    const val POPOVER_TARGET_WIDTH_DP = 336f
+    const val POPOVER_MIN_WIDTH_DP = 220f
+    const val POPOVER_EDGE_MARGIN_DP = 12f
+    const val POPOVER_RAIL_GAP_DP = 10f
+    const val POPOVER_SIDEBAR_GAP_DP = 10f
+
+    /** Chrome surface currently hosting the browser bar `⋮` trigger. */
+    enum class PageMenuChromeContext {
+        /** Compact phone (<600dp) bottom navigation pill -> centered bottom sheet. */
+        COMPACT_BOTTOM_PILL,
+        /** Big-screen (>=600dp) floating vertical Wide Rail -> side-anchored popover. */
+        WIDE_RAIL,
+        /** Big-screen (>=600dp) docked Zen Sidebar -> canvas-side edge-clamped popover. */
+        ZEN_SIDEBAR,
+    }
+
+    enum class PopoverVerticalAnchor {
+        CENTER,
+        TOP,
+    }
+
+    data class PopoverPlacement(
+        val isPopover: Boolean,
+        val widthDp: Float,
+        val maxHeightDp: Float,
+        val offsetXFromLeftDp: Float,
+        val topMarginDp: Float,
+        val verticalAnchor: PopoverVerticalAnchor,
+        val slideFromRight: Boolean,
+    )
+
+    /**
+     * Pure-JVM placement resolver for `PageMenuOverlay`.
+     *
+     * - Phone bottom pill uses the bottom sheet (`isPopover = false`).
+     * - Wide Rail pops out horizontally beside the left/right rail, centered vertically
+     *   alongside the floating rail so it stays right beside the user's thumb in both
+     *   portrait and landscape.
+     * - Zen Sidebar anchors near the top `⋮` button on the canvas side beside the
+     *   sidebar's inner edge, clamping cleanly inward over the sidebar rim when the
+     *   user drags the sidebar wide on a narrower portrait tablet.
+     * - Short viewports (e.g., phone rotated into landscape) keep the exact same
+     *   single-column popover with `maxHeightDp` clamped to viewport safe bounds so
+     *   the card scrolls smoothly inside.
+     */
+    fun resolvePopoverPlacement(
+        chromeContext: PageMenuChromeContext,
+        dockRight: Boolean,
+        viewportWidthDp: Float,
+        viewportHeightDp: Float,
+        sidebarWidthDp: Float = ZenSidebarPolicy.DEFAULT_SIDEBAR_WIDTH_DP,
+        safeInsetLeftDp: Float = 0f,
+        safeInsetRightDp: Float = 0f,
+        safeInsetTopDp: Float = 0f,
+        safeInsetBottomDp: Float = 0f,
+    ): PopoverPlacement {
+        val safeW = if (viewportWidthDp.isFinite() && viewportWidthDp > 0f) viewportWidthDp else 800f
+        val safeH = if (viewportHeightDp.isFinite() && viewportHeightDp > 0f) viewportHeightDp else 600f
+        val insetL = safeInsetLeftDp.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+        val insetR = safeInsetRightDp.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+        val insetT = safeInsetTopDp.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+        val insetB = safeInsetBottomDp.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+
+        if (chromeContext == PageMenuChromeContext.COMPACT_BOTTOM_PILL) {
+            return PopoverPlacement(
+                isPopover = false,
+                widthDp = minOf(safeW, 540f),
+                maxHeightDp = (safeH - insetT - insetB).coerceAtLeast(180f),
+                offsetXFromLeftDp = 0f,
+                topMarginDp = insetT,
+                verticalAnchor = PopoverVerticalAnchor.CENTER,
+                slideFromRight = false,
+            )
+        }
+
+        val usableWidth = (safeW - insetL - insetR - POPOVER_EDGE_MARGIN_DP * 2f).coerceAtLeast(POPOVER_MIN_WIDTH_DP)
+        val width = minOf(POPOVER_TARGET_WIDTH_DP, usableWidth)
+        val maxHeight = (safeH - insetT - insetB - POPOVER_EDGE_MARGIN_DP * 2f).coerceAtLeast(180f)
+
+        val minX = insetL + POPOVER_EDGE_MARGIN_DP
+        val maxX = (safeW - insetR - POPOVER_EDGE_MARGIN_DP - width).coerceAtLeast(minX)
+
+        val desiredX = when (chromeContext) {
+            PageMenuChromeContext.WIDE_RAIL -> {
+                val railClearance = BubbleGeometry.WIDE_RAIL_WIDTH_DP +
+                    BubbleGeometry.WIDE_RAIL_INSET_DP +
+                    POPOVER_RAIL_GAP_DP
+                if (dockRight) {
+                    safeW - insetR - railClearance - width
+                } else {
+                    insetL + railClearance
+                }
+            }
+            PageMenuChromeContext.ZEN_SIDEBAR -> {
+                val clampedSidebar = ZenSidebarPolicy.clampSidebarWidthDp(
+                    requestedDp = sidebarWidthDp,
+                    viewportWidthDp = safeW,
+                )
+                if (dockRight) {
+                    safeW - clampedSidebar - POPOVER_SIDEBAR_GAP_DP - width
+                } else {
+                    clampedSidebar + POPOVER_SIDEBAR_GAP_DP
+                }
+            }
+            PageMenuChromeContext.COMPACT_BOTTOM_PILL -> minX
+        }
+
+        return PopoverPlacement(
+            isPopover = true,
+            widthDp = width,
+            maxHeightDp = maxHeight,
+            offsetXFromLeftDp = desiredX.coerceIn(minX, maxX),
+            topMarginDp = insetT + POPOVER_EDGE_MARGIN_DP,
+            verticalAnchor = if (chromeContext == PageMenuChromeContext.ZEN_SIDEBAR) {
+                PopoverVerticalAnchor.TOP
+            } else {
+                PopoverVerticalAnchor.CENTER
+            },
+            slideFromRight = dockRight,
+        )
     }
 
     enum class PageQuickActionId {
@@ -190,20 +319,25 @@ object ScopedMenus {
         canReload: Boolean = hasActiveTab && hasSafeUrl,
         canCollapseToBubble: Boolean = hasActiveTab,
         activeDownloadsCount: Int = 0,
+        chromeContext: PageMenuChromeContext = PageMenuChromeContext.COMPACT_BOTTOM_PILL,
     ): PageMenuModel {
         val safeHistory = historyCount.coerceAtLeast(0)
         val safeExtensions = extensionCount.coerceAtLeast(0)
         val safeActiveDownloads = activeDownloadsCount.coerceAtLeast(0)
+        val isZenSidebar = chromeContext == PageMenuChromeContext.ZEN_SIDEBAR
+        val isWideRail = chromeContext == PageMenuChromeContext.WIDE_RAIL
         val quick = buildList {
-            add(
-                QuickActionItem(
-                    id = PageQuickActionId.NEW_TAB,
-                    label = "New tab",
-                    iconGlyph = "+",
-                    contentDescription = "New tab",
-                    enabled = true,
-                ),
-            )
+            if (!isZenSidebar) {
+                add(
+                    QuickActionItem(
+                        id = PageQuickActionId.NEW_TAB,
+                        label = "New tab",
+                        iconGlyph = "+",
+                        contentDescription = "New tab",
+                        enabled = true,
+                    ),
+                )
+            }
             add(
                 QuickActionItem(
                     id = PageQuickActionId.PRIVATE,
@@ -213,45 +347,71 @@ object ScopedMenus {
                     enabled = true,
                 ),
             )
-            add(
-                QuickActionItem(
-                    id = PageQuickActionId.BUBBLE,
-                    label = "Bubble",
-                    iconGlyph = "◯",
-                    contentDescription = "Minimize bar to bubble",
-                    enabled = hasActiveTab && canCollapseToBubble,
-                ),
-            )
-            add(
-                QuickActionItem(
-                    id = PageQuickActionId.RELOAD,
-                    label = "Reload",
-                    iconGlyph = "↻",
-                    contentDescription = "Reload page",
-                    enabled = hasActiveTab && canReload,
-                ),
-            )
-            if (!isPrivate) {
+            if (isZenSidebar) {
+                // In Zen Sidebar, New tab / Reload / Copy URL already live directly
+                // on the sidebar, leaving Private + Pin [Standard] + 1-tap Bubble.
+                if (!isPrivate) {
+                    add(
+                        QuickActionItem(
+                            id = PageQuickActionId.PIN,
+                            label = if (isPinned) "Pinned" else "Pin",
+                            iconGlyph = "📌",
+                            contentDescription = if (isPinned) "Unpin current tab" else "Pin current tab",
+                            enabled = hasActiveTab,
+                            active = hasActiveTab && isPinned,
+                        ),
+                    )
+                }
                 add(
                     QuickActionItem(
-                        id = PageQuickActionId.PIN,
-                        label = if (isPinned) "Pinned" else "Pin",
-                        iconGlyph = "📌",
-                        contentDescription = if (isPinned) "Unpin current tab" else "Pin current tab",
-                        enabled = hasActiveTab,
-                        active = hasActiveTab && isPinned,
+                        id = PageQuickActionId.BUBBLE,
+                        label = "Bubble",
+                        iconGlyph = "◯",
+                        contentDescription = "Minimize sidebar to bubble",
+                        enabled = hasActiveTab && canCollapseToBubble,
+                    ),
+                )
+            } else {
+                add(
+                    QuickActionItem(
+                        id = PageQuickActionId.BUBBLE,
+                        label = "Bubble",
+                        iconGlyph = "◯",
+                        contentDescription = "Minimize bar to bubble",
+                        enabled = hasActiveTab && canCollapseToBubble,
+                    ),
+                )
+                add(
+                    QuickActionItem(
+                        id = PageQuickActionId.RELOAD,
+                        label = "Reload",
+                        iconGlyph = "↻",
+                        contentDescription = "Reload page",
+                        enabled = hasActiveTab && canReload,
+                    ),
+                )
+                if (!isPrivate) {
+                    add(
+                        QuickActionItem(
+                            id = PageQuickActionId.PIN,
+                            label = if (isPinned) "Pinned" else "Pin",
+                            iconGlyph = "📌",
+                            contentDescription = if (isPinned) "Unpin current tab" else "Pin current tab",
+                            enabled = hasActiveTab,
+                            active = hasActiveTab && isPinned,
+                        ),
+                    )
+                }
+                add(
+                    QuickActionItem(
+                        id = PageQuickActionId.COPY_URL,
+                        label = "Copy URL",
+                        iconGlyph = "⧉",
+                        contentDescription = "Copy page URL",
+                        enabled = hasActiveTab && hasSafeUrl,
                     ),
                 )
             }
-            add(
-                QuickActionItem(
-                    id = PageQuickActionId.COPY_URL,
-                    label = "Copy URL",
-                    iconGlyph = "⧉",
-                    contentDescription = "Copy page URL",
-                    enabled = hasActiveTab && hasSafeUrl,
-                ),
-            )
         }
         val panels = buildList {
             add(
@@ -272,15 +432,17 @@ object ScopedMenus {
                     contentDescription = if (safeActiveDownloads > 0) "Downloads, $safeActiveDownloads active" else "Downloads",
                 ),
             )
-            add(
-                PanelRowItem(
-                    id = PagePanelId.EXTENSIONS,
-                    label = "Extensions",
-                    badge = if (safeExtensions > 0) "$safeExtensions ON" else null,
-                    enabled = true,
-                    contentDescription = if (safeExtensions > 0) "Extensions, $safeExtensions active" else "Extensions",
-                ),
-            )
+            if (!isWideRail && !isZenSidebar) {
+                add(
+                    PanelRowItem(
+                        id = PagePanelId.EXTENSIONS,
+                        label = "Extensions",
+                        badge = if (safeExtensions > 0) "$safeExtensions ON" else null,
+                        enabled = true,
+                        contentDescription = if (safeExtensions > 0) "Extensions, $safeExtensions active" else "Extensions",
+                    ),
+                )
+            }
             if (!isPrivate) {
                 add(
                     PanelRowItem(
@@ -607,6 +769,9 @@ fun PageMenuOverlay(
     motionEnabled: Boolean,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    chromeContext: ScopedMenus.PageMenuChromeContext = ScopedMenus.PageMenuChromeContext.COMPACT_BOTTOM_PILL,
+    dockRight: Boolean = false,
+    sidebarWidthDp: Float = ZenSidebarPolicy.DEFAULT_SIDEBAR_WIDTH_DP,
     content: @Composable () -> Unit,
 ) {
     val radii = LocalFlowlynxRadii.current
@@ -623,8 +788,9 @@ fun PageMenuOverlay(
     var settleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val dismissDistancePx = with(density) { 96.dp.toPx() }
     val dismissVelocityPx = with(density) { 700.dp.toPx() }
+    val isPopoverMode = chromeContext != ScopedMenus.PageMenuChromeContext.COMPACT_BOTTOM_PILL
 
-    LaunchedEffect(visible) {
+    LaunchedEffect(visible, chromeContext) {
         if (visible) {
             settleJob?.cancel()
             dragOffsetPx = 0f
@@ -660,8 +826,8 @@ fun PageMenuOverlay(
         }
     }
 
-    LaunchedEffect(scrollState.isScrollInProgress, handleDragging, visible) {
-        if (visible && !scrollState.isScrollInProgress && !handleDragging && dragOffsetPx > 0f) {
+    LaunchedEffect(scrollState.isScrollInProgress, handleDragging, visible, isPopoverMode) {
+        if (visible && !isPopoverMode && !scrollState.isScrollInProgress && !handleDragging && dragOffsetPx > 0f) {
             settleOrDismiss(0f)
         }
     }
@@ -710,93 +876,190 @@ fun PageMenuOverlay(
     AnimatedVisibility(
         visible = visible,
         modifier = modifier.fillMaxSize(),
-        enter = if (motionEnabled) fadeIn() else fadeIn(androidx.compose.animation.core.tween(0)),
-        exit = if (motionEnabled) fadeOut() else fadeOut(androidx.compose.animation.core.tween(0)),
+        enter = if (motionEnabled) fadeIn(tween(170)) else fadeIn(tween(0)),
+        exit = if (motionEnabled) fadeOut(tween(130)) else fadeOut(tween(0)),
     ) {
-        val dragFraction = if (sheetHeightPx > 0f) (dragOffsetPx / sheetHeightPx).coerceIn(0f, 1f) else 0f
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.42f * (1f - dragFraction * 0.65f)))
-                .clickable(
-                    interactionSource = scrimInteraction,
-                    indication = null,
-                    onClick = onDismiss,
-                )
-                .testTag("page-menu-overlay")
-                .semantics { contentDescription = "Page menu. Tap outside to dismiss." },
-            contentAlignment = Alignment.BottomCenter,
-        ) {
-            Surface(
+        if (isPopoverMode) {
+            val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout).asPaddingValues()
+            val insetL = safeInsets.calculateLeftPadding(LayoutDirection.Ltr).value
+            val insetR = safeInsets.calculateRightPadding(LayoutDirection.Ltr).value
+            val insetT = safeInsets.calculateTopPadding().value
+            val insetB = safeInsets.calculateBottomPadding().value
+
+            BoxWithConstraints(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 540.dp)
-                    .wrapContentHeight()
-                    .onSizeChanged { sheetHeightPx = it.height.toFloat() }
-                    .nestedScroll(nestedScrollConnection)
-                    .graphicsLayer { translationY = dragOffsetPx }
-                    .animateEnterExit(
-                        enter = if (motionEnabled) slideInVertically { it / 3 } else slideInVertically(
-                            androidx.compose.animation.core.tween(0),
-                        ) { 0 },
-                        exit = if (motionEnabled) slideOutVertically { it / 3 } else slideOutVertically(
-                            androidx.compose.animation.core.tween(0),
-                        ) { 0 },
-                    )
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f))
                     .clickable(
-                        interactionSource = sheetInteraction,
+                        interactionSource = scrimInteraction,
                         indication = null,
-                        onClick = {},
-                    ),
-                shape = RoundedCornerShape(topStart = radii.sheet, topEnd = radii.sheet),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        onClick = onDismiss,
+                    )
+                    .testTag("page-menu-overlay")
+                    .semantics { contentDescription = "Page menu. Tap outside to dismiss." },
             ) {
-                Column(
+                val placement = ScopedMenus.resolvePopoverPlacement(
+                    chromeContext = chromeContext,
+                    dockRight = dockRight,
+                    viewportWidthDp = maxWidth.value,
+                    viewportHeightDp = maxHeight.value,
+                    sidebarWidthDp = sidebarWidthDp,
+                    safeInsetLeftDp = insetL,
+                    safeInsetRightDp = insetR,
+                    safeInsetTopDp = insetT,
+                    safeInsetBottomDp = insetB,
+                )
+                val align = if (placement.verticalAnchor == ScopedMenus.PopoverVerticalAnchor.TOP) {
+                    AbsoluteAlignment.TopLeft
+                } else {
+                    AbsoluteAlignment.CenterLeft
+                }
+                val verticalPadding = if (placement.verticalAnchor == ScopedMenus.PopoverVerticalAnchor.TOP) {
+                    Modifier.padding(
+                        top = placement.topMarginDp.dp,
+                        bottom = (insetB + ScopedMenus.POPOVER_EDGE_MARGIN_DP).dp,
+                    )
+                } else {
+                    Modifier.padding(
+                        top = (insetT + ScopedMenus.POPOVER_EDGE_MARGIN_DP).dp,
+                        bottom = (insetB + ScopedMenus.POPOVER_EDGE_MARGIN_DP).dp,
+                    )
+                }
+                Surface(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding(),
+                        .align(align)
+                        .then(verticalPadding)
+                        .absoluteOffset(x = placement.offsetXFromLeftDp.dp)
+                        .width(placement.widthDp.dp)
+                        .heightIn(max = placement.maxHeightDp.dp)
+                        .testTag("page-menu-popover")
+                        .animateEnterExit(
+                            enter = if (motionEnabled) {
+                                fadeIn(tween(180, easing = OverviewMotion.EMPHASIZED_DECELERATE)) +
+                                    slideInHorizontally(
+                                        animationSpec = tween(200, easing = OverviewMotion.EMPHASIZED_DECELERATE),
+                                        initialOffsetX = { if (placement.slideFromRight) it / 5 else -it / 5 },
+                                    )
+                            } else {
+                                fadeIn(tween(0))
+                            },
+                            exit = if (motionEnabled) {
+                                fadeOut(tween(130, easing = OverviewMotion.EMPHASIZED_ACCELERATE)) +
+                                    slideOutHorizontally(
+                                        animationSpec = tween(140, easing = OverviewMotion.EMPHASIZED_ACCELERATE),
+                                        targetOffsetX = { if (placement.slideFromRight) it / 6 else -it / 6 },
+                                    )
+                            } else {
+                                fadeOut(tween(0))
+                            },
+                        )
+                        .clickable(
+                            interactionSource = sheetInteraction,
+                            indication = null,
+                            onClick = {},
+                        ),
+                    shape = RoundedCornerShape(radii.card),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shadowElevation = 10.dp,
                 ) {
-                    // Dedicated drag handle strip above the scroll area so dragging downward
-                    // from the top handle always pulls the drawer smoothly.
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .draggable(
-                                state = handleDragState,
-                                orientation = Orientation.Vertical,
-                                onDragStarted = {
-                                    settleJob?.cancel()
-                                    handleDragging = true
-                                },
-                                onDragStopped = { velocity ->
-                                    handleDragging = false
-                                    settleOrDismiss(velocity)
-                                },
-                            )
-                            .clickable(
-                                role = Role.Button,
-                                onClick = onDismiss,
-                            )
-                            .testTag("page-menu-drag-handle")
-                            .semantics { contentDescription = "Dismiss panel" }
-                            .padding(top = 12.dp, bottom = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Surface(
-                            modifier = Modifier.size(38.dp, 4.dp),
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                        ) {}
-                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .verticalScroll(scrollState)
-                            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         content()
+                    }
+                }
+            }
+        } else {
+            val dragFraction = if (sheetHeightPx > 0f) (dragOffsetPx / sheetHeightPx).coerceIn(0f, 1f) else 0f
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.42f * (1f - dragFraction * 0.65f)))
+                    .clickable(
+                        interactionSource = scrimInteraction,
+                        indication = null,
+                        onClick = onDismiss,
+                    )
+                    .testTag("page-menu-overlay")
+                    .semantics { contentDescription = "Page menu. Tap outside to dismiss." },
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 540.dp)
+                        .wrapContentHeight()
+                        .onSizeChanged { sheetHeightPx = it.height.toFloat() }
+                        .nestedScroll(nestedScrollConnection)
+                        .graphicsLayer { translationY = dragOffsetPx }
+                        .animateEnterExit(
+                            enter = if (motionEnabled) slideInVertically { it / 3 } else slideInVertically(
+                                tween(0),
+                            ) { 0 },
+                            exit = if (motionEnabled) slideOutVertically { it / 3 } else slideOutVertically(
+                                tween(0),
+                            ) { 0 },
+                        )
+                        .clickable(
+                            interactionSource = sheetInteraction,
+                            indication = null,
+                            onClick = {},
+                        ),
+                    shape = RoundedCornerShape(topStart = radii.sheet, topEnd = radii.sheet),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding(),
+                    ) {
+                        // Dedicated drag handle strip above the scroll area so dragging downward
+                        // from the top handle always pulls the drawer smoothly.
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .draggable(
+                                    state = handleDragState,
+                                    orientation = Orientation.Vertical,
+                                    onDragStarted = {
+                                        settleJob?.cancel()
+                                        handleDragging = true
+                                    },
+                                    onDragStopped = { velocity ->
+                                        handleDragging = false
+                                        settleOrDismiss(velocity)
+                                    },
+                                )
+                                .clickable(
+                                    role = Role.Button,
+                                    onClick = onDismiss,
+                                )
+                                .testTag("page-menu-drag-handle")
+                                .semantics { contentDescription = "Dismiss panel" }
+                                .padding(top = 12.dp, bottom = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                modifier = Modifier.size(38.dp, 4.dp),
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                            ) {}
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(scrollState)
+                                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            content()
+                        }
                     }
                 }
             }
@@ -963,11 +1226,13 @@ fun PageScopedMenu(
     activeDownloadsCount: Int = 0,
     pageZoomFactor: Float = AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR,
     onPageZoomChange: (Float) -> Unit = {},
+    chromeContext: ScopedMenus.PageMenuChromeContext = ScopedMenus.PageMenuChromeContext.COMPACT_BOTTOM_PILL,
 ) {
     val radii = LocalFlowlynxRadii.current
     val haptics = rememberFlowlynxHaptics()
+    val isPopoverMode = chromeContext != ScopedMenus.PageMenuChromeContext.COMPACT_BOTTOM_PILL
     val model = remember(
-        hasActiveTab, hasSafeUrl, isPrivate, isPinned, isDesktopSite, historyCount, extensionCount, canReload, canCollapseToBubble, activeDownloadsCount,
+        hasActiveTab, hasSafeUrl, isPrivate, isPinned, isDesktopSite, historyCount, extensionCount, canReload, canCollapseToBubble, activeDownloadsCount, chromeContext,
     ) {
         ScopedMenus.pageMenuModel(
             hasActiveTab = hasActiveTab,
@@ -980,13 +1245,14 @@ fun PageScopedMenu(
             canReload = canReload,
             canCollapseToBubble = canCollapseToBubble,
             activeDownloadsCount = activeDownloadsCount,
+            chromeContext = chromeContext,
         )
     }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("page-scoped-menu"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isPopoverMode) 9.dp else 12.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1038,14 +1304,20 @@ fun PageScopedMenu(
             }
         }
 
+        val quickChunkSize = if (chromeContext == ScopedMenus.PageMenuChromeContext.ZEN_SIDEBAR && model.quickActions.size <= 2) {
+            model.quickActions.size.coerceAtLeast(1)
+        } else {
+            3
+        }
+        val horizontalZenPair = chromeContext == ScopedMenus.PageMenuChromeContext.ZEN_SIDEBAR && model.quickActions.size <= 2
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isPopoverMode) 6.dp else 8.dp),
         ) {
-            for (rowItems in model.quickActions.chunked(3)) {
+            for (rowItems in model.quickActions.chunked(quickChunkSize)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isPopoverMode) 6.dp else 8.dp),
                 ) {
                     for (item in rowItems) {
                         val isNewTabTile = item.id == ScopedMenus.PageQuickActionId.NEW_TAB
@@ -1072,7 +1344,7 @@ fun PageScopedMenu(
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 60.dp)
+                                .heightIn(min = if (horizontalZenPair) 48.dp else if (isPopoverMode) 54.dp else 60.dp)
                                 .testTag("page-quick-${item.id.name.lowercase()}")
                                 .clickable(enabled = item.enabled, role = Role.Button) {
                                     when (item.id) {
@@ -1103,34 +1375,61 @@ fun PageScopedMenu(
                                     }
                                 }
                                 .semantics { contentDescription = item.contentDescription },
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(if (isPopoverMode) 16.dp else 20.dp),
                             color = tileBg,
                             contentColor = effectiveFg,
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 6.dp, vertical = 9.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-                            ) {
-                                Icon(
-                                    imageVector = tileIcon,
-                                    contentDescription = null,
-                                    tint = effectiveFg,
-                                    modifier = Modifier.size(20.dp).clearAndSetSemantics {},
-                                )
-                                Text(
-                                    text = item.label,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 0.sp,
-                                    ),
-                                    color = effectiveFg,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center,
-                                )
+                            if (horizontalZenPair) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = tileIcon,
+                                        contentDescription = null,
+                                        tint = effectiveFg,
+                                        modifier = Modifier.size(19.dp).clearAndSetSemantics {},
+                                    )
+                                    Text(
+                                        text = item.label,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.ExtraBold,
+                                            letterSpacing = 0.sp,
+                                        ),
+                                        color = effectiveFg,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 6.dp, vertical = if (isPopoverMode) 7.dp else 9.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                                ) {
+                                    Icon(
+                                        imageVector = tileIcon,
+                                        contentDescription = null,
+                                        tint = effectiveFg,
+                                        modifier = Modifier.size(20.dp).clearAndSetSemantics {},
+                                    )
+                                    Text(
+                                        text = item.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.ExtraBold,
+                                            letterSpacing = 0.sp,
+                                        ),
+                                        color = effectiveFg,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1140,7 +1439,7 @@ fun PageScopedMenu(
 
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isPopoverMode) 6.dp else 7.dp),
         ) {
             for (panel in model.panels) {
                 val panelIcon = when (panel.id) {

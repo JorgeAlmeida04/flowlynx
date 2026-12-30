@@ -7,8 +7,8 @@ package com.flowlynx.browser.release
  */
 object ReleaseNotesPolicy {
 
-    const val LATEST_VERSION_NAME = "1.5.1"
-    const val LATEST_VERSION_CODE = 7
+    const val LATEST_VERSION_NAME = "1.5.2"
+    const val LATEST_VERSION_CODE = 8
 
     data class ReleaseEntry(
         val versionName: String,
@@ -20,6 +20,22 @@ object ReleaseNotesPolicy {
     )
 
     fun entries(isPlayStoreInstall: Boolean): List<ReleaseEntry> = listOf(
+        ReleaseEntry(
+            versionName = "1.5.2",
+            versionCode = 8,
+            headline = "Big-Screen Side-Anchored Page Menu & 1-Tap Zen-to-Bubble",
+            highlights = buildList {
+                add("Redesigned the 3-dot Page Menu on tablets, foldables, and landscape wide screens as a coherent single-column floating popover anchored right beside the Wide Rail or Zen Sidebar in both portrait and landscape")
+                add("Context-aware pruning removes duplicate actions already on screen (Extensions on Wide Rail; New tab, Reload, Copy URL, and Extensions on Zen Sidebar) while keeping Flowlynx's familiar icons and stacked Desktop site and Text zoom rows")
+                add("Fixed the Bubble action in Zen Sidebar so tapping it closes the docked sidebar and collapses straight into the floating Bubble in one tap")
+                add("Keeps active webpage popups open behind the menu, clamps cleanly against system bars and wide portrait sidebars, and scrolls smoothly inside the card on short sideways phone screens")
+                if (!isPlayStoreInstall) {
+                    add("Automatic GitHub update checks stay optional in About (toggle off anytime)")
+                }
+            },
+            hasMediaSettingsShortcut = false,
+            hasNotificationOptInShortcut = false,
+        ),
         ReleaseEntry(
             versionName = "1.5.1",
             versionCode = 7,
