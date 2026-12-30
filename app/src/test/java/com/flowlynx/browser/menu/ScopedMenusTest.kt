@@ -326,4 +326,220 @@ class ScopedMenusTest {
             ),
         )
     }
+
+    @Test
+    fun pageScopedMenu_wideRailAndZenSidebarPruneOnScreenDuplicates() {
+        // Wide Rail keeps all 6 quick actions in Standard, 5 in Private, and prunes Extensions row.
+        val railStandard = ScopedMenus.pageMenuModel(
+            hasActiveTab = true,
+            hasSafeUrl = true,
+            isPrivate = false,
+            isPinned = false,
+            isDesktopSite = false,
+            historyCount = 4,
+            extensionCount = 2,
+            chromeContext = ScopedMenus.PageMenuChromeContext.WIDE_RAIL,
+        )
+        assertEquals(
+            listOf(
+                ScopedMenus.PageQuickActionId.NEW_TAB,
+                ScopedMenus.PageQuickActionId.PRIVATE,
+                ScopedMenus.PageQuickActionId.BUBBLE,
+                ScopedMenus.PageQuickActionId.RELOAD,
+                ScopedMenus.PageQuickActionId.PIN,
+                ScopedMenus.PageQuickActionId.COPY_URL,
+            ),
+            railStandard.quickActions.map { it.id },
+        )
+        assertEquals(
+            listOf(
+                ScopedMenus.PagePanelId.HISTORY,
+                ScopedMenus.PagePanelId.DOWNLOADS,
+                ScopedMenus.PagePanelId.MOVE_TAB,
+                ScopedMenus.PagePanelId.SITE_SETTINGS,
+                ScopedMenus.PagePanelId.SETTINGS,
+            ),
+            railStandard.panels.map { it.id },
+        )
+
+        val railPrivate = ScopedMenus.pageMenuModel(
+            hasActiveTab = true,
+            hasSafeUrl = true,
+            isPrivate = true,
+            isPinned = false,
+            isDesktopSite = false,
+            historyCount = 0,
+            extensionCount = 1,
+            chromeContext = ScopedMenus.PageMenuChromeContext.WIDE_RAIL,
+        )
+        assertEquals(5, railPrivate.quickActions.size)
+        assertTrue(railPrivate.quickActions.none { it.id == ScopedMenus.PageQuickActionId.PIN })
+        assertTrue(railPrivate.panels.none { it.id == ScopedMenus.PagePanelId.EXTENSIONS })
+        assertTrue(railPrivate.panels.none { it.id == ScopedMenus.PagePanelId.MOVE_TAB })
+
+        // Zen Sidebar prunes New tab, Reload, Copy URL, and Extensions; leaves Private + Pin + Bubble (Standard)
+        // and Private + Bubble (Private).
+        val zenStandard = ScopedMenus.pageMenuModel(
+            hasActiveTab = true,
+            hasSafeUrl = true,
+            isPrivate = false,
+            isPinned = true,
+            isDesktopSite = true,
+            historyCount = 9,
+            extensionCount = 3,
+            chromeContext = ScopedMenus.PageMenuChromeContext.ZEN_SIDEBAR,
+        )
+        assertEquals(
+            listOf(
+                ScopedMenus.PageQuickActionId.PRIVATE,
+                ScopedMenus.PageQuickActionId.PIN,
+                ScopedMenus.PageQuickActionId.BUBBLE,
+            ),
+            zenStandard.quickActions.map { it.id },
+        )
+        assertEquals("Pinned", zenStandard.quickActions.first { it.id == ScopedMenus.PageQuickActionId.PIN }.label)
+        assertTrue(zenStandard.quickActions.first { it.id == ScopedMenus.PageQuickActionId.PIN }.active)
+        assertEquals(
+            "Minimize sidebar to bubble",
+            zenStandard.quickActions.first { it.id == ScopedMenus.PageQuickActionId.BUBBLE }.contentDescription,
+        )
+        assertEquals(
+            listOf(
+                ScopedMenus.PagePanelId.HISTORY,
+                ScopedMenus.PagePanelId.DOWNLOADS,
+                ScopedMenus.PagePanelId.MOVE_TAB,
+                ScopedMenus.PagePanelId.SITE_SETTINGS,
+                ScopedMenus.PagePanelId.SETTINGS,
+            ),
+            zenStandard.panels.map { it.id },
+        )
+
+        val zenPrivate = ScopedMenus.pageMenuModel(
+            hasActiveTab = true,
+            hasSafeUrl = true,
+            isPrivate = true,
+            isPinned = false,
+            isDesktopSite = false,
+            historyCount = 0,
+            extensionCount = 1,
+            chromeContext = ScopedMenus.PageMenuChromeContext.ZEN_SIDEBAR,
+        )
+        assertEquals(
+            listOf(
+                ScopedMenus.PageQuickActionId.PRIVATE,
+                ScopedMenus.PageQuickActionId.BUBBLE,
+            ),
+            zenPrivate.quickActions.map { it.id },
+        )
+        assertTrue(zenPrivate.panels.none { it.id == ScopedMenus.PagePanelId.EXTENSIONS })
+        assertTrue(zenPrivate.panels.none { it.id == ScopedMenus.PagePanelId.MOVE_TAB })
+    }
+
+    @Test
+    fun resolvePopoverPlacement_adaptsAcrossOrientationsSidesAndWideSidebarClamp() {
+        // Compact phone bottom pill stays bottom sheet.
+        val phone = ScopedMenus.resolvePopoverPlacement(
+            chromeContext = ScopedMenus.PageMenuChromeContext.COMPACT_BOTTOM_PILL,
+            dockRight = false,
+            viewportWidthDp = 412f,
+            viewportHeightDp = 915f,
+        )
+        assertFalse(phone.isPopover)
+
+        // Tablet Landscape + Wide Rail (Right): sits to the left of the rail, centered vertically.
+        val railRightLand = ScopedMenus.resolvePopoverPlacement(
+            chromeContext = ScopedMenus.PageMenuChromeContext.WIDE_RAIL,
+            dockRight = true,
+            viewportWidthDp = 1280f,
+            viewportHeightDp = 800f,
+            safeInsetRightDp = 16f,
+        )
+        assertTrue(railRightLand.isPopover)
+        assertEquals(ScopedMenus.POPOVER_TARGET_WIDTH_DP, railRightLand.widthDp, 0.01f)
+        assertEquals(ScopedMenus.PopoverVerticalAnchor.CENTER, railRightLand.verticalAnchor)
+        assertTrue(railRightLand.slideFromRight)
+        // 1280 - 16 - (72 + 14 + 10) - 336 = 832
+        assertEquals(832f, railRightLand.offsetXFromLeftDp, 0.01f)
+
+        // Tablet Portrait + Wide Rail (Left): sits to the right of the left rail.
+        val railLeftPort = ScopedMenus.resolvePopoverPlacement(
+            chromeContext = ScopedMenus.PageMenuChromeContext.WIDE_RAIL,
+            dockRight = false,
+            viewportWidthDp = 800f,
+            viewportHeightDp = 1280f,
+            safeInsetLeftDp = 8f,
+        )
+        assertTrue(railLeftPort.isPopover)
+        assertFalse(railLeftPort.slideFromRight)
+        // 8 + (72 + 14 + 10) = 104
+        assertEquals(104f, railLeftPort.offsetXFromLeftDp, 0.01f)
+
+        // Phone Landscape (short wide screen): stays single-column popover with clamped maxHeightDp.
+        val phoneLand = ScopedMenus.resolvePopoverPlacement(
+            chromeContext = ScopedMenus.PageMenuChromeContext.WIDE_RAIL,
+            dockRight = true,
+            viewportWidthDp = 840f,
+            viewportHeightDp = 390f,
+            safeInsetTopDp = 24f,
+            safeInsetBottomDp = 16f,
+        )
+        assertTrue(phoneLand.isPopover)
+        assertEquals(ScopedMenus.POPOVER_TARGET_WIDTH_DP, phoneLand.widthDp, 0.01f)
+        assertEquals(390f - 24f - 16f - 24f, phoneLand.maxHeightDp, 0.01f)
+
+        // Zen Sidebar (Left, 280dp) in Tablet Landscape: canvas-side beside inner edge, top-anchored.
+        val zenLeftLand = ScopedMenus.resolvePopoverPlacement(
+            chromeContext = ScopedMenus.PageMenuChromeContext.ZEN_SIDEBAR,
+            dockRight = false,
+            viewportWidthDp = 1280f,
+            viewportHeightDp = 800f,
+            sidebarWidthDp = 280f,
+            safeInsetTopDp = 24f,
+        )
+        assertTrue(zenLeftLand.isPopover)
+        assertEquals(ScopedMenus.PopoverVerticalAnchor.TOP, zenLeftLand.verticalAnchor)
+        assertEquals(290f, zenLeftLand.offsetXFromLeftDp, 0.01f)
+        assertEquals(36f, zenLeftLand.topMarginDp, 0.01f)
+
+        // Zen Sidebar (Left, dragged wide to 440dp) in Tablet Portrait (800dp) or Foldable (680dp):
+        // clamps cleanly inside right safe margin rather than clipping off-screen.
+        val zenWideClamp = ScopedMenus.resolvePopoverPlacement(
+            chromeContext = ScopedMenus.PageMenuChromeContext.ZEN_SIDEBAR,
+            dockRight = false,
+            viewportWidthDp = 680f,
+            viewportHeightDp = 880f,
+            sidebarWidthDp = 440f,
+            safeInsetRightDp = 10f,
+        )
+        assertTrue(zenWideClamp.isPopover)
+        assertTrue(
+            "Popover must stay inside right safe margin",
+            zenWideClamp.offsetXFromLeftDp + zenWideClamp.widthDp <= 680f - 10f - ScopedMenus.POPOVER_EDGE_MARGIN_DP + 0.01f,
+        )
+
+        // Zen Sidebar (Right, 280dp) in Tablet Landscape: canvas-side to the left of right sidebar.
+        val zenRightLand = ScopedMenus.resolvePopoverPlacement(
+            chromeContext = ScopedMenus.PageMenuChromeContext.ZEN_SIDEBAR,
+            dockRight = true,
+            viewportWidthDp = 1280f,
+            viewportHeightDp = 800f,
+            sidebarWidthDp = 280f,
+        )
+        assertTrue(zenRightLand.slideFromRight)
+        // 1280 - 280 - 10 - 336 = 654
+        assertEquals(654f, zenRightLand.offsetXFromLeftDp, 0.01f)
+
+        // Non-finite inputs never produce NaN or crash.
+        val weird = ScopedMenus.resolvePopoverPlacement(
+            chromeContext = ScopedMenus.PageMenuChromeContext.WIDE_RAIL,
+            dockRight = false,
+            viewportWidthDp = Float.NaN,
+            viewportHeightDp = -5f,
+            sidebarWidthDp = Float.POSITIVE_INFINITY,
+            safeInsetLeftDp = Float.NaN,
+        )
+        assertTrue(weird.widthDp.isFinite() && weird.widthDp > 0f)
+        assertTrue(weird.maxHeightDp.isFinite() && weird.maxHeightDp > 0f)
+        assertTrue(weird.offsetXFromLeftDp.isFinite())
+    }
 }

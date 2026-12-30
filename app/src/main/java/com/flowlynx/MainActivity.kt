@@ -981,8 +981,28 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
     private var pageMenuOverlayView: ComposeView? = null
     private var pageMenuVisible by mutableStateOf(false)
+    private var pageMenuChromeContext by mutableStateOf(
+        com.flowlynx.browser.menu.ScopedMenus.PageMenuChromeContext.COMPACT_BOTTOM_PILL,
+    )
+    private var pageMenuDockRight by mutableStateOf(false)
+    private var pageMenuSidebarWidthDp by mutableFloatStateOf(AppPreferences.DEFAULT_ZEN_SIDEBAR_WIDTH_DP)
     private var pageMenuContentState by mutableStateOf<(@androidx.compose.runtime.Composable () -> Unit)?>(null)
     private var pageMenuOnDismissed: (() -> Unit)? = null
+
+    private fun resolvePageMenuChromeContext(): com.flowlynx.browser.menu.ScopedMenus.PageMenuChromeContext = when {
+        !isWideLayout() -> com.flowlynx.browser.menu.ScopedMenus.PageMenuChromeContext.COMPACT_BOTTOM_PILL
+        isZenSidebarDocked() -> com.flowlynx.browser.menu.ScopedMenus.PageMenuChromeContext.ZEN_SIDEBAR
+        else -> com.flowlynx.browser.menu.ScopedMenus.PageMenuChromeContext.WIDE_RAIL
+    }
+
+    private fun syncPageMenuAnchorState() {
+        pageMenuChromeContext = resolvePageMenuChromeContext()
+        pageMenuDockRight = isZenSidebarDockedRight()
+        pageMenuSidebarWidthDp = com.flowlynx.browser.toolbar.ZenSidebarPolicy.clampSidebarWidthDp(
+            requestedDp = zenSidebarWidthDp,
+            viewportWidthDp = currentViewportWidthDp(),
+        )
+    }
 
     private fun ensurePageMenuOverlay() {
         if (pageMenuOverlayView != null) return
@@ -1002,6 +1022,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     visible = pageMenuVisible,
                     motionEnabled = motionEnabled,
                     onDismiss = { dismissPageMenuOverlay() },
+                    chromeContext = pageMenuChromeContext,
+                    dockRight = pageMenuDockRight,
+                    sidebarWidthDp = pageMenuSidebarWidthDp,
                 ) {
                     pageMenuContentState?.invoke()
                 }
@@ -5395,6 +5418,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         findViewById<View>(R.id.main_column)?.let { androidx.core.view.ViewCompat.requestApplyInsets(it) }
         zenSidebarRevision++
+        syncPageMenuAnchorState()
     }
 
     private fun renderSideRail() = applyAdaptiveLayout()
@@ -6821,6 +6845,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         lateinit var update: () -> Unit
         activeNavigationToken = token
+        syncPageMenuAnchorState()
         showInWindowPageMenu(
             onDismissed = {
                 if (refreshDrawerNavigation === update) refreshDrawerNavigation = null
@@ -6843,13 +6868,26 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 historyCount = historyCount,
                 extensionCount = extensionCount,
                 activeDownloadsCount = coordinator.activeDownloadsCount(workspace.isPrivate),
+                chromeContext = pageMenuChromeContext,
                 onNewTab = { command { openNewTabFromMenu() } },
                 onCollapseToBubble = {
                     if (current() && canCollapseToBubble) {
                         suppressRevealOnDismiss = true
                         dismissPageMenuOverlayImmediate()
                         if (activeNavigationToken === token) activeNavigationToken = null
-                        toolbarFragment.collapseToBubble()
+                        if (zenSidebarOpen) {
+                            // Collapse the floating chrome to Bubble *before* revealing it so
+                            // closing Zen Sidebar transitions straight into the floating Bubble
+                            // in one tap with zero Wide Rail flash.
+                            toolbarFragment.collapseToBubble()
+                            zenSidebarUrlExpanded = false
+                            zenSidebarOpen = false
+                            zenGhostDragPreview = null
+                            zenGhostOverlay?.visibility = View.GONE
+                            applyAdaptiveLayout()
+                        } else {
+                            toolbarFragment.collapseToBubble()
+                        }
                     }
                 },
                 onReload = {
