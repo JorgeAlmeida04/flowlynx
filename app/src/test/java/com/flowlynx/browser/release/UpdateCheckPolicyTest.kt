@@ -85,22 +85,20 @@ class UpdateCheckPolicyTest {
     fun releaseNotes_adaptNonPlayDisclosure() {
         val playEntries = ReleaseNotesPolicy.entries(isPlayStoreInstall = true)
         val nonPlayEntries = ReleaseNotesPolicy.entries(isPlayStoreInstall = false)
-        assertEquals("1.5.2", playEntries.first().versionName)
+        assertEquals(listOf("1.5.2", "1.5.1", "1.5.0"), playEntries.map { it.versionName })
+        assertEquals(listOf("1.5.2", "1.5.1", "1.5.0"), nonPlayEntries.map { it.versionName })
         assertEquals(8, playEntries.first().versionCode)
         assertFalse(playEntries.first().highlights.any { it.contains("GitHub update", ignoreCase = true) })
         assertTrue(nonPlayEntries.first().highlights.any { it.contains("GitHub update", ignoreCase = true) })
         assertTrue(playEntries.first().highlights.any { it.contains("popover", ignoreCase = true) })
         assertTrue(playEntries.first().highlights.any { it.contains("Zen Sidebar", ignoreCase = true) })
         assertFalse(playEntries.first().hasNotificationOptInShortcut)
-        assertFalse(playEntries.first().hasMediaSettingsShortcut)
         assertTrue(playEntries.first { it.versionName == "1.5.1" }.hasNotificationOptInShortcut)
-        assertFalse(playEntries.first { it.versionName == "1.5.0" }.hasMediaSettingsShortcut)
-        assertFalse(playEntries.first { it.versionName == "1.4.0" }.hasMediaSettingsShortcut)
-        assertTrue(playEntries.first { it.versionName == "1.3.0" }.hasMediaSettingsShortcut)
-        // Zero em dashes in v1.5.2 release notes.
-        assertFalse(playEntries.first().headline.contains("—"))
-        assertTrue(playEntries.first().highlights.none { it.contains("—") })
-        assertTrue(nonPlayEntries.first().highlights.none { it.contains("—") })
+        assertTrue(playEntries.none { it.hasMediaSettingsShortcut })
+        // Zero em dashes across all retained v1.5.x release notes.
+        assertTrue(playEntries.none { it.headline.contains("—") })
+        assertTrue(playEntries.flatMap { it.highlights }.none { it.contains("—") })
+        assertTrue(nonPlayEntries.flatMap { it.highlights }.none { it.contains("—") })
     }
 
     @Test
