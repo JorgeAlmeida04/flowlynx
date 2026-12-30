@@ -98,14 +98,17 @@ fun UpgradeBubblePillOverlay(
             val active = model ?: return@AnimatedVisibility
             val title = when (active) {
                 is UpgradeBannerPolicy.BubblePillModel.UpgradeWhatsNew -> active.title
+                is UpgradeBannerPolicy.BubblePillModel.EnableNotifications -> active.title
                 is UpgradeBannerPolicy.BubblePillModel.UpdateAvailable -> active.title
             }
             val subtitle = when (active) {
                 is UpgradeBannerPolicy.BubblePillModel.UpgradeWhatsNew -> active.subtitle
+                is UpgradeBannerPolicy.BubblePillModel.EnableNotifications -> active.subtitle
                 is UpgradeBannerPolicy.BubblePillModel.UpdateAvailable -> active.subtitle
             }
             val icon = when (active) {
                 is UpgradeBannerPolicy.BubblePillModel.UpgradeWhatsNew -> FlowlynxIcons.AutoAwesome
+                is UpgradeBannerPolicy.BubblePillModel.EnableNotifications -> FlowlynxIcons.Notifications
                 is UpgradeBannerPolicy.BubblePillModel.UpdateAvailable -> FlowlynxIcons.Download
             }
             val dragFraction = (abs(dragOffsetX.value) / (dismissThresholdPx * 2.2f)).coerceIn(0f, 0.85f)

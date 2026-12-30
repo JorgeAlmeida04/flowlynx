@@ -7,8 +7,8 @@ package com.flowlynx.browser.release
  */
 object ReleaseNotesPolicy {
 
-    const val LATEST_VERSION_NAME = "1.5.0"
-    const val LATEST_VERSION_CODE = 6
+    const val LATEST_VERSION_NAME = "1.5.1"
+    const val LATEST_VERSION_CODE = 7
 
     data class ReleaseEntry(
         val versionName: String,
@@ -16,9 +16,26 @@ object ReleaseNotesPolicy {
         val headline: String,
         val highlights: List<String>,
         val hasMediaSettingsShortcut: Boolean = false,
+        val hasNotificationOptInShortcut: Boolean = false,
     )
 
     fun entries(isPlayStoreInstall: Boolean): List<ReleaseEntry> = listOf(
+        ReleaseEntry(
+            versionName = "1.5.1",
+            versionCode = 7,
+            headline = "Privacy-Safe Global History, M3 Download Manager & Quick-Close Private Workspaces",
+            highlights = buildList {
+                add("New privacy-safe Global Browsing History panel with All History and This Tab views, Today/Yesterday/Earlier grouping, live search, and single-item delete (query parameters, fragments, credentials, and Private Workspaces are never saved)")
+                add("New Material 3 Expressive In-App Download Manager in the 3-dot Page Menu with live active progress, Cancel, Open, Share, Retry, Clear Completed, and RAM-only isolation for Private downloads")
+                add("New OS notification to close all open private workspaces in one tap: wipes silently in the background when outside Flowlynx, or returns directly to your previously opened standard workspace and tab when inside Private Mode")
+                add("One-tap notification opt-in right here in What's New and in Quick Setup for Download Manager progress and closing private workspaces")
+                if (!isPlayStoreInstall) {
+                    add("Automatic GitHub update checks stay optional in About (toggle off anytime)")
+                }
+            },
+            hasMediaSettingsShortcut = false,
+            hasNotificationOptInShortcut = true,
+        ),
         ReleaseEntry(
             versionName = "1.5.0",
             versionCode = 6,

@@ -64,6 +64,8 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         val SHOW_ACTIVE_MEDIA_CHIP = booleanPreferencesKey("show_active_media_chip")
         val PAGE_ZOOM_FACTOR = floatPreferencesKey("page_zoom_factor")
         val HAPTIC_FEEDBACK_ENABLED = booleanPreferencesKey("haptic_feedback_enabled")
+        val NOTIFICATION_OPT_IN_PILL_DISMISSED = booleanPreferencesKey("notification_opt_in_pill_dismissed")
+        val NOTIFICATION_PERMISSION_REQUESTED = booleanPreferencesKey("notification_permission_requested")
 
         const val DEFAULT_BACKGROUND_PLAY_ENABLED = true
         const val DEFAULT_AUTO_PIP_ENABLED = true
@@ -604,6 +606,14 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
     suspend fun setLastSeenVersionCode(versionCode: Int) {
         val sanitized = sanitizeLastSeenVersionCode(versionCode) ?: return
         editPreferences { it[LAST_SEEN_VERSION_CODE] = sanitized }
+    }
+
+    suspend fun setNotificationOptInPillDismissed(dismissed: Boolean) = editPreferences {
+        it[NOTIFICATION_OPT_IN_PILL_DISMISSED] = dismissed
+    }
+
+    suspend fun setNotificationPermissionRequested(requested: Boolean) = editPreferences {
+        it[NOTIFICATION_PERMISSION_REQUESTED] = requested
     }
 
     fun lastSeenVersionCodeFrom(prefs: Preferences): Int? =

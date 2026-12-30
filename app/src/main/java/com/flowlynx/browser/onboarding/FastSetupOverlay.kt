@@ -93,6 +93,8 @@ fun FastSetupOverlay(
     isSettingUp: Boolean,
     onSkip: () -> Unit,
     onFinish: (FastSetupPolicy.SetupSelections) -> Unit,
+    notificationsGranted: Boolean = false,
+    onRequestNotifications: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val steps = remember(wideTabSettingState) {
@@ -225,6 +227,7 @@ fun FastSetupOverlay(
                                         selectedSearchUrl = selections.searchEngineUrl,
                                         showNonPlayUpdates = showNonPlayUpdates,
                                         autoUpdateCheckEnabled = selections.autoUpdateCheckEnabled,
+                                        notificationsGranted = notificationsGranted,
                                         enabled = !isSettingUp,
                                         onSelectSearch = { nextSearch ->
                                             selections = selections.copy(searchEngineUrl = nextSearch)
@@ -232,6 +235,7 @@ fun FastSetupOverlay(
                                         onAutoUpdateCheckChange = { nextAuto ->
                                             selections = selections.copy(autoUpdateCheckEnabled = nextAuto)
                                         },
+                                        onRequestNotifications = onRequestNotifications,
                                     )
 
                                     FastSetupPolicy.Step.MEDIA_YOUTUBE -> MediaYouTubeStepContent(
@@ -456,9 +460,11 @@ private fun SearchAndUpdatesStepContent(
     selectedSearchUrl: String,
     showNonPlayUpdates: Boolean,
     autoUpdateCheckEnabled: Boolean,
+    notificationsGranted: Boolean,
     enabled: Boolean,
     onSelectSearch: (String) -> Unit,
     onAutoUpdateCheckChange: (Boolean) -> Unit,
+    onRequestNotifications: () -> Unit,
 ) {
     val searchOptions = listOf(
         Triple(AppPreferences.SEARCH_DUCKDUCKGO, "DuckDuckGo", stringResource(R.string.fast_setup_search_ddg_note)),
@@ -576,6 +582,70 @@ private fun SearchAndUpdatesStepContent(
                 badge = if (autoUpdateCheckEnabled) "ON" else "OFF",
                 modifier = Modifier.testTag("fast-setup-auto-update-switch"),
             )
+        }
+    }
+
+    // Notifications opt-in card (Download Manager progress + one-tap close all private workspaces)
+    ExpressiveTonalCard(
+        modifier = Modifier.testTag("fast-setup-notifications-card"),
+        cornerRadius = 26.dp,
+        verticalSpacing = 10.dp,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                modifier = Modifier.size(40.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (notificationsGranted) {
+                            FlowlynxIcons.Check
+                        } else {
+                            FlowlynxIcons.Notifications
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.fast_setup_notifications_title),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.fast_setup_notifications_summary),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            FilledTonalButton(
+                onClick = onRequestNotifications,
+                enabled = enabled,
+                modifier = Modifier
+                    .heightIn(min = 42.dp)
+                    .testTag("fast-setup-notifications-allow"),
+            ) {
+                Text(
+                    text = stringResource(
+                        if (notificationsGranted) {
+                            R.string.fast_setup_notifications_allowed
+                        } else {
+                            R.string.fast_setup_notifications_allow
+                        },
+                    ),
+                )
+            }
         }
     }
 }

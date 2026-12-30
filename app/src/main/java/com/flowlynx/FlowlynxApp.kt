@@ -106,6 +106,10 @@ class FlowlynxApp : Application() {
         fun onActiveMediaStateChanged(snapshot: MediaPlaybackPolicy.MediaSnapshot?) {}
         /** Called when an evicted/killed foreground GeckoSession is transparently reopened. */
         fun onSessionRecovered() {}
+        /** Called when all private workspaces were wiped via the OS notification while foregrounded. */
+        fun onPrivateWorkspacesClosedFromNotification(returnedToStandard: Boolean) {}
+        /** Called when tracked download items change status or progress. */
+        fun onDownloadsChanged() {}
     }
 
     sealed interface MediaControlCommand {
@@ -246,6 +250,27 @@ class FlowlynxApp : Application() {
     /** True on version upgrades (never fresh installs) until user taps or swipes away the pill. */
     @Volatile var showWhatsNewUpgradePill: Boolean = false
         private set
+    /** Conditional second floating pill shown only if an upgrader swiped What's New without granting notifications. */
+    @Volatile var showNotificationOptInPill: Boolean = false
+        private set
+    @Volatile var notificationOptInPillDismissed: Boolean = false
+        private set
+    @Volatile var notificationPermissionRequested: Boolean = false
+        private set
+    /** True while MainActivity is resumed in the foreground (used by OS private-close receiver). */
+    @Volatile var isActivityForeground: Boolean = false
+    /** Most recently active standard workspace UUID (for returning after closing private workspaces). */
+    @Volatile private var lastStandardWorkspaceId: UUID? = null
+
+    // --- v1.5.1 Download Manager RAM + Room bridge ---
+    private val standardDownloads = mutableListOf<com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadItem>()
+    private val privateDownloads = mutableListOf<com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadItem>()
+    private val sessionDownloadRetryMap = mutableMapOf<String, com.flowlynx.browser.downloads.WebDownloadRequest>()
+    private var downloadsHydratedFromDb = false
+    private var downloadPollJob: Job? = null
+    @Volatile private var downloadsPanelVisible = false
+    // RAM cache avoiding redundant SQLite writes on repeated onTitleChange pings per tab.
+    private val lastRecordedHistoryByTab = mutableMapOf<UUID, Pair<String, String>>()
 
     fun currentVersionCode(): Int = try {
         packageManager.getPackageInfo(packageName, 0).longVersionCode.toInt()
@@ -256,6 +281,7 @@ class FlowlynxApp : Application() {
     fun markFastSetupCompleted() {
         needsFastSetup = false
         showWhatsNewUpgradePill = false
+        showNotificationOptInPill = false
         val versionCode = currentVersionCode()
         val prefs = appPreferences
         if (prefs != null) {
@@ -266,13 +292,46 @@ class FlowlynxApp : Application() {
         }
     }
 
-    fun dismissWhatsNewUpgradePill() {
+    fun dismissWhatsNewUpgradePill(swipedAway: Boolean = false) {
         showWhatsNewUpgradePill = false
+        if (swipedAway) {
+            val allowed = com.flowlynx.browser.privacy.PrivateWorkspaceNotificationManager
+                .hasNotificationPermission(this)
+            if (com.flowlynx.browser.release.UpgradeBannerPolicy.shouldShowNotificationOptInAfterUpgradeSwipe(
+                    sdkInt = android.os.Build.VERSION.SDK_INT,
+                    notificationsAlreadyGranted = allowed,
+                    alreadyDismissed = notificationOptInPillDismissed,
+                )
+            ) {
+                showNotificationOptInPill = true
+            }
+        }
         val versionCode = currentVersionCode()
         val prefs = appPreferences
         if (prefs != null) {
             metadataScope.launch {
                 runCatching { prefs.setLastSeenVersionCode(versionCode) }
+            }
+        }
+    }
+
+    fun dismissNotificationOptInPill() {
+        showNotificationOptInPill = false
+        notificationOptInPillDismissed = true
+        val prefs = appPreferences
+        if (prefs != null) {
+            metadataScope.launch {
+                runCatching { prefs.setNotificationOptInPillDismissed(true) }
+            }
+        }
+    }
+
+    fun markNotificationPermissionRequested() {
+        notificationPermissionRequested = true
+        val prefs = appPreferences
+        if (prefs != null) {
+            metadataScope.launch {
+                runCatching { prefs.setNotificationPermissionRequested(true) }
             }
         }
     }
@@ -1573,6 +1632,9 @@ class FlowlynxApp : Application() {
         if (!procName.isNullOrEmpty() && procName != packageName) {
             return
         }
+        // Cold start always starts with zero RAM-only private workspaces; clear
+        // any stale OS notification left behind by a prior silent background kill.
+        com.flowlynx.browser.privacy.PrivateWorkspaceNotificationManager.cancelNotification(this)
         ensureDefaultWorkspace()
         val deferred = kotlinx.coroutines.CompletableDeferred<Unit>()
         storageInitDeferred = deferred
@@ -2106,6 +2168,8 @@ class FlowlynxApp : Application() {
                 }
                 needsFastSetup = com.flowlynx.browser.onboarding.FastSetupPolicy.shouldShowOnboarding(onboardingDecision)
                 val storedLastSeenVersion = preSeedPrefs?.let { appPreferences?.lastSeenVersionCodeFrom(it) }
+                notificationOptInPillDismissed = preSeedPrefs?.get(AppPreferences.NOTIFICATION_OPT_IN_PILL_DISMISSED) == true
+                notificationPermissionRequested = preSeedPrefs?.get(AppPreferences.NOTIFICATION_PERMISSION_REQUESTED) == true
                 showWhatsNewUpgradePill = com.flowlynx.browser.release.UpgradeBannerPolicy.shouldShowUpgradePill(
                     onboardingDecision = onboardingDecision,
                     lastSeenVersionCode = storedLastSeenVersion,
@@ -2136,6 +2200,9 @@ class FlowlynxApp : Application() {
             // The dispatcher owns admission; registered handlers must use already-locked bodies.
             tabCoordinator.replayStartupHandlers()
             resolveStartupPointersAndSelect(preloadedPrefs)
+            runCatching { activeWorkspace() }.getOrNull()?.takeIf { !it.isPrivate }?.let {
+                lastStandardWorkspaceId = it.id
+            }
             val knownTabs = workspaces.filterNot { it.isPrivate }
                 .flatMap { it.tabs }.filterNot { it.isPrivate }.map { it.id.toString() }.toSet()
             coroutineContext.ensureActive()
@@ -2748,6 +2815,8 @@ class FlowlynxApp : Application() {
                             (awaitingInitialDocument && tab.currentUrl.isNotEmpty() && tab.currentUrl != "about:blank") ||
                             (awaitingInitialDocument && tab.recoveryQuality == RecoveryQuality.RELOAD_ONLY &&
                                 SafeNavigationUrl.revalidate(tab.recoveryFallbackUrl) != null))) return
+                    val isInitialCommit = awaitingInitialDocument && !blankDocument &&
+                        !recoveryAttempts.containsKey(sess) && !pendingRestores.containsKey(sess)
                     awaitingInitialDocument = false
                     val previousUrl = tab.currentUrl
                     tab.currentUrl = url ?: ""
@@ -2772,6 +2841,31 @@ class FlowlynxApp : Application() {
                         tab.isCrashed = false
                         tab.restoreFailed = false
                         tab.loadFailed = false
+                    }
+                    if (!sameFailedDocument && (previousUrl != tab.currentUrl || isInitialCommit) &&
+                        !workspace.isPrivate && !tab.isPrivate
+                    ) {
+                        val recordUrl = tab.currentUrl
+                        val recordTitle = tab.title
+                        val recordWorkspaceId = workspace.id.toString()
+                        val safe = SafeNavigationUrl.produce(recordUrl)
+                        if (safe != null) {
+                            val host = SafeNavigationUrl.domainLabel(safe)
+                            val cleanTitle = com.flowlynx.browser.history.GlobalHistoryPolicy.sanitizeTitle(recordTitle, host)
+                            if (lastRecordedHistoryByTab.size > 128) lastRecordedHistoryByTab.clear()
+                            lastRecordedHistoryByTab[tab.id] = safe to cleanTitle
+                            metadataScope.launch {
+                                runCatching {
+                                    metadataRepository?.recordGlobalHistoryVisit(
+                                        rawUrl = recordUrl,
+                                        rawTitle = recordTitle,
+                                        isPrivateWorkspace = false,
+                                        isPrivateTab = false,
+                                        workspaceId = recordWorkspaceId,
+                                    )
+                                }
+                            }
+                        }
                     }
                     if (previousUrl != tab.currentUrl) {
                         if (RecoveryDestinationPolicy.requiresAuthorityInvalidation(previousUrl, tab.currentUrl)) {
@@ -2834,6 +2928,29 @@ class FlowlynxApp : Application() {
                     if (ownerId != null && tab.id != ownerId) return
                     if (tab.generation != creationGeneration) return
                     tab.title = title ?: ""
+                    if (!workspace.isPrivate && !tab.isPrivate && tab.currentUrl.isNotBlank()) {
+                        val updateUrl = tab.currentUrl
+                        val updateTitle = tab.title
+                        val safe = SafeNavigationUrl.produce(updateUrl)
+                        if (safe != null) {
+                            val host = SafeNavigationUrl.domainLabel(safe)
+                            val cleanTitle = com.flowlynx.browser.history.GlobalHistoryPolicy.sanitizeTitle(updateTitle, host)
+                            val cached = lastRecordedHistoryByTab[tab.id]
+                            if (cleanTitle != host && (cached == null || cached.first != safe || cached.second != cleanTitle)) {
+                                lastRecordedHistoryByTab[tab.id] = safe to cleanTitle
+                                metadataScope.launch {
+                                    runCatching {
+                                        metadataRepository?.updateGlobalHistoryTitle(
+                                            rawUrl = updateUrl,
+                                            rawTitle = updateTitle,
+                                            isPrivateWorkspace = false,
+                                            isPrivateTab = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     uiCallbacks?.onTabMetadataChanged(workspace.id, tab.id)
                 }
             }
@@ -6361,6 +6478,9 @@ class FlowlynxApp : Application() {
         }
         val validatedName = name.trim()
         val validatedEmoji = emoji.trim()
+        runCatching { activeWorkspace() }.getOrNull()?.takeIf { !it.isPrivate }?.let {
+            lastStandardWorkspaceId = it.id
+        }
         runCatching { activeTabOrNull() }.getOrNull()?.let { previous ->
             try {
                 requestCheckpoint(previous)
@@ -6421,6 +6541,9 @@ class FlowlynxApp : Application() {
         }
         val validatedName = name.trim()
         val validatedEmoji = emoji.trim()
+        runCatching { activeWorkspace() }.getOrNull()?.takeIf { !it.isPrivate }?.let {
+            lastStandardWorkspaceId = it.id
+        }
         runCatching { activeTabOrNull() }.getOrNull()?.let { previous ->
             try {
                 requestCheckpoint(previous)
@@ -6444,6 +6567,7 @@ class FlowlynxApp : Application() {
         workspaces.add(privateWorkspace)
         admitNewGlobalPurgeOwner(privateWorkspace.id)
         workspaceIndex = workspaces.lastIndex
+        syncPrivateWorkspaceNotification()
         notifyToolbarState()
         uiCallbacks?.onUrlChanged("")
         uiCallbacks?.onFocusUrlInput()
@@ -6549,8 +6673,16 @@ class FlowlynxApp : Application() {
         // into future writer decisions. Callers drop the closed id from any
         // activity RAM selection map (see MainActivity.evictWorkspaceSelectionRam).
         tabCoordinator.unfenceWorkspace(wsId)
-        // Selection fixup: fall back to first standard by order; private close
-        // never touches DataStore pointers (last-standard stays intact).
+        // Selection fixup: prefer the previously active standard workspace
+        // (and its active tab), falling back to the first standard workspace
+        // by order. Private close never touches DataStore pointers.
+        if (workspaces.none { it.isPrivate }) {
+            if (privateDownloads.isNotEmpty()) {
+                privateDownloads.clear()
+                uiCallbacks?.onDownloadsChanged()
+            }
+        }
+        syncPrivateWorkspaceNotification()
         if (workspaces.isEmpty()) {
             workspaceIndex = 0
             notifyToolbarState()
@@ -6564,8 +6696,21 @@ class FlowlynxApp : Application() {
             }
             return true
         } else if (wasActive) {
+            val standardWorkspaces = workspaces.filterNot { it.isPrivate }
+            val preferredId = com.flowlynx.browser.privacy.PrivateWorkspaceNotificationPolicy
+                .resolveReturnStandardWorkspaceId(
+                    remainingStandardIds = standardWorkspaces.map { it.id.toString() },
+                    lastStandardWorkspaceId = lastStandardWorkspaceId?.toString(),
+                )
+            val resolvedIndex = preferredId?.let { id ->
+                workspaces.indexOfFirst { !it.isPrivate && it.id.toString() == id }
+            } ?: -1
             val firstStandard = workspaces.indexOfFirst { !it.isPrivate }
-            workspaceIndex = if (firstStandard != -1) firstStandard else 0
+            workspaceIndex = when {
+                resolvedIndex != -1 -> resolvedIndex
+                firstStandard != -1 -> firstStandard
+                else -> 0
+            }
         } else if (position < workspaceIndex) {
             workspaceIndex = (workspaceIndex - 1).coerceIn(workspaces.indices)
         } else {
@@ -6575,6 +6720,9 @@ class FlowlynxApp : Application() {
             workspace.activeTabIndex = workspace.activeTabIndex.coerceIn(
                 0, maxOf(0, workspace.tabs.size - 1),
             )
+        }
+        if (wasActive && hasTabs()) {
+            activateForeground()
         }
         notifyToolbarState()
         try {
@@ -6607,6 +6755,9 @@ class FlowlynxApp : Application() {
         if (newIndex == workspaceIndex) return
         if (newIndex !in workspaces.indices) return
         val chromeStart = SystemClock.elapsedRealtime()
+        runCatching { activeWorkspace() }.getOrNull()?.takeIf { !it.isPrivate }?.let {
+            lastStandardWorkspaceId = it.id
+        }
         // Deactivate/release the old foreground before attaching the target.
         runCatching { activeTabOrNull() }.getOrNull()?.let { previous ->
             try {
@@ -6622,6 +6773,9 @@ class FlowlynxApp : Application() {
         }
         workspaceIndex = newIndex
         val workspace = activeWorkspace()
+        if (!workspace.isPrivate) {
+            lastStandardWorkspaceId = workspace.id
+        }
         if (workspace.tabs.isEmpty()) {
             // An empty workspace owns no synthetic tab and opens no engine session.
             notifyToolbarState()
@@ -7485,6 +7639,10 @@ class FlowlynxApp : Application() {
         }
         if (cleanupStandardIds.isNotEmpty()) {
             if (clearDurableUrls) checkNotNull(repository).clearPurgeHistoryUrls(scopeKey)
+            if (history) {
+                withContext(Dispatchers.Main) { lastRecordedHistoryByTab.clear() }
+                checkNotNull(repository).clearGlobalHistory(scopeKey)
+            }
             purgeBoundary?.invoke("metadata-cleaned")
             if (BrowsingDataPurge.shouldClearSiteData(categories)) {
                 val store = checkNotNull(permissionStore) { "Permission store unavailable" }
@@ -7817,6 +7975,482 @@ class FlowlynxApp : Application() {
             Looper.myLooper() != Looper.getMainLooper()
         ) {
             throw IllegalStateException("Must be called on the main thread")
+        }
+    }
+
+    // --- v1.5.1 Global Browsing History ---
+
+    suspend fun listGlobalHistory(): List<com.flowlynx.browser.history.GlobalHistoryPolicy.GlobalHistoryItem> {
+        val repo = metadataRepository ?: return emptyList()
+        return runCatching { repo.listGlobalHistory() }.getOrDefault(emptyList())
+    }
+
+    fun deleteGlobalHistoryEntry(id: String) {
+        val repo = metadataRepository ?: return
+        metadataScope.launch {
+            runCatching { repo.deleteGlobalHistoryEntry(id) }
+        }
+    }
+
+    // --- v1.5.1 M3 Expressive Download Manager ---
+
+    suspend fun ensureDownloadsHydrated() {
+        if (downloadsHydratedFromDb) return
+        val repo = metadataRepository ?: return
+        val rows = runCatching { repo.listDownloadEntries() }.getOrDefault(emptyList())
+        withContext(Dispatchers.Main) {
+            if (!downloadsHydratedFromDb) {
+                downloadsHydratedFromDb = true
+                val existingIds = standardDownloads.map { it.id }.toSet()
+                for (row in rows) {
+                    if (row.id in existingIds) continue
+                    val status = com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadStatus
+                        .fromWire(row.status)
+                    standardDownloads.add(
+                        com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadItem(
+                            id = row.id,
+                            systemDownloadId = row.systemDownloadId,
+                            fileName = row.fileName,
+                            mimeType = row.mimeType,
+                            originHost = row.originHost,
+                            bytesDownloaded = if (status == com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadStatus.SUCCESSFUL) {
+                                row.totalBytes.coerceAtLeast(0L)
+                            } else {
+                                0L
+                            },
+                            totalBytes = row.totalBytes,
+                            status = status,
+                            createdAtEpochMs = row.createdAtEpochMs,
+                            localUri = row.localUri,
+                            isPrivate = false,
+                            fileMissing = false,
+                            canRetry = false,
+                        ),
+                    )
+                }
+            }
+        }
+        withContext(Dispatchers.Main) {
+            refreshDownloadsFromSystem()
+        }
+    }
+
+    fun registerEnqueuedDownload(
+        request: com.flowlynx.browser.downloads.WebDownloadRequest,
+        systemDownloadId: Long,
+    ): com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadItem {
+        requireMainThread()
+        val now = System.currentTimeMillis()
+        val id = UUID.randomUUID().toString()
+        val originHost = com.flowlynx.browser.downloads.DownloadManagerPolicy.sanitizeOriginHost(request.url)
+        val item = com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadItem(
+            id = id,
+            systemDownloadId = systemDownloadId,
+            fileName = request.fileName,
+            mimeType = request.mimeType,
+            originHost = originHost,
+            bytesDownloaded = 0L,
+            totalBytes = -1L,
+            status = com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadStatus.PENDING,
+            createdAtEpochMs = now,
+            localUri = null,
+            isPrivate = request.isPrivate,
+            fileMissing = false,
+            canRetry = !request.isPrivate,
+        )
+        if (request.isPrivate) {
+            privateDownloads.add(0, item)
+        } else {
+            standardDownloads.add(0, item)
+            sessionDownloadRetryMap[id] = request
+            persistStandardDownloadItem(item)
+        }
+        uiCallbacks?.onDownloadsChanged()
+        startDownloadPollingIfNeeded()
+        return item
+    }
+
+    private fun persistStandardDownloadItem(
+        item: com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadItem,
+    ) {
+        if (item.isPrivate) return
+        val repo = metadataRepository ?: return
+        val entity = com.flowlynx.browser.storage.DownloadEntryEntity(
+            id = item.id,
+            systemDownloadId = item.systemDownloadId,
+            fileName = item.fileName,
+            mimeType = item.mimeType,
+            originHost = item.originHost,
+            totalBytes = item.totalBytes,
+            status = item.status.wireValue,
+            createdAtEpochMs = item.createdAtEpochMs,
+            localUri = item.localUri,
+        )
+        metadataScope.launch {
+            runCatching { repo.saveDownloadEntry(entity, isPrivate = false) }
+        }
+    }
+
+    fun getDownloadsPanelState(
+        isPrivateWorkspace: Boolean,
+    ): com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadsPanelState {
+        requireMainThread()
+        return com.flowlynx.browser.downloads.DownloadManagerPolicy.buildPanelState(
+            standardItems = standardDownloads.toList(),
+            privateItems = privateDownloads.toList(),
+            isPrivateWorkspace = isPrivateWorkspace,
+        )
+    }
+
+    fun activeDownloadsCount(isPrivateWorkspace: Boolean): Int {
+        requireMainThread()
+        return getDownloadsPanelState(isPrivateWorkspace).activeCount
+    }
+
+    fun retryRequestForDownload(id: String): com.flowlynx.browser.downloads.WebDownloadRequest? {
+        requireMainThread()
+        return sessionDownloadRetryMap[id]
+    }
+
+    fun cancelDownload(id: String): Boolean {
+        requireMainThread()
+        val dm = runCatching { getSystemService(android.app.DownloadManager::class.java) }.getOrNull()
+        val stdIdx = standardDownloads.indexOfFirst { it.id == id }
+        if (stdIdx >= 0) {
+            val item = standardDownloads[stdIdx]
+            if (item.systemDownloadId > 0L) {
+                runCatching { dm?.remove(item.systemDownloadId) }
+            }
+            val updated = item.copy(
+                status = com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadStatus.CANCELLED,
+            )
+            standardDownloads[stdIdx] = updated
+            persistStandardDownloadItem(updated)
+            uiCallbacks?.onDownloadsChanged()
+            return true
+        }
+        val privIdx = privateDownloads.indexOfFirst { it.id == id }
+        if (privIdx >= 0) {
+            val item = privateDownloads[privIdx]
+            if (item.systemDownloadId > 0L) {
+                runCatching { dm?.remove(item.systemDownloadId) }
+            }
+            privateDownloads[privIdx] = item.copy(
+                status = com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadStatus.CANCELLED,
+            )
+            uiCallbacks?.onDownloadsChanged()
+            return true
+        }
+        return false
+    }
+
+    fun removeDownloadEntry(id: String, isPrivate: Boolean) {
+        requireMainThread()
+        sessionDownloadRetryMap.remove(id)
+        if (isPrivate) {
+            privateDownloads.removeAll { it.id == id }
+        } else {
+            standardDownloads.removeAll { it.id == id }
+            metadataScope.launch {
+                runCatching { metadataRepository?.deleteDownloadEntry(id) }
+            }
+        }
+        uiCallbacks?.onDownloadsChanged()
+    }
+
+    fun clearCompletedDownloads(isPrivate: Boolean) {
+        requireMainThread()
+        if (isPrivate) {
+            val retained = com.flowlynx.browser.downloads.DownloadManagerPolicy
+                .itemsAfterClearCompleted(privateDownloads)
+            privateDownloads.clear()
+            privateDownloads.addAll(retained)
+        } else {
+            val retained = com.flowlynx.browser.downloads.DownloadManagerPolicy
+                .itemsAfterClearCompleted(standardDownloads)
+            val removedIds = standardDownloads.map { it.id }.toSet() - retained.map { it.id }.toSet()
+            removedIds.forEach { sessionDownloadRetryMap.remove(it) }
+            standardDownloads.clear()
+            standardDownloads.addAll(retained)
+            metadataScope.launch {
+                runCatching { metadataRepository?.clearCompletedDownloadEntries() }
+            }
+        }
+        uiCallbacks?.onDownloadsChanged()
+    }
+
+    fun refreshDownloadsFromSystem() {
+        requireMainThread()
+        val allItems = standardDownloads.toList() + privateDownloads.toList()
+        if (allItems.isEmpty()) return
+        val dm = runCatching { getSystemService(android.app.DownloadManager::class.java) }.getOrNull() ?: return
+        val idsToQuery = allItems.map { it.systemDownloadId }.filter { it > 0L }.distinct()
+        if (idsToQuery.isEmpty()) return
+
+        metadataScope.launch {
+            data class QueriedRow(
+                val systemId: Long,
+                val status: com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadStatus,
+                val bytesDownloaded: Long,
+                val totalBytes: Long,
+                val localUri: String?,
+                val mimeType: String?,
+            )
+            val snapshot = mutableMapOf<Long, QueriedRow>()
+            runCatching {
+                val query = android.app.DownloadManager.Query().setFilterById(*idsToQuery.toLongArray())
+                dm.query(query)?.use { cursor ->
+                    val idCol = cursor.getColumnIndex(android.app.DownloadManager.COLUMN_ID)
+                    val statusCol = cursor.getColumnIndex(android.app.DownloadManager.COLUMN_STATUS)
+                    val soFarCol = cursor.getColumnIndex(android.app.DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                    val totalCol = cursor.getColumnIndex(android.app.DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                    val uriCol = cursor.getColumnIndex(android.app.DownloadManager.COLUMN_LOCAL_URI)
+                    val mimeCol = cursor.getColumnIndex(android.app.DownloadManager.COLUMN_MEDIA_TYPE)
+                    while (cursor.moveToNext()) {
+                        val sysId = if (idCol >= 0) cursor.getLong(idCol) else continue
+                        val statusInt = if (statusCol >= 0) cursor.getInt(statusCol) else 16
+                        val soFar = if (soFarCol >= 0) cursor.getLong(soFarCol) else 0L
+                        val total = if (totalCol >= 0) cursor.getLong(totalCol) else -1L
+                        val localUri = if (uriCol >= 0) cursor.getString(uriCol) else null
+                        val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                        val contentUri = runCatching { dm.getUriForDownloadedFile(sysId)?.toString() }.getOrNull()
+                        snapshot[sysId] = QueriedRow(
+                            systemId = sysId,
+                            status = com.flowlynx.browser.downloads.DownloadManagerPolicy
+                                .fromAndroidDownloadStatus(statusInt),
+                            bytesDownloaded = soFar.coerceAtLeast(0L),
+                            totalBytes = total,
+                            localUri = contentUri ?: localUri,
+                            mimeType = mime,
+                        )
+                    }
+                }
+            }
+            val missingById = mutableMapOf<String, Boolean>()
+            for (item in allItems) {
+                val q = snapshot[item.systemDownloadId]
+                val resolvedStatus = q?.status ?: item.status
+                val resolvedUri = q?.localUri ?: item.localUri
+                if (resolvedStatus == com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadStatus.SUCCESSFUL) {
+                    val exists = verifyLocalDownloadExists(resolvedUri)
+                    missingById[item.id] = !exists
+                } else {
+                    missingById[item.id] = false
+                }
+            }
+            withContext(Dispatchers.Main) {
+                var changed = false
+                fun updateList(
+                    list: MutableList<com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadItem>,
+                    persist: Boolean,
+                ) {
+                    for (i in list.indices) {
+                        val cur = list[i]
+                        val q = snapshot[cur.systemDownloadId]
+                        val nextMissing = missingById[cur.id] ?: cur.fileMissing
+                        val updated = if (q != null) {
+                            cur.copy(
+                                status = if (cur.status == com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadStatus.CANCELLED) {
+                                    cur.status
+                                } else {
+                                    q.status
+                                },
+                                bytesDownloaded = q.bytesDownloaded,
+                                totalBytes = if (q.totalBytes > 0L) q.totalBytes else cur.totalBytes,
+                                localUri = q.localUri ?: cur.localUri,
+                                mimeType = cur.mimeType ?: q.mimeType,
+                                fileMissing = nextMissing,
+                                canRetry = !cur.isPrivate && sessionDownloadRetryMap.containsKey(cur.id),
+                            )
+                        } else {
+                            val fallbackStatus = if (cur.status.isActive) {
+                                com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadStatus.CANCELLED
+                            } else {
+                                cur.status
+                            }
+                            cur.copy(
+                                status = fallbackStatus,
+                                fileMissing = nextMissing,
+                                canRetry = !cur.isPrivate && sessionDownloadRetryMap.containsKey(cur.id),
+                            )
+                        }
+                        if (updated != cur) {
+                            list[i] = updated
+                            changed = true
+                            if (persist) persistStandardDownloadItem(updated)
+                        }
+                    }
+                }
+                updateList(standardDownloads, persist = true)
+                updateList(privateDownloads, persist = false)
+                if (changed) uiCallbacks?.onDownloadsChanged()
+                val anyActive = standardDownloads.any { it.status.isActive } ||
+                    privateDownloads.any { it.status.isActive }
+                if (!anyActive) {
+                    downloadPollJob?.cancel()
+                    downloadPollJob = null
+                }
+            }
+        }
+    }
+
+    private fun verifyLocalDownloadExists(rawUri: String?): Boolean {
+        if (rawUri.isNullOrBlank()) return false
+        return runCatching {
+            val uri = android.net.Uri.parse(rawUri)
+            when (uri.scheme?.lowercase()) {
+                "file" -> uri.path?.let { File(it).exists() } == true
+                "content" -> contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } == true
+                else -> false
+            }
+        }.getOrDefault(false)
+    }
+
+    fun setDownloadsPanelVisible(visible: Boolean) {
+        requireMainThread()
+        downloadsPanelVisible = visible
+        if (visible) {
+            refreshDownloadsFromSystem()
+            startDownloadPollingIfNeeded()
+        } else {
+            downloadPollJob?.cancel()
+            downloadPollJob = null
+        }
+    }
+
+    private fun startDownloadPollingIfNeeded() {
+        if (!downloadsPanelVisible) return
+        val anyActive = standardDownloads.any { it.status.isActive } ||
+            privateDownloads.any { it.status.isActive }
+        if (!anyActive) return
+        if (downloadPollJob?.isActive == true) return
+        downloadPollJob = startupScope.launch {
+            while (downloadsPanelVisible) {
+                delay(1_000L)
+                if (!downloadsPanelVisible) break
+                val stillActive = standardDownloads.any { it.status.isActive } ||
+                    privateDownloads.any { it.status.isActive }
+                if (!stillActive) break
+                refreshDownloadsFromSystem()
+            }
+        }
+    }
+
+    // --- v1.5.1 OS "Close all private workspaces" notification & wipe ---
+
+    fun hasLivePrivateWorkspaces(): Boolean =
+        workspaces.any { it.isPrivate }
+
+    fun syncPrivateWorkspaceNotification() {
+        val count = workspaces.count { it.isPrivate }
+        com.flowlynx.browser.privacy.PrivateWorkspaceNotificationManager.syncNotification(this, count)
+        val serviceIntent = android.content.Intent(
+            this,
+            com.flowlynx.browser.privacy.PrivateWorkspaceTaskService::class.java,
+        )
+        if (count > 0 && isActivityForeground) {
+            runCatching { startService(serviceIntent) }
+        } else if (count == 0) {
+            runCatching { stopService(serviceIntent) }
+        }
+    }
+
+    /**
+     * Close EVERY open private workspace in RAM, wipe all private sessions,
+     * previews, permissions, media playback, and RAM-only private downloads,
+     * cancel the OS notification, and return to the previously active standard
+     * workspace and tab if the user was currently in Private Mode.
+     *
+     * Returns true if the active foreground workspace switched from Private back
+     * to a Standard workspace.
+     */
+    fun closeAllPrivateWorkspaces(
+        fromNotification: Boolean = false,
+        fromTaskRemoval: Boolean = false,
+    ): Boolean {
+        requireMainThread()
+        val privateIds = workspaces.filter { it.isPrivate }.map { it.id }
+        if (privateIds.isEmpty()) {
+            com.flowlynx.browser.privacy.PrivateWorkspaceNotificationManager.cancelNotification(this)
+            return false
+        }
+        val wasInPrivate = runCatching { activeWorkspace().isPrivate }.getOrDefault(false)
+        for (id in privateIds) {
+            runCatching { closePrivateWorkspace(id) }
+        }
+        if (privateDownloads.isNotEmpty()) {
+            privateDownloads.clear()
+            uiCallbacks?.onDownloadsChanged()
+        }
+        com.flowlynx.browser.privacy.PrivateWorkspaceNotificationManager.cancelNotification(this)
+        runCatching {
+            stopService(
+                android.content.Intent(
+                    this,
+                    com.flowlynx.browser.privacy.PrivateWorkspaceTaskService::class.java,
+                ),
+            )
+        }
+        if (!fromTaskRemoval && wasInPrivate && !runCatching { activeWorkspace().isPrivate }.getOrDefault(true)) {
+            if (hasTabs()) {
+                activateForeground()
+            }
+            notifyToolbarState()
+            uiCallbacks?.onUrlChanged(activeWorkspace().activeTabOrNull()?.currentUrl ?: "")
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Called by [PrivateWorkspaceNotificationReceiver] when the user taps the
+     * OS "Close all private workspaces" notification.
+     *
+     * - Cold-dead process (zero private workspaces): cancels stale notification
+     *   immediately without initializing GeckoRuntime.
+     * - Backgrounded app: silently wipes all private workspaces without opening
+     *   MainActivity.
+     * - Foregrounded app: wipes all private workspaces and notifies MainActivity
+     *   to attach the restored previous standard workspace & tab.
+     */
+    fun handleCloseAllPrivateWorkspacesFromNotification() {
+        val runAction: () -> Unit = {
+            val action = com.flowlynx.browser.privacy.PrivateWorkspaceNotificationPolicy.resolveTapAction(
+                hasLivePrivateWorkspaces = hasLivePrivateWorkspaces(),
+                isAppInForeground = isActivityForeground,
+            )
+            when (action) {
+                com.flowlynx.browser.privacy.PrivateWorkspaceNotificationPolicy.NotificationTapResolution.CANCEL_STALE_ONLY -> {
+                    com.flowlynx.browser.privacy.PrivateWorkspaceNotificationManager.cancelNotification(this)
+                }
+                com.flowlynx.browser.privacy.PrivateWorkspaceNotificationPolicy.NotificationTapResolution.BACKGROUND_SILENT_WIPE -> {
+                    closeAllPrivateWorkspaces(fromNotification = true)
+                }
+                com.flowlynx.browser.privacy.PrivateWorkspaceNotificationPolicy.NotificationTapResolution.FOREGROUND_WIPE_AND_RETURN -> {
+                    val returnedToStandard = closeAllPrivateWorkspaces(fromNotification = true)
+                    uiCallbacks?.onPrivateWorkspacesClosedFromNotification(returnedToStandard)
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runAction()
+        } else {
+            Handler(Looper.getMainLooper()).post(runAction)
+        }
+    }
+
+    fun handleTaskRemovedPrivateCleanup() {
+        val runAction: () -> Unit = {
+            if (hasLivePrivateWorkspaces()) {
+                closeAllPrivateWorkspaces(fromTaskRemoval = true)
+            } else {
+                com.flowlynx.browser.privacy.PrivateWorkspaceNotificationManager.cancelNotification(this)
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runAction()
+        } else {
+            Handler(Looper.getMainLooper()).post(runAction)
         }
     }
 

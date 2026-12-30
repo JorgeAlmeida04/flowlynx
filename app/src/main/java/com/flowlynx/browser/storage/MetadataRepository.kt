@@ -702,9 +702,176 @@ class MetadataRepository(
             writeGate.withLock {
                 if (scopeKey == BrowsingDataPurge.ALL_SCOPE_KEY) {
                     dao.clearHistoryUrlsForAll()
+                    dao.deleteAllGlobalHistory()
                 } else {
                     dao.clearHistoryUrlsForWorkspace(scopeKey)
+                    dao.deleteGlobalHistoryForWorkspace(scopeKey)
                 }
             }
         }
+
+    // --- v1.5.1 Privacy-Safe Global Browsing History (standard workspaces only). ---
+
+    suspend fun recordGlobalHistoryVisit(
+        rawUrl: String?,
+        rawTitle: String?,
+        isPrivateWorkspace: Boolean,
+        isPrivateTab: Boolean,
+        workspaceId: String?,
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): Boolean = withContext(ioDispatcher) {
+        if (shouldRejectPrivateWrite(isPrivateWorkspace || isPrivateTab)) return@withContext false
+        val visit = com.flowlynx.browser.history.GlobalHistoryPolicy.prepareVisit(
+            rawUrl = rawUrl,
+            rawTitle = rawTitle,
+            isPrivateWorkspace = isPrivateWorkspace,
+            isPrivateTab = isPrivateTab,
+            workspaceId = workspaceId,
+            nowEpochMs = nowEpochMs,
+        ) ?: return@withContext false
+        writeGate.withLock {
+            if (visit.workspaceId != null && hasPurgeObligation(visit.workspaceId)) {
+                return@withLock false
+            }
+            val latest = dao.getLatestGlobalHistoryEntry()?.let {
+                com.flowlynx.browser.history.GlobalHistoryPolicy.GlobalHistoryItem(
+                    id = it.id,
+                    sanitizedUrl = it.sanitizedUrl,
+                    host = it.host,
+                    title = it.title,
+                    visitedAtEpochMs = it.visitedAtEpochMs,
+                    workspaceId = it.workspaceId,
+                )
+            }
+            val shouldDedupe = com.flowlynx.browser.history.GlobalHistoryPolicy.shouldDeduplicate(
+                latestExisting = latest,
+                incomingSanitizedUrl = visit.sanitizedUrl,
+                incomingEpochMs = visit.visitedAtEpochMs,
+            )
+            if (shouldDedupe && latest != null) {
+                val mergedTitle = if (visit.title == visit.host && latest.title.isNotBlank()) {
+                    latest.title
+                } else {
+                    visit.title
+                }
+                dao.upsertGlobalHistoryEntry(
+                    BrowsingHistoryEntity(
+                        id = latest.id,
+                        sanitizedUrl = visit.sanitizedUrl,
+                        host = visit.host,
+                        title = mergedTitle,
+                        visitedAtEpochMs = visit.visitedAtEpochMs,
+                        workspaceId = visit.workspaceId ?: latest.workspaceId,
+                    ),
+                )
+            } else {
+                dao.upsertGlobalHistoryEntry(
+                    BrowsingHistoryEntity(
+                        id = UUID.randomUUID().toString(),
+                        sanitizedUrl = visit.sanitizedUrl,
+                        host = visit.host,
+                        title = visit.title,
+                        visitedAtEpochMs = visit.visitedAtEpochMs,
+                        workspaceId = visit.workspaceId,
+                    ),
+                )
+                val overflow = com.flowlynx.browser.history.GlobalHistoryPolicy.overflowCount(
+                    currentCount = dao.countGlobalHistory(),
+                )
+                if (overflow > 0) {
+                    dao.pruneOldestGlobalHistory(overflow)
+                }
+            }
+            true
+        }
+    }
+
+    suspend fun updateGlobalHistoryTitle(
+        rawUrl: String?,
+        rawTitle: String?,
+        isPrivateWorkspace: Boolean,
+        isPrivateTab: Boolean,
+    ): Boolean = withContext(ioDispatcher) {
+        if (shouldRejectPrivateWrite(isPrivateWorkspace || isPrivateTab)) return@withContext false
+        val sanitizedUrl = SafeNavigationUrl.produce(rawUrl) ?: return@withContext false
+        val host = SafeNavigationUrl.domainLabel(sanitizedUrl)
+        if (host.isBlank()) return@withContext false
+        val cleanTitle = com.flowlynx.browser.history.GlobalHistoryPolicy.sanitizeTitle(rawTitle, host)
+        if (cleanTitle == host) return@withContext false
+        writeGate.withLock {
+            val latest = dao.getLatestGlobalHistoryForUrl(sanitizedUrl) ?: return@withLock false
+            if (latest.title == cleanTitle) return@withLock false
+            dao.upsertGlobalHistoryEntry(latest.copy(title = cleanTitle))
+            true
+        }
+    }
+
+    suspend fun listGlobalHistory(
+        limit: Int = com.flowlynx.browser.history.GlobalHistoryPolicy.MAX_ENTRIES,
+    ): List<com.flowlynx.browser.history.GlobalHistoryPolicy.GlobalHistoryItem> =
+        withContext(ioDispatcher) {
+            writeGate.withLock {
+                dao.listGlobalHistory(limit).map {
+                    com.flowlynx.browser.history.GlobalHistoryPolicy.GlobalHistoryItem(
+                        id = it.id,
+                        sanitizedUrl = it.sanitizedUrl,
+                        host = it.host,
+                        title = it.title,
+                        visitedAtEpochMs = it.visitedAtEpochMs,
+                        workspaceId = it.workspaceId,
+                    )
+                }
+            }
+        }
+
+    suspend fun deleteGlobalHistoryEntry(id: String) = withContext(ioDispatcher) {
+        writeGate.withLock { dao.deleteGlobalHistoryEntry(id) }
+    }
+
+    suspend fun clearGlobalHistory(scopeKey: String, isPrivate: Boolean = false) =
+        withContext(ioDispatcher) {
+            if (shouldRejectPrivateWrite(isPrivate)) return@withContext
+            writeGate.withLock {
+                if (scopeKey == BrowsingDataPurge.ALL_SCOPE_KEY) {
+                    dao.deleteAllGlobalHistory()
+                } else {
+                    dao.deleteGlobalHistoryForWorkspace(scopeKey)
+                }
+            }
+        }
+
+    // --- v1.5.1 Download Manager (standard workspaces only; private stays RAM-only). ---
+
+    suspend fun saveDownloadEntry(
+        entry: DownloadEntryEntity,
+        isPrivate: Boolean = false,
+    ): Boolean = withContext(ioDispatcher) {
+        if (shouldRejectPrivateWrite(isPrivate)) return@withContext false
+        if (!com.flowlynx.browser.downloads.DownloadManagerPolicy.allowsDurablePersistence(isPrivate)) {
+            return@withContext false
+        }
+        writeGate.withLock {
+            dao.upsertDownloadEntry(entry)
+            val overflow = (dao.countDownloadEntries() - com.flowlynx.browser.downloads.DownloadManagerPolicy.MAX_STORED_DOWNLOADS)
+                .coerceAtLeast(0)
+            if (overflow > 0) {
+                dao.pruneOldestDownloadEntries(overflow)
+            }
+            true
+        }
+    }
+
+    suspend fun listDownloadEntries(
+        limit: Int = com.flowlynx.browser.downloads.DownloadManagerPolicy.MAX_STORED_DOWNLOADS,
+    ): List<DownloadEntryEntity> = withContext(ioDispatcher) {
+        writeGate.withLock { dao.listDownloadEntries(limit) }
+    }
+
+    suspend fun deleteDownloadEntry(id: String) = withContext(ioDispatcher) {
+        writeGate.withLock { dao.deleteDownloadEntry(id) }
+    }
+
+    suspend fun clearCompletedDownloadEntries() = withContext(ioDispatcher) {
+        writeGate.withLock { dao.deleteCompletedDownloadEntries() }
+    }
 }

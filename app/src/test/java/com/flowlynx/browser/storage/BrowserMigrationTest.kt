@@ -20,11 +20,11 @@ import java.lang.reflect.Proxy
 class BrowserMigrationTest {
 
     @Test
-    fun database_isVersion9() {
+    fun database_isVersion10() {
         // SCHEMA_VERSION feeds the @Database version above (@Database is
         // CLASS-retention, so the annotation itself is unreadable at
         // runtime); the const is the single source of truth.
-        assertEquals(9, BrowserDatabase.SCHEMA_VERSION)
+        assertEquals(10, BrowserDatabase.SCHEMA_VERSION)
     }
 
     @Test
@@ -115,7 +115,10 @@ class BrowserMigrationTest {
     }
 
     @Test fun migration8to9AddsOnlyStructuralRevisionAuthority() {
-        assertSame(BrowserDatabase.MIGRATION_8_9, BrowserDatabase.MIGRATIONS.last())
+        val registered = BrowserDatabase.MIGRATIONS.firstOrNull {
+            it.startVersion == 8 && it.endVersion == 9
+        }
+        assertSame(BrowserDatabase.MIGRATION_8_9, registered)
         val statements = mutableListOf<String>()
         val fake = Proxy.newProxyInstance(SupportSQLiteDatabase::class.java.classLoader,
             arrayOf(SupportSQLiteDatabase::class.java), InvocationHandler { _, method, args ->
@@ -126,6 +129,22 @@ class BrowserMigrationTest {
         assertEquals(listOf(
             "ALTER TABLE tabs ADD COLUMN checkpoint_revision INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE tabs ADD COLUMN checkpoint_sequence INTEGER NOT NULL DEFAULT 0"), statements)
+    }
+
+    @Test fun migration9to10CreatesGlobalHistoryAndDownloadTables() {
+        assertSame(BrowserDatabase.MIGRATION_9_10, BrowserDatabase.MIGRATIONS.last())
+        val statements = mutableListOf<String>()
+        val fake = Proxy.newProxyInstance(SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java), InvocationHandler { _, method, args ->
+                if (method.name == "execSQL") statements.add(args?.first() as String)
+                defaultFor(method.returnType)
+            }) as SupportSQLiteDatabase
+        BrowserDatabase.MIGRATION_9_10.migrate(fake)
+        assertEquals(2, statements.size)
+        assertTrue(statements[0].contains("browsing_history_entries", ignoreCase = true))
+        assertTrue(statements[0].contains("sanitized_url", ignoreCase = true))
+        assertTrue(statements[1].contains("download_entries", ignoreCase = true))
+        assertTrue(statements[1].contains("origin_host", ignoreCase = true))
     }
 
     private fun defaultFor(type: Class<*>): Any? = when (type) {

@@ -84,8 +84,8 @@ android {
         applicationId = "com.flowlynx.browser"
         minSdk = 30
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.5.0"
+        versionCode = 7
+        versionName = "1.5.1"
 
         buildConfigField("boolean", "ENABLE_DIRECT_APK_UPDATER", enableDirectApkUpdater.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -128,6 +128,15 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+    packaging {
+        resources {
+            excludes += setOf(
+                "DebugProbesKt.bin",
+                "META-INF/*.kotlin_module",
+                "play-services-*.properties",
+            )
+        }
     }
     splits {
         abi {

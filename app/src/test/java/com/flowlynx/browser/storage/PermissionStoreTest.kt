@@ -87,6 +87,23 @@ class PermissionStoreTest {
         override suspend fun bumpPurgeMarkerAttempts(scopeKey: String) {
             purgeMarkers[scopeKey]?.let { purgeMarkers[scopeKey] = it.copy(attempts = it.attempts + 1) }
         }
+        override suspend fun listGlobalHistory(limit: Int): List<BrowsingHistoryEntity> = emptyList()
+        override suspend fun getLatestGlobalHistoryEntry(): BrowsingHistoryEntity? = null
+        override suspend fun getLatestGlobalHistoryForUrl(sanitizedUrl: String): BrowsingHistoryEntity? = null
+        override suspend fun upsertGlobalHistoryEntry(entry: BrowsingHistoryEntity) = Unit
+        override suspend fun deleteGlobalHistoryEntry(id: String) = Unit
+        override suspend fun deleteGlobalHistoryForWorkspace(workspaceId: String) = Unit
+        override suspend fun deleteAllGlobalHistory() = Unit
+        override suspend fun countGlobalHistory(): Int = 0
+        override suspend fun pruneOldestGlobalHistory(count: Int) = Unit
+        override suspend fun listDownloadEntries(limit: Int): List<DownloadEntryEntity> = emptyList()
+        override suspend fun getDownloadEntry(id: String): DownloadEntryEntity? = null
+        override suspend fun getDownloadBySystemId(systemDownloadId: Long): DownloadEntryEntity? = null
+        override suspend fun upsertDownloadEntry(entry: DownloadEntryEntity) = Unit
+        override suspend fun deleteDownloadEntry(id: String) = Unit
+        override suspend fun deleteCompletedDownloadEntries() = Unit
+        override suspend fun countDownloadEntries(): Int = 0
+        override suspend fun pruneOldestDownloadEntries(count: Int) = Unit
     }
 
     @Test

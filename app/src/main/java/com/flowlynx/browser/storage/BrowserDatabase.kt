@@ -8,7 +8,17 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [WorkspaceEntity::class, TabEntity::class, TabDeletionMarker::class, TabPendingDismiss::class, WorkspaceDeletionMarker::class, OriginPermissionEntity::class, BrowsingDataPurgeMarker::class],
+    entities = [
+        WorkspaceEntity::class,
+        TabEntity::class,
+        TabDeletionMarker::class,
+        TabPendingDismiss::class,
+        WorkspaceDeletionMarker::class,
+        OriginPermissionEntity::class,
+        BrowsingDataPurgeMarker::class,
+        BrowsingHistoryEntity::class,
+        DownloadEntryEntity::class,
+    ],
     version = BrowserDatabase.SCHEMA_VERSION,
     exportSchema = false,
 )
@@ -20,7 +30,7 @@ abstract class BrowserDatabase : RoomDatabase() {
         const val DB_NAME = "browser_metadata.db"
 
         /** Current schema version; the @Database version reads this const, pinned by BrowserMigrationTest. */
-        const val SCHEMA_VERSION = 9
+        const val SCHEMA_VERSION = 10
 
         /** 4->5: shared-pin structural flag; existing rows default unpinned. */
         val MIGRATION_4_5: Migration = object : Migration(4, 5) {
@@ -76,8 +86,44 @@ abstract class BrowserDatabase : RoomDatabase() {
             }
         }
 
+        /** 9->10: v1.5.1 privacy-safe Global Browsing History + standard Download Manager tables. */
+        val MIGRATION_9_10: Migration = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS browsing_history_entries (" +
+                        "id TEXT NOT NULL, " +
+                        "sanitized_url TEXT NOT NULL, " +
+                        "host TEXT NOT NULL, " +
+                        "title TEXT NOT NULL, " +
+                        "visited_at_epoch_ms INTEGER NOT NULL, " +
+                        "workspace_id TEXT, " +
+                        "PRIMARY KEY (id))",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS download_entries (" +
+                        "id TEXT NOT NULL, " +
+                        "system_download_id INTEGER NOT NULL, " +
+                        "file_name TEXT NOT NULL, " +
+                        "mime_type TEXT, " +
+                        "origin_host TEXT NOT NULL, " +
+                        "total_bytes INTEGER NOT NULL, " +
+                        "status TEXT NOT NULL, " +
+                        "created_at_epoch_ms INTEGER NOT NULL, " +
+                        "local_uri TEXT, " +
+                        "PRIMARY KEY (id))",
+                )
+            }
+        }
+
         /** Ordered migrations applied by [create]; pinned by BrowserMigrationTest. */
-        val MIGRATIONS: List<Migration> = listOf(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+        val MIGRATIONS: List<Migration> = listOf(
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+            MIGRATION_7_8,
+            MIGRATION_8_9,
+            MIGRATION_9_10,
+        )
 
         fun create(context: Context): BrowserDatabase =
             Room.databaseBuilder(context.applicationContext, BrowserDatabase::class.java, DB_NAME)

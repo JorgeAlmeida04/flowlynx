@@ -10,9 +10,10 @@
 -dontwarn androidx.room.paging.**
 
 # AndroidX / Jetpack Compose / Fragment entry points instantiated via reflection.
--keep class com.flowlynx.FlowlynxApp { *; }
--keep class com.flowlynx.MainActivity { *; }
--keep class com.flowlynx.browser.toolbar.ToolbarFragment { *; }
+# Keep only component constructors so R8 can shrink, inline, and optimize private members.
+-keep class com.flowlynx.FlowlynxApp { <init>(); }
+-keep class com.flowlynx.MainActivity { <init>(); }
+-keep class com.flowlynx.browser.toolbar.ToolbarFragment { <init>(); }
 -keep class * extends androidx.fragment.app.Fragment { <init>(); }
 -keep class * extends androidx.fragment.app.DialogFragment { <init>(); }
 

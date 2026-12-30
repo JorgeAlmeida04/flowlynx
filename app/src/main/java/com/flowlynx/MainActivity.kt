@@ -1290,11 +1290,50 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, request.fileName)
             request.mimeType?.let { dmRequest.setMimeType(it) }
-            dm.enqueue(dmRequest)
+            val downloadId = dm.enqueue(dmRequest)
+            if (::coordinator.isInitialized) {
+                coordinator.registerEnqueuedDownload(request, downloadId)
+            }
             toastShort(getString(R.string.context_menu_download_started))
         } catch (_: Exception) {
             toastShort(getString(R.string.context_menu_download_failed))
         }
+    }
+
+    override fun onDownloadsChanged() {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || !::coordinator.isInitialized) return@runOnUiThread
+            refreshDownloadsSheetState()
+        }
+    }
+
+    override fun onPrivateWorkspacesClosedFromNotification(returnedToStandard: Boolean) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || !::coordinator.isInitialized) return@runOnUiThread
+            if (tabOverviewOverlay?.isVisible == true) {
+                tabOverviewOverlay?.dismissImmediate()
+            }
+            attachActiveSession()
+            refreshToolbar()
+            updateSecureFlag()
+            showPrivateWorkspacesClosedNotice()
+        }
+    }
+
+    private fun showPrivateWorkspacesClosedNotice() {
+        val message = getString(R.string.private_workspaces_closed_notice)
+        val root = run {
+            ensureActivityUndoHost()
+            activityUndoHost
+        }
+        if (root == null) {
+            toastShort(message)
+            return
+        }
+        val bar = Snackbar.make(root, message, Snackbar.LENGTH_SHORT)
+        bar.view.contentDescription = message
+        styleInvertedSnackbar(bar, includeCountdown = false, remainingFraction = 0f, remainingMs = 0L)
+        bar.show()
     }
 
     override fun onDownloadRequested(request: com.flowlynx.browser.downloads.WebDownloadRequest) {
@@ -2214,6 +2253,198 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
     }
 
+    private var notificationsGrantedState by mutableStateOf(false)
+    private var downloadsPanelState by mutableStateOf(
+        com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadsPanelState(emptyList(), emptyList()),
+    )
+    private var downloadCompleteReceiverRegistered = false
+    private val downloadCompleteReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            if (intent?.action != android.app.DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
+            if (::coordinator.isInitialized) {
+                runOnUiThread {
+                    runCatching { coordinator.refreshDownloadsFromSystem() }
+                }
+            }
+        }
+    }
+
+    private val appNotificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            notificationsGrantedState = com.flowlynx.browser.privacy.PrivateWorkspaceNotificationManager
+                .hasNotificationPermission(this)
+            if (::coordinator.isInitialized) {
+                if (granted || notificationsGrantedState) {
+                    coordinator.dismissNotificationOptInPill()
+                }
+                coordinator.syncPrivateWorkspaceNotification()
+            }
+            refreshUpgradeBubblePill()
+        }
+
+    private fun refreshNotificationsGrantedState() {
+        notificationsGrantedState = com.flowlynx.browser.privacy.PrivateWorkspaceNotificationManager
+            .hasNotificationPermission(this)
+    }
+
+    private fun requestAppNotificationsFromUser() {
+        refreshNotificationsGrantedState()
+        val hasRequestedBefore = ::coordinator.isInitialized && coordinator.notificationPermissionRequested
+        val shouldShowRationale = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(
+                this,
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            )
+        } else {
+            false
+        }
+        val action = com.flowlynx.browser.privacy.PrivateWorkspaceNotificationPolicy.resolvePermissionButtonAction(
+            sdkInt = android.os.Build.VERSION.SDK_INT,
+            isGranted = notificationsGrantedState,
+            hasRequestedBefore = hasRequestedBefore,
+            shouldShowRationale = shouldShowRationale,
+        )
+        when (action) {
+            com.flowlynx.browser.privacy.PrivateWorkspaceNotificationPolicy.PermissionButtonAction.SHOW_ALREADY_GRANTED_TOAST -> {
+                if (::coordinator.isInitialized) {
+                    coordinator.dismissNotificationOptInPill()
+                    coordinator.syncPrivateWorkspaceNotification()
+                }
+                refreshUpgradeBubblePill()
+                toastShort(getString(R.string.notifications_already_enabled_toast))
+            }
+            com.flowlynx.browser.privacy.PrivateWorkspaceNotificationPolicy.PermissionButtonAction.REQUEST_RUNTIME_PERMISSION -> {
+                if (::coordinator.isInitialized) {
+                    coordinator.markNotificationPermissionRequested()
+                    coordinator.dismissNotificationOptInPill()
+                }
+                refreshUpgradeBubblePill()
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    appNotificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            com.flowlynx.browser.privacy.PrivateWorkspaceNotificationPolicy.PermissionButtonAction.OPEN_APP_NOTIFICATION_SETTINGS -> {
+                if (::coordinator.isInitialized) {
+                    coordinator.dismissNotificationOptInPill()
+                }
+                refreshUpgradeBubblePill()
+                runCatching {
+                    val intent = Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+                    }
+                    startActivity(intent)
+                }.onFailure {
+                    runCatching {
+                        val fallback = Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", packageName, null),
+                        )
+                        startActivity(fallback)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refreshDownloadsSheetState() {
+        if (!::coordinator.isInitialized) return
+        val isPrivate = runCatching { coordinator.activeWorkspace().isPrivate }.getOrDefault(false)
+        downloadsPanelState = coordinator.getDownloadsPanelState(isPrivate)
+    }
+
+    private fun showDownloadsSheet() {
+        if (!browserActionsReady()) return
+        val workspace = runCatching { coordinator.activeWorkspace() }.getOrNull() ?: return
+        val isPrivate = workspace.isPrivate
+        refreshDownloadsSheetState()
+        lifecycleScope.launch {
+            runCatching { coordinator.ensureDownloadsHydrated() }
+            if (!isFinishing && !isDestroyed) {
+                refreshDownloadsSheetState()
+            }
+        }
+        coordinator.setDownloadsPanelVisible(true)
+        val sheet = com.flowlynx.browser.menu.BrowserSurfaceSheet(
+            theme = workspace.theme,
+            private = isPrivate,
+            onDismissed = {
+                if (::coordinator.isInitialized) coordinator.setDownloadsPanelVisible(false)
+                focusHistoryInvoker()
+            },
+            fullHeight = true,
+            scrollable = false,
+            themeMode = composeThemeMode,
+            extraExpressiveRadii = composeExtraExpressiveRadii,
+        ) {
+            com.flowlynx.browser.downloads.DownloadsPanelContent(
+                state = downloadsPanelState,
+                isPrivate = isPrivate,
+                onBack = { visibleSheet()?.dismissAllowingStateLoss() },
+                onOpen = { item -> openDownloadedItem(item) },
+                onShare = { item -> shareDownloadedItem(item) },
+                onCancel = { item ->
+                    if (coordinator.cancelDownload(item.id)) {
+                        toastShort(getString(R.string.downloads_cancelled_toast))
+                        refreshDownloadsSheetState()
+                    }
+                },
+                onRetry = { item ->
+                    val retryReq = coordinator.retryRequestForDownload(item.id)
+                    if (retryReq != null) {
+                        enqueueDownloadRequest(retryReq)
+                        refreshDownloadsSheetState()
+                    }
+                },
+                onRemove = { item ->
+                    coordinator.removeDownloadEntry(item.id, item.isPrivate)
+                    refreshDownloadsSheetState()
+                },
+                onClearCompleted = {
+                    coordinator.clearCompletedDownloads(isPrivate)
+                    refreshDownloadsSheetState()
+                },
+            )
+        }
+        showSingleSheet(sheet, "BrowserSurfaceSheet")
+    }
+
+    private fun openDownloadedItem(item: com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadItem) {
+        val rawUri = item.localUri
+        if (item.fileMissing || rawUri.isNullOrBlank()) {
+            toastShort(getString(R.string.downloads_file_missing_toast))
+            return
+        }
+        val uri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: run {
+            toastShort(getString(R.string.downloads_file_missing_toast))
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, item.mimeType ?: "*/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(intent) }.onFailure {
+            toastShort(getString(R.string.downloads_open_failed_toast))
+        }
+    }
+
+    private fun shareDownloadedItem(item: com.flowlynx.browser.downloads.DownloadManagerPolicy.DownloadItem) {
+        val rawUri = item.localUri
+        if (item.fileMissing || rawUri.isNullOrBlank()) {
+            toastShort(getString(R.string.downloads_file_missing_toast))
+            return
+        }
+        val uri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = item.mimeType ?: "*/*"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            startActivity(Intent.createChooser(intent, getString(R.string.context_menu_share_chooser)))
+        }
+    }
+
     /**
      * System picker for a local `.xpi`. Picker cancel delivers null and
      * leaves nothing installed; no traversal (staged names are sanitized).
@@ -2391,6 +2622,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             availableUpdateUrl = avail?.releaseUrl,
             dismissedUpdateTag = dismissedUpdateTagThisSession,
             isSuppressed = suppressed,
+            showNotificationOptInPill = coordinator.showNotificationOptInPill && !notificationsGrantedState,
         )
         upgradeBubblePillModelState = nextModel
         if (nextModel != null) {
@@ -2414,7 +2646,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     onTap = { pill ->
                         when (pill) {
                             is com.flowlynx.browser.release.UpgradeBannerPolicy.BubblePillModel.UpgradeWhatsNew -> {
-                                coordinator.dismissWhatsNewUpgradePill()
+                                coordinator.dismissWhatsNewUpgradePill(swipedAway = false)
                                 refreshUpgradeBubblePill()
                                 showBrowserSettings(
                                     initialRoute = SettingsRoute.About(
@@ -2422,6 +2654,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                         openedFromUpgradePill = true,
                                     ),
                                 )
+                            }
+                            is com.flowlynx.browser.release.UpgradeBannerPolicy.BubblePillModel.EnableNotifications -> {
+                                requestAppNotificationsFromUser()
                             }
                             is com.flowlynx.browser.release.UpgradeBannerPolicy.BubblePillModel.UpdateAvailable -> {
                                 dismissedUpdateTagThisSession = pill.latestTag
@@ -2445,7 +2680,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     onDismiss = { pill ->
                         when (pill) {
                             is com.flowlynx.browser.release.UpgradeBannerPolicy.BubblePillModel.UpgradeWhatsNew -> {
-                                coordinator.dismissWhatsNewUpgradePill()
+                                coordinator.dismissWhatsNewUpgradePill(swipedAway = true)
+                            }
+                            is com.flowlynx.browser.release.UpgradeBannerPolicy.BubblePillModel.EnableNotifications -> {
+                                coordinator.dismissNotificationOptInPill()
                             }
                             is com.flowlynx.browser.release.UpgradeBannerPolicy.BubblePillModel.UpdateAvailable -> {
                                 dismissedUpdateTagThisSession = pill.latestTag
@@ -3507,6 +3745,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     wideTabSettingState = wideState,
                     showNonPlayUpdates = !isPlayStoreBuild,
                     isSettingUp = fastSetupSettingUp,
+                    notificationsGranted = notificationsGrantedState,
+                    onRequestNotifications = { requestAppNotificationsFromUser() },
                     onSkip = {
                         completeFastSetup(com.flowlynx.browser.onboarding.FastSetupPolicy.defaultSelections())
                     },
@@ -3877,7 +4117,24 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
     override fun onResume() {
         super.onResume()
-        if (::coordinator.isInitialized) coordinator.setPermissionUiActive(this, true)
+        refreshNotificationsGrantedState()
+        if (!downloadCompleteReceiverRegistered) {
+            runCatching {
+                androidx.core.content.ContextCompat.registerReceiver(
+                    this,
+                    downloadCompleteReceiver,
+                    android.content.IntentFilter(android.app.DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+                    androidx.core.content.ContextCompat.RECEIVER_EXPORTED,
+                )
+                downloadCompleteReceiverRegistered = true
+            }
+        }
+        if (::coordinator.isInitialized) {
+            coordinator.isActivityForeground = true
+            coordinator.setPermissionUiActive(this, true)
+            coordinator.syncPrivateWorkspaceNotification()
+            runCatching { coordinator.refreshDownloadsFromSystem() }
+        }
         try {
             val current =
                 supportFragmentManager.findFragmentById(R.id.toolbar_fragment) as? ToolbarFragment
@@ -3897,10 +4154,14 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         if (browserActionsReady()) {
             try {
-                if (coordinator.ensureLiveForegroundSession()) {
+                val activeSession = coordinator.activeTabOrNull()?.session
+                val sessionDetached = resolveCurrentSplitLayout() == null && geckoView.session !== activeSession
+                if (coordinator.ensureLiveForegroundSession() || sessionDetached) {
                     attachActiveSession()
                 }
                 coordinator.activateForeground()
+                refreshToolbar()
+                updateSecureFlag()
             } catch (_: Exception) {
             }
         }
@@ -4215,6 +4476,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     override fun onStop() {
         // A translucent permission dialog only pauses the Activity; backgrounding interrupts it.
         if (::coordinator.isInitialized) {
+            coordinator.isActivityForeground = false
             coordinator.setPermissionUiActive(this, false)
             coordinator.onAppMovedToBackground(
                 isInPictureInPicture = isInPictureInPictureMode,
@@ -4234,6 +4496,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     }
 
     override fun onDestroy() {
+        if (downloadCompleteReceiverRegistered) {
+            runCatching { unregisterReceiver(downloadCompleteReceiver) }
+            downloadCompleteReceiverRegistered = false
+        }
         unregisterDisplayRotationListener()
         unregisterPipActionReceiver()
         detachRuntimeOrientationDelegate()
@@ -6003,29 +6269,45 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             coordinator.activeTabOrNull()
         } catch (_: Exception) {
             null
-        } ?: return
-        val tabId = tab.id
-        val snapshot = try {
-            coordinator.historyEntriesFor(tabId)
-        } catch (_: Exception) {
-            return
+        }
+        val tabId = tab?.id
+        val snapshot = if (tabId != null) {
+            try {
+                coordinator.historyEntriesFor(tabId)
+            } catch (_: Exception) {
+                com.flowlynx.browser.history.HistoryInspector.HistorySnapshot(emptyList(), 0)
+            }
+        } else {
+            com.flowlynx.browser.history.HistoryInspector.HistorySnapshot(emptyList(), 0)
         }
         val workspace = try {
             coordinator.activeWorkspace()
         } catch (_: Exception) {
             null
         }
+        val isPrivate = workspace?.isPrivate == true || tab?.isPrivate == true
+        val initialTab = when {
+            isPrivate -> HistorySheet.InitialTab.THIS_TAB
+            invoker == com.flowlynx.browser.toolbar.ChromeFocusTarget.BACK ||
+                invoker == com.flowlynx.browser.toolbar.ChromeFocusTarget.FORWARD -> HistorySheet.InitialTab.THIS_TAB
+            else -> HistorySheet.InitialTab.ALL_HISTORY
+        }
         val sheet = HistorySheet.newInstance(
             snapshot = snapshot,
             workspaceTheme = workspace?.theme ?: com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
-            isPrivateWorkspace = workspace?.isPrivate == true || tab.isPrivate,
+            isPrivateWorkspace = isPrivate,
             themeMode = composeThemeMode,
             extraExpressiveRadii = composeExtraExpressiveRadii,
+            initialTab = initialTab,
         ).apply {
             onClearHistory = {
                 if (browserActionsReady()) showClearBrowsingDataSettings()
             }
             onEntrySelected = entry@{ index ->
+                if (tabId == null) {
+                    focusHistoryInvoker()
+                    return@entry
+                }
                 // Navigate from the shown snapshot's position (never
                 // re-parsed), so selection cannot drift from the sheet.
                 val target = snapshot.entries.getOrNull(index) ?: run {
@@ -6046,7 +6328,34 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 } catch (_: Exception) {
                 }
             }
+            onOpenGlobalUrl = { url, inNewTab ->
+                val safe = SafeNavigationUrl.revalidate(url)
+                if (safe != null && browserActionsReady()) {
+                    if (inNewTab || coordinator.activeTabOrNull() == null) {
+                        if (coordinator.openUrlInNewTab(safe, inBackground = false, openInPrivate = false) != null) {
+                            attachActiveSession()
+                            refreshToolbar()
+                        }
+                    } else {
+                        coordinator.navigate(safe)
+                        attachActiveSession()
+                        refreshToolbar()
+                    }
+                }
+                focusHistoryInvoker()
+            }
+            onDeleteGlobalEntry = { id ->
+                coordinator.deleteGlobalHistoryEntry(id)
+            }
             onDismissed = { focusHistoryInvoker() }
+        }
+        if (!isPrivate) {
+            lifecycleScope.launch {
+                val items = runCatching { coordinator.listGlobalHistory() }.getOrDefault(emptyList())
+                if (!isFinishing && !isDestroyed) {
+                    sheet.updateGlobalEntries(items)
+                }
+            }
         }
         showSingleSheet(sheet, "HistorySheet")
     }
@@ -6533,6 +6842,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 isDesktopSite = isDesktopSite,
                 historyCount = historyCount,
                 extensionCount = extensionCount,
+                activeDownloadsCount = coordinator.activeDownloadsCount(workspace.isPrivate),
                 onNewTab = { command { openNewTabFromMenu() } },
                 onCollapseToBubble = {
                     if (current() && canCollapseToBubble) {
@@ -6573,6 +6883,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 },
                 onNewPrivateTab = { command { openNewPrivateTabFromMenu() } },
                 onOpenHistory = { command { showHistorySheet(com.flowlynx.browser.toolbar.ChromeFocusTarget.MENU) } },
+                onOpenDownloads = { command { showDownloadsSheet() } },
                 onOpenExtensions = { command { showExtensionsDialog() } },
                 onMoveTab = { command { showMoveForActiveTab() } },
                 onOpenSiteSettings = { command { showSiteSettings() } },
@@ -6957,6 +7268,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             onCancelDirectUpdate = { cancelDirectUpdateDownload() },
                             onInstallReadyUpdate = { apkPath -> launchReadyUpdateInstall(apkPath) },
                             directUpdaterEnabled = com.flowlynx.browser.release.DirectUpdateBridge.isEnabledForContext(this@MainActivity),
+                            notificationsEnabled = notificationsGrantedState,
+                            onEnableNotifications = { requestAppNotificationsFromUser() },
                             onOpenUrl = { url ->
                                 command {
                                     if (coordinator.openUrlInNewTab(url, inBackground = false, openInPrivate = false) != null) {
@@ -10487,27 +10800,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     }
 
     private fun showHistorySheetFromOverview() {
-        historyInvoker = com.flowlynx.browser.toolbar.ChromeFocusTarget.TABS
-        val tab = runCatching { coordinator.activeTabOrNull() }.getOrNull()
-        if (tab != null) {
-            showHistorySheet(com.flowlynx.browser.toolbar.ChromeFocusTarget.TABS)
-            return
-        }
-        val workspace = runCatching { coordinator.activeWorkspace() }.getOrNull()
-        val emptySnapshot = com.flowlynx.browser.history.HistoryInspector.HistorySnapshot(emptyList(), 0)
-        val sheet = HistorySheet.newInstance(
-            snapshot = emptySnapshot,
-            workspaceTheme = workspace?.theme ?: com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
-            isPrivateWorkspace = workspace?.isPrivate == true,
-            themeMode = composeThemeMode,
-            extraExpressiveRadii = composeExtraExpressiveRadii,
-        ).apply {
-            onClearHistory = {
-                if (browserActionsReady()) showClearBrowsingDataSettings()
-            }
-            onDismissed = { focusHistoryInvoker() }
-        }
-        showSingleSheet(sheet, "HistorySheet")
+        showHistorySheet(com.flowlynx.browser.toolbar.ChromeFocusTarget.TABS)
     }
 
     /** Shared Close All authority for both Tab Overview and Tab badge long-press. */

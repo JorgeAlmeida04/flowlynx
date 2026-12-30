@@ -42,6 +42,7 @@ class ScopedMenusTest {
         assertEquals(
             listOf(
                 ScopedMenus.PagePanelId.HISTORY,
+                ScopedMenus.PagePanelId.DOWNLOADS,
                 ScopedMenus.PagePanelId.EXTENSIONS,
                 ScopedMenus.PagePanelId.MOVE_TAB,
                 ScopedMenus.PagePanelId.SITE_SETTINGS,
@@ -50,18 +51,30 @@ class ScopedMenusTest {
             model.panels.map { it.id },
         )
         assertEquals("7", model.panels.first { it.id == ScopedMenus.PagePanelId.HISTORY }.badge)
+        assertNull(model.panels.first { it.id == ScopedMenus.PagePanelId.DOWNLOADS }.badge)
         assertEquals("2 ON", model.panels.first { it.id == ScopedMenus.PagePanelId.EXTENSIONS }.badge)
         assertTrue(model.desktopSiteEnabled)
         assertFalse(model.desktopSiteChecked)
 
-        // Strict omission of unbacked features (Downloads, Reader, Zoom) and overview controls.
+        // Strict omission of unbacked features (Reader, Zoom row) and overview controls.
         val allLabels = model.quickActions.map { it.label } + model.panels.map { it.label }
-        for (forbidden in listOf("Downloads", "Reader", "Zoom", "Select", "Close All", "Open tabs", "Manage workspaces")) {
+        for (forbidden in listOf("Reader", "Zoom", "Select", "Close All", "Open tabs", "Manage workspaces")) {
             assertTrue(
                 "PageScopedMenu must omit '$forbidden'",
                 allLabels.none { it.contains(forbidden, ignoreCase = true) },
             )
         }
+        val withDownloads = ScopedMenus.pageMenuModel(
+            hasActiveTab = true,
+            hasSafeUrl = true,
+            isPrivate = false,
+            isPinned = false,
+            isDesktopSite = false,
+            historyCount = 0,
+            extensionCount = 0,
+            activeDownloadsCount = 3,
+        )
+        assertEquals("3", withDownloads.panels.first { it.id == ScopedMenus.PagePanelId.DOWNLOADS }.badge)
     }
 
     @Test
@@ -112,7 +125,8 @@ class ScopedMenusTest {
         assertFalse(noTab.quickActions.first { it.id == ScopedMenus.PageQuickActionId.RELOAD }.enabled)
         assertFalse(noTab.quickActions.first { it.id == ScopedMenus.PageQuickActionId.PIN }.enabled)
         assertFalse(noTab.quickActions.first { it.id == ScopedMenus.PageQuickActionId.COPY_URL }.enabled)
-        assertFalse(noTab.panels.first { it.id == ScopedMenus.PagePanelId.HISTORY }.enabled)
+        assertTrue(noTab.panels.first { it.id == ScopedMenus.PagePanelId.HISTORY }.enabled)
+        assertTrue(noTab.panels.first { it.id == ScopedMenus.PagePanelId.DOWNLOADS }.enabled)
         assertFalse(noTab.panels.first { it.id == ScopedMenus.PagePanelId.MOVE_TAB }.enabled)
         assertFalse(noTab.panels.first { it.id == ScopedMenus.PagePanelId.SITE_SETTINGS }.enabled)
         assertTrue(noTab.panels.first { it.id == ScopedMenus.PagePanelId.EXTENSIONS }.enabled)
