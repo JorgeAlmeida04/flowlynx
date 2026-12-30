@@ -53,6 +53,19 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
+        <service
+            android:name=".browser.privacy.PrivateWorkspaceTaskService"
+            android:exported="false"
+            android:stopWithTask="false" />
+
+        <receiver
+            android:name=".browser.privacy.PrivateWorkspaceNotificationReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.flowlynx.action.CLOSE_ALL_PRIVATE_WORKSPACES" />
+            </intent-filter>
+        </receiver>
+
         <!-- Remove unused androidx.startup initializers that otherwise run synchronous
              Binder IPC and class loading before Application.onCreate() on every cold start. -->
         <provider

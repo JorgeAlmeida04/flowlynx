@@ -650,6 +650,8 @@ fun AboutFlowlynxSettingsPage(
     onCancelDirectUpdate: () -> Unit = {},
     onInstallReadyUpdate: (String) -> Unit = {},
     directUpdaterEnabled: Boolean = false,
+    notificationsEnabled: Boolean = false,
+    onEnableNotifications: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var whatsNewExpanded by remember(initialWhatsNewExpanded) {
@@ -820,6 +822,34 @@ fun AboutFlowlynxSettingsPage(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                            }
+                            if (entry.hasNotificationOptInShortcut) {
+                                FilledTonalButton(
+                                    onClick = onEnableNotifications,
+                                    modifier = Modifier
+                                        .padding(top = 4.dp)
+                                        .testTag("settings-whats-new-notifications-shortcut"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (notificationsEnabled) {
+                                            FlowlynxIcons.Check
+                                        } else {
+                                            FlowlynxIcons.Notifications
+                                        },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            if (notificationsEnabled) {
+                                                R.string.setting_whats_new_notifications_enabled
+                                            } else {
+                                                R.string.setting_whats_new_notifications_shortcut
+                                            },
+                                        ),
+                                        modifier = Modifier.padding(start = 6.dp),
+                                    )
+                                }
                             }
                             if (entry.hasMediaSettingsShortcut) {
                                 FilledTonalButton(

@@ -127,6 +127,7 @@ object ScopedMenus {
 
     enum class PagePanelId {
         HISTORY,
+        DOWNLOADS,
         EXTENSIONS,
         MOVE_TAB,
         SITE_SETTINGS,
@@ -188,9 +189,11 @@ object ScopedMenus {
         extensionCount: Int,
         canReload: Boolean = hasActiveTab && hasSafeUrl,
         canCollapseToBubble: Boolean = hasActiveTab,
+        activeDownloadsCount: Int = 0,
     ): PageMenuModel {
         val safeHistory = historyCount.coerceAtLeast(0)
         val safeExtensions = extensionCount.coerceAtLeast(0)
+        val safeActiveDownloads = activeDownloadsCount.coerceAtLeast(0)
         val quick = buildList {
             add(
                 QuickActionItem(
@@ -256,8 +259,17 @@ object ScopedMenus {
                     id = PagePanelId.HISTORY,
                     label = "History",
                     badge = safeHistory.takeIf { it > 0 }?.toString(),
-                    enabled = hasActiveTab,
+                    enabled = true,
                     contentDescription = if (safeHistory > 0) "History, $safeHistory entries" else "History",
+                ),
+            )
+            add(
+                PanelRowItem(
+                    id = PagePanelId.DOWNLOADS,
+                    label = "Downloads",
+                    badge = safeActiveDownloads.takeIf { it > 0 }?.toString(),
+                    enabled = true,
+                    contentDescription = if (safeActiveDownloads > 0) "Downloads, $safeActiveDownloads active" else "Downloads",
                 ),
             )
             add(
@@ -939,6 +951,7 @@ fun PageScopedMenu(
     onCopyUrl: () -> Unit,
     onNewPrivateTab: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenDownloads: () -> Unit = {},
     onOpenExtensions: () -> Unit,
     onMoveTab: () -> Unit,
     onOpenSiteSettings: () -> Unit,
@@ -947,13 +960,14 @@ fun PageScopedMenu(
     onCloseMenu: () -> Unit = {},
     canReload: Boolean = hasActiveTab && hasSafeUrl,
     canCollapseToBubble: Boolean = hasActiveTab,
+    activeDownloadsCount: Int = 0,
     pageZoomFactor: Float = AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR,
     onPageZoomChange: (Float) -> Unit = {},
 ) {
     val radii = LocalFlowlynxRadii.current
     val haptics = rememberFlowlynxHaptics()
     val model = remember(
-        hasActiveTab, hasSafeUrl, isPrivate, isPinned, isDesktopSite, historyCount, extensionCount, canReload, canCollapseToBubble,
+        hasActiveTab, hasSafeUrl, isPrivate, isPinned, isDesktopSite, historyCount, extensionCount, canReload, canCollapseToBubble, activeDownloadsCount,
     ) {
         ScopedMenus.pageMenuModel(
             hasActiveTab = hasActiveTab,
@@ -965,6 +979,7 @@ fun PageScopedMenu(
             extensionCount = extensionCount,
             canReload = canReload,
             canCollapseToBubble = canCollapseToBubble,
+            activeDownloadsCount = activeDownloadsCount,
         )
     }
     Column(
@@ -1130,6 +1145,7 @@ fun PageScopedMenu(
             for (panel in model.panels) {
                 val panelIcon = when (panel.id) {
                     ScopedMenus.PagePanelId.HISTORY -> FlowlynxIcons.History
+                    ScopedMenus.PagePanelId.DOWNLOADS -> FlowlynxIcons.Download
                     ScopedMenus.PagePanelId.EXTENSIONS -> FlowlynxIcons.Extension
                     ScopedMenus.PagePanelId.MOVE_TAB -> FlowlynxIcons.DriveFileMove
                     ScopedMenus.PagePanelId.SITE_SETTINGS -> FlowlynxIcons.Tune
@@ -1141,13 +1157,15 @@ fun PageScopedMenu(
                     detail = panel.detail,
                     enabled = panel.enabled,
                     destructive = panel.destructive,
-                    badgeAccent = panel.id == ScopedMenus.PagePanelId.EXTENSIONS,
+                    badgeAccent = panel.id == ScopedMenus.PagePanelId.EXTENSIONS ||
+                        panel.id == ScopedMenus.PagePanelId.DOWNLOADS,
                     leadingIcon = panelIcon,
                     contentDescriptionText = panel.contentDescription,
                     modifier = Modifier.testTag("page-panel-${panel.id.name.lowercase()}"),
                     onClick = {
                         when (panel.id) {
                             ScopedMenus.PagePanelId.HISTORY -> onOpenHistory()
+                            ScopedMenus.PagePanelId.DOWNLOADS -> onOpenDownloads()
                             ScopedMenus.PagePanelId.EXTENSIONS -> onOpenExtensions()
                             ScopedMenus.PagePanelId.MOVE_TAB -> onMoveTab()
                             ScopedMenus.PagePanelId.SITE_SETTINGS -> onOpenSiteSettings()

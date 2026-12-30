@@ -21,6 +21,11 @@ object UpgradeBannerPolicy {
             val subtitle: String,
         ) : BubblePillModel
 
+        data class EnableNotifications(
+            val title: String,
+            val subtitle: String,
+        ) : BubblePillModel
+
         data class UpdateAvailable(
             val latestTag: String,
             val releaseUrl: String,
@@ -52,9 +57,9 @@ object UpgradeBannerPolicy {
     ): BubblePillModel.UpgradeWhatsNew {
         val cleanVersion = versionName.trim().ifEmpty { ReleaseNotesPolicy.LATEST_VERSION_NAME }
         val subtitle = if (isPlayStoreInstall) {
-            "Low-RAM recovery, Extensions overhaul, Text Zoom & Background Play. Tap for What's new"
+            "Global History, M3 Download Manager & quick-close Private Workspaces. Tap for What's new"
         } else {
-            "Low-RAM recovery, Extensions overhaul, Text Zoom & direct updates (auto update checks on). Tap for details"
+            "Global History, M3 Download Manager, quick-close Private Workspaces & auto update checks on. Tap for details"
         }
         return BubblePillModel.UpgradeWhatsNew(
             versionName = cleanVersion,
@@ -64,9 +69,30 @@ object UpgradeBannerPolicy {
     }
 
     /**
+     * Build the conditional second floating pill shown only if an upgrader
+     * swiped away the What's New pill without granting notifications yet.
+     */
+    fun buildNotificationOptInPill(): BubblePillModel.EnableNotifications =
+        BubblePillModel.EnableNotifications(
+            title = "Enable notifications",
+            subtitle = "Tap to allow Download Manager & Close Private Workspaces",
+        )
+
+    /**
+     * Decide whether dismissing (swiping) the What's New pill should surface
+     * the fallback notification opt-in pill.
+     */
+    fun shouldShowNotificationOptInAfterUpgradeSwipe(
+        sdkInt: Int,
+        notificationsAlreadyGranted: Boolean,
+        alreadyDismissed: Boolean,
+    ): Boolean = sdkInt >= 33 && !notificationsAlreadyGranted && !alreadyDismissed
+
+    /**
      * Resolve which floating bubble pill (if any) should be shown right now.
      * Upgrade pill takes priority globally (except when suppressed by overlays);
-     * non-Play Update Available pill surfaces only on the Start Page.
+     * conditional notification opt-in pill follows if armed; non-Play Update
+     * Available pill surfaces only on the Start Page.
      */
     fun resolveVisiblePill(
         showUpgradePill: Boolean,
@@ -77,10 +103,14 @@ object UpgradeBannerPolicy {
         availableUpdateUrl: String?,
         dismissedUpdateTag: String?,
         isSuppressed: Boolean,
+        showNotificationOptInPill: Boolean = false,
     ): BubblePillModel? {
         if (isSuppressed) return null
         if (showUpgradePill) {
             return buildUpgradePill(currentVersionName, isPlayStoreInstall)
+        }
+        if (showNotificationOptInPill) {
+            return buildNotificationOptInPill()
         }
         if (!isPlayStoreInstall &&
             isOnStartPage &&

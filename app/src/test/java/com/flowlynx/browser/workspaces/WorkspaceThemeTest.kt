@@ -283,6 +283,24 @@ class WorkspaceThemeTest {
             purgeMarkers[scopeKey]?.let { purgeMarkers[scopeKey] = it.copy(attempts = it.attempts + 1) }
         }
 
+        override suspend fun listGlobalHistory(limit: Int): List<com.flowlynx.browser.storage.BrowsingHistoryEntity> = emptyList()
+        override suspend fun getLatestGlobalHistoryEntry(): com.flowlynx.browser.storage.BrowsingHistoryEntity? = null
+        override suspend fun getLatestGlobalHistoryForUrl(sanitizedUrl: String): com.flowlynx.browser.storage.BrowsingHistoryEntity? = null
+        override suspend fun upsertGlobalHistoryEntry(entry: com.flowlynx.browser.storage.BrowsingHistoryEntity) = Unit
+        override suspend fun deleteGlobalHistoryEntry(id: String) = Unit
+        override suspend fun deleteGlobalHistoryForWorkspace(workspaceId: String) = Unit
+        override suspend fun deleteAllGlobalHistory() = Unit
+        override suspend fun countGlobalHistory(): Int = 0
+        override suspend fun pruneOldestGlobalHistory(count: Int) = Unit
+        override suspend fun listDownloadEntries(limit: Int): List<com.flowlynx.browser.storage.DownloadEntryEntity> = emptyList()
+        override suspend fun getDownloadEntry(id: String): com.flowlynx.browser.storage.DownloadEntryEntity? = null
+        override suspend fun getDownloadBySystemId(systemDownloadId: Long): com.flowlynx.browser.storage.DownloadEntryEntity? = null
+        override suspend fun upsertDownloadEntry(entry: com.flowlynx.browser.storage.DownloadEntryEntity) = Unit
+        override suspend fun deleteDownloadEntry(id: String) = Unit
+        override suspend fun deleteCompletedDownloadEntries() = Unit
+        override suspend fun countDownloadEntries(): Int = 0
+        override suspend fun pruneOldestDownloadEntries(count: Int) = Unit
+
     }
 
     @Test

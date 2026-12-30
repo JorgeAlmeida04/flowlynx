@@ -226,4 +226,59 @@ interface BrowserDao {
 
     @Query("UPDATE browsing_data_purge_markers SET attempts = attempts + 1 WHERE id = :scopeKey")
     suspend fun bumpPurgeMarkerAttempts(scopeKey: String)
+
+    // --- v1.5.1 privacy-safe Global Browsing History (standard workspaces only). ---
+
+    @Query("SELECT * FROM browsing_history_entries ORDER BY visited_at_epoch_ms DESC LIMIT :limit")
+    suspend fun listGlobalHistory(limit: Int = 2000): List<BrowsingHistoryEntity>
+
+    @Query("SELECT * FROM browsing_history_entries ORDER BY visited_at_epoch_ms DESC LIMIT 1")
+    suspend fun getLatestGlobalHistoryEntry(): BrowsingHistoryEntity?
+
+    @Query("SELECT * FROM browsing_history_entries WHERE sanitized_url = :sanitizedUrl ORDER BY visited_at_epoch_ms DESC LIMIT 1")
+    suspend fun getLatestGlobalHistoryForUrl(sanitizedUrl: String): BrowsingHistoryEntity?
+
+    @Upsert
+    suspend fun upsertGlobalHistoryEntry(entry: BrowsingHistoryEntity)
+
+    @Query("DELETE FROM browsing_history_entries WHERE id = :id")
+    suspend fun deleteGlobalHistoryEntry(id: String)
+
+    @Query("DELETE FROM browsing_history_entries WHERE workspace_id = :workspaceId")
+    suspend fun deleteGlobalHistoryForWorkspace(workspaceId: String)
+
+    @Query("DELETE FROM browsing_history_entries")
+    suspend fun deleteAllGlobalHistory()
+
+    @Query("SELECT COUNT(*) FROM browsing_history_entries")
+    suspend fun countGlobalHistory(): Int
+
+    @Query("DELETE FROM browsing_history_entries WHERE id IN (SELECT id FROM browsing_history_entries ORDER BY visited_at_epoch_ms ASC LIMIT :count)")
+    suspend fun pruneOldestGlobalHistory(count: Int)
+
+    // --- v1.5.1 Download Manager (standard workspaces only; private stays RAM-only). ---
+
+    @Query("SELECT * FROM download_entries ORDER BY created_at_epoch_ms DESC LIMIT :limit")
+    suspend fun listDownloadEntries(limit: Int = 500): List<DownloadEntryEntity>
+
+    @Query("SELECT * FROM download_entries WHERE id = :id")
+    suspend fun getDownloadEntry(id: String): DownloadEntryEntity?
+
+    @Query("SELECT * FROM download_entries WHERE system_download_id = :systemDownloadId LIMIT 1")
+    suspend fun getDownloadBySystemId(systemDownloadId: Long): DownloadEntryEntity?
+
+    @Upsert
+    suspend fun upsertDownloadEntry(entry: DownloadEntryEntity)
+
+    @Query("DELETE FROM download_entries WHERE id = :id")
+    suspend fun deleteDownloadEntry(id: String)
+
+    @Query("DELETE FROM download_entries WHERE status IN ('SUCCESSFUL', 'FAILED', 'CANCELLED')")
+    suspend fun deleteCompletedDownloadEntries()
+
+    @Query("SELECT COUNT(*) FROM download_entries")
+    suspend fun countDownloadEntries(): Int
+
+    @Query("DELETE FROM download_entries WHERE id IN (SELECT id FROM download_entries ORDER BY created_at_epoch_ms ASC LIMIT :count)")
+    suspend fun pruneOldestDownloadEntries(count: Int)
 }

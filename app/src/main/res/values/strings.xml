@@ -364,4 +364,30 @@
     <string name="setting_check_updates_failed">Could not reach GitHub. Tap to retry.</string>
     <string name="setting_auto_update_check_title">Automatic update checks</string>
     <string name="setting_auto_update_check_summary">Checks GitHub Releases up to twice daily while using Flowlynx</string>
+
+    <!-- v1.5.1 Global History, Download Manager & Private Workspace Notification -->
+    <string name="history_tab_all">All History</string>
+    <string name="history_tab_current">This Tab</string>
+    <string name="history_global_empty">No saved browsing history yet. Standard workspace visits appear here with query strings stripped.</string>
+    <string name="history_private_paused_title">Private Mode history paused</string>
+    <string name="history_private_paused_body">Private workspaces never record or show global browsing history. Switch to This Tab to navigate this session.</string>
+    <string name="downloads_sheet_title">Downloads</string>
+    <string name="downloads_active_count">%1$d active</string>
+    <string name="downloads_clear_completed">Clear completed</string>
+    <string name="downloads_empty_title">No downloads yet</string>
+    <string name="downloads_empty_subtitle">Files you download from websites will appear here with live progress and quick actions.</string>
+    <string name="downloads_section_active">Active</string>
+    <string name="downloads_section_completed">Completed</string>
+    <string name="downloads_private_notice">Private downloads stay in memory only and disappear from this list when private workspaces close.</string>
+    <string name="downloads_file_missing_toast">This file was moved or deleted</string>
+    <string name="downloads_open_failed_toast">No app available to open this file</string>
+    <string name="downloads_cancelled_toast">Download cancelled</string>
+    <string name="setting_whats_new_notifications_shortcut">Enable notifications</string>
+    <string name="setting_whats_new_notifications_enabled">Notifications enabled</string>
+    <string name="notifications_already_enabled_toast">Notifications are already enabled</string>
+    <string name="fast_setup_notifications_title">Notifications</string>
+    <string name="fast_setup_notifications_summary">Show download progress and a one-tap notification to close all private workspaces.</string>
+    <string name="fast_setup_notifications_allow">Allow</string>
+    <string name="fast_setup_notifications_allowed">Allowed</string>
+    <string name="private_workspaces_closed_notice">Closed all private workspaces</string>
 </resources>

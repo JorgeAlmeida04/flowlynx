@@ -62,17 +62,61 @@ class UpgradeBannerPolicyTest {
 
     @Test
     fun upgradePillCopy_disclosesAutoUpdateCheckOnlyOnNonPlayInstalls() {
-        val play = UpgradeBannerPolicy.buildUpgradePill("1.5.0", isPlayStoreInstall = true)
-        val sideload = UpgradeBannerPolicy.buildUpgradePill("1.5.0", isPlayStoreInstall = false)
+        val play = UpgradeBannerPolicy.buildUpgradePill("1.5.1", isPlayStoreInstall = true)
+        val sideload = UpgradeBannerPolicy.buildUpgradePill("1.5.1", isPlayStoreInstall = false)
 
-        assertTrue(play.subtitle.contains("Background Play"))
-        assertTrue(play.subtitle.contains("Text Zoom"))
+        assertTrue(play.subtitle.contains("Global History"))
+        assertTrue(play.subtitle.contains("Download Manager"))
         assertFalse(play.subtitle.contains("update checks", ignoreCase = true))
         assertFalse(play.subtitle.contains("—"))
 
-        assertTrue(sideload.subtitle.contains("Text Zoom"))
+        assertTrue(sideload.subtitle.contains("Global History"))
         assertTrue(sideload.subtitle.contains("auto update checks", ignoreCase = true))
         assertFalse(sideload.subtitle.contains("—"))
+    }
+
+    @Test
+    fun notificationOptInPill_triggersOnlyAfterUpgradeSwipeWhenNotGrantedAndNotDismissed() {
+        assertTrue(
+            UpgradeBannerPolicy.shouldShowNotificationOptInAfterUpgradeSwipe(
+                sdkInt = 34,
+                notificationsAlreadyGranted = false,
+                alreadyDismissed = false,
+            ),
+        )
+        assertFalse(
+            UpgradeBannerPolicy.shouldShowNotificationOptInAfterUpgradeSwipe(
+                sdkInt = 32,
+                notificationsAlreadyGranted = false,
+                alreadyDismissed = false,
+            ),
+        )
+        assertFalse(
+            UpgradeBannerPolicy.shouldShowNotificationOptInAfterUpgradeSwipe(
+                sdkInt = 34,
+                notificationsAlreadyGranted = true,
+                alreadyDismissed = false,
+            ),
+        )
+        assertFalse(
+            UpgradeBannerPolicy.shouldShowNotificationOptInAfterUpgradeSwipe(
+                sdkInt = 34,
+                notificationsAlreadyGranted = false,
+                alreadyDismissed = true,
+            ),
+        )
+        val pill = UpgradeBannerPolicy.resolveVisiblePill(
+            showUpgradePill = false,
+            currentVersionName = "1.5.1",
+            isPlayStoreInstall = false,
+            isOnStartPage = false,
+            availableUpdateTag = null,
+            availableUpdateUrl = null,
+            dismissedUpdateTag = null,
+            isSuppressed = false,
+            showNotificationOptInPill = true,
+        )
+        assertTrue(pill is UpgradeBannerPolicy.BubblePillModel.EnableNotifications)
     }
 
     @Test

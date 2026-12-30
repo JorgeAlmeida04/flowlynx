@@ -243,6 +243,39 @@ class MetadataRepositoryTest {
             purgeMarkers[scopeKey]?.let { purgeMarkers[scopeKey] = it.copy(attempts = it.attempts + 1) }
         }
 
+        private val historyRows = linkedMapOf<String, BrowsingHistoryEntity>()
+        private val downloadRows = linkedMapOf<String, DownloadEntryEntity>()
+        override suspend fun listGlobalHistory(limit: Int): List<BrowsingHistoryEntity> =
+            historyRows.values.sortedByDescending { it.visitedAtEpochMs }.take(limit)
+        override suspend fun getLatestGlobalHistoryEntry(): BrowsingHistoryEntity? =
+            historyRows.values.maxByOrNull { it.visitedAtEpochMs }
+        override suspend fun getLatestGlobalHistoryForUrl(sanitizedUrl: String): BrowsingHistoryEntity? =
+            historyRows.values.filter { it.sanitizedUrl == sanitizedUrl }.maxByOrNull { it.visitedAtEpochMs }
+        override suspend fun upsertGlobalHistoryEntry(entry: BrowsingHistoryEntity) { historyRows[entry.id] = entry }
+        override suspend fun deleteGlobalHistoryEntry(id: String) { historyRows.remove(id) }
+        override suspend fun deleteGlobalHistoryForWorkspace(workspaceId: String) {
+            historyRows.entries.removeAll { it.value.workspaceId == workspaceId }
+        }
+        override suspend fun deleteAllGlobalHistory() { historyRows.clear() }
+        override suspend fun countGlobalHistory(): Int = historyRows.size
+        override suspend fun pruneOldestGlobalHistory(count: Int) {
+            historyRows.values.sortedBy { it.visitedAtEpochMs }.take(count).forEach { historyRows.remove(it.id) }
+        }
+        override suspend fun listDownloadEntries(limit: Int): List<DownloadEntryEntity> =
+            downloadRows.values.sortedByDescending { it.createdAtEpochMs }.take(limit)
+        override suspend fun getDownloadEntry(id: String): DownloadEntryEntity? = downloadRows[id]
+        override suspend fun getDownloadBySystemId(systemDownloadId: Long): DownloadEntryEntity? =
+            downloadRows.values.firstOrNull { it.systemDownloadId == systemDownloadId }
+        override suspend fun upsertDownloadEntry(entry: DownloadEntryEntity) { downloadRows[entry.id] = entry }
+        override suspend fun deleteDownloadEntry(id: String) { downloadRows.remove(id) }
+        override suspend fun deleteCompletedDownloadEntries() {
+            downloadRows.entries.removeAll { it.value.status in setOf("SUCCESSFUL", "FAILED", "CANCELLED") }
+        }
+        override suspend fun countDownloadEntries(): Int = downloadRows.size
+        override suspend fun pruneOldestDownloadEntries(count: Int) {
+            downloadRows.values.sortedBy { it.createdAtEpochMs }.take(count).forEach { downloadRows.remove(it.id) }
+        }
+
 
         private fun listTabsSync(workspaceId: String): List<TabEntity> =
             tabs.values.filter { it.workspaceId == workspaceId }.sortedBy { it.sortOrder }

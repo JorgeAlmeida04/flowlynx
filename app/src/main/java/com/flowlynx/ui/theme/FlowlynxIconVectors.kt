@@ -1945,4 +1945,126 @@ internal object FlowlynxIconVectors {
         }
     }
 
+    val Notifications: ImageVector by lazy {
+        flowlynxIcon(name = "Rounded.Notifications") {
+            flowlynxPath {
+            moveTo(12.0f, 22.0f)
+            curveToRelative(1.1f, 0.0f, 2.0f, -0.9f, 2.0f, -2.0f)
+            horizontalLineToRelative(-4.0f)
+            curveToRelative(0.0f, 1.1f, 0.89f, 2.0f, 2.0f, 2.0f)
+            close()
+            moveTo(18.0f, 16.0f)
+            verticalLineToRelative(-5.0f)
+            curveToRelative(0.0f, -3.07f, -1.64f, -5.64f, -4.5f, -6.32f)
+            verticalLineTo(4.0f)
+            curveToRelative(0.0f, -0.83f, -0.67f, -1.5f, -1.5f, -1.5f)
+            reflectiveCurveToRelative(-1.5f, 0.67f, -1.5f, 1.5f)
+            verticalLineToRelative(0.68f)
+            curveTo(7.63f, 5.36f, 6.0f, 7.92f, 6.0f, 11.0f)
+            verticalLineToRelative(5.0f)
+            lineToRelative(-1.29f, 1.29f)
+            curveToRelative(-0.63f, 0.63f, -0.19f, 1.71f, 0.7f, 1.71f)
+            horizontalLineToRelative(13.17f)
+            curveToRelative(0.89f, 0.0f, 1.34f, -1.08f, 0.71f, -1.71f)
+            lineTo(18.0f, 16.0f)
+            close()
+            }
+        }
+    }
+
+    val Share: ImageVector by lazy {
+        flowlynxIcon(name = "Rounded.Share") {
+            flowlynxPath {
+            moveTo(18.0f, 16.08f)
+            curveToRelative(-0.76f, 0.0f, -1.44f, 0.3f, -1.96f, 0.77f)
+            lineTo(8.91f, 12.7f)
+            curveToRelative(0.05f, -0.23f, 0.09f, -0.46f, 0.09f, -0.7f)
+            reflectiveCurveToRelative(-0.04f, -0.47f, -0.09f, -0.7f)
+            lineToRelative(7.05f, -4.11f)
+            curveToRelative(0.54f, 0.5f, 1.25f, 0.81f, 2.04f, 0.81f)
+            curveToRelative(1.66f, 0.0f, 3.0f, -1.34f, 3.0f, -3.0f)
+            reflectiveCurveToRelative(-1.34f, -3.0f, -3.0f, -3.0f)
+            reflectiveCurveToRelative(-3.0f, 1.34f, -3.0f, 3.0f)
+            curveToRelative(0.0f, 0.24f, 0.04f, 0.47f, 0.09f, 0.7f)
+            lineTo(8.04f, 9.81f)
+            curveTo(7.5f, 9.31f, 6.79f, 9.0f, 6.0f, 9.0f)
+            curveToRelative(-1.66f, 0.0f, -3.0f, 1.34f, -3.0f, 3.0f)
+            reflectiveCurveToRelative(1.34f, 3.0f, 3.0f, 3.0f)
+            curveToRelative(0.79f, 0.0f, 1.5f, -0.31f, 2.04f, -0.81f)
+            lineToRelative(7.12f, 4.16f)
+            curveToRelative(-0.05f, 0.21f, -0.08f, 0.43f, -0.08f, 0.65f)
+            curveToRelative(0.0f, 1.61f, 1.31f, 2.92f, 2.92f, 2.92f)
+            reflectiveCurveToRelative(2.92f, -1.31f, 2.92f, -2.92f)
+            reflectiveCurveToRelative(-1.31f, -2.92f, -2.92f, -2.92f)
+            close()
+            }
+        }
+    }
+
+    val Description: ImageVector by lazy {
+        flowlynxIcon(name = "Rounded.Description") {
+            flowlynxPath {
+            moveTo(14.0f, 2.0f)
+            horizontalLineTo(6.0f)
+            curveToRelative(-1.1f, 0.0f, -1.99f, 0.9f, -1.99f, 2.0f)
+            lineTo(4.0f, 20.0f)
+            curveToRelative(0.0f, 1.1f, 0.89f, 2.0f, 1.99f, 2.0f)
+            horizontalLineTo(18.0f)
+            curveToRelative(1.1f, 0.0f, 2.0f, -0.9f, 2.0f, -2.0f)
+            verticalLineTo(8.0f)
+            lineToRelative(-6.0f, -6.0f)
+            close()
+            moveTo(15.0f, 18.0f)
+            horizontalLineTo(9.0f)
+            curveToRelative(-0.55f, 0.0f, -1.0f, -0.45f, -1.0f, -1.0f)
+            reflectiveCurveToRelative(0.45f, -1.0f, 1.0f, -1.0f)
+            horizontalLineToRelative(6.0f)
+            curveToRelative(0.55f, 0.0f, 1.0f, 0.45f, 1.0f, 1.0f)
+            reflectiveCurveToRelative(-0.45f, 1.0f, -1.0f, 1.0f)
+            close()
+            moveTo(15.0f, 14.0f)
+            horizontalLineTo(9.0f)
+            curveToRelative(-0.55f, 0.0f, -1.0f, -0.45f, -1.0f, -1.0f)
+            reflectiveCurveToRelative(0.45f, -1.0f, 1.0f, -1.0f)
+            horizontalLineToRelative(6.0f)
+            curveToRelative(0.55f, 0.0f, 1.0f, 0.45f, 1.0f, 1.0f)
+            reflectiveCurveToRelative(-0.45f, 1.0f, -1.0f, 1.0f)
+            close()
+            moveTo(13.0f, 9.0f)
+            verticalLineTo(3.5f)
+            lineTo(18.5f, 9.0f)
+            horizontalLineTo(13.0f)
+            close()
+            }
+        }
+    }
+
+    val Image: ImageVector by lazy {
+        flowlynxIcon(name = "Rounded.Image") {
+            flowlynxPath {
+            moveTo(21.0f, 19.0f)
+            verticalLineTo(5.0f)
+            curveToRelative(0.0f, -1.1f, -0.9f, -2.0f, -2.0f, -2.0f)
+            horizontalLineTo(5.0f)
+            curveToRelative(-1.1f, 0.0f, -2.0f, 0.9f, -2.0f, 2.0f)
+            verticalLineToRelative(14.0f)
+            curveToRelative(0.0f, 1.1f, 0.9f, 2.0f, 2.0f, 2.0f)
+            horizontalLineToRelative(14.0f)
+            curveToRelative(1.1f, 0.0f, 2.0f, -0.9f, 2.0f, -2.0f)
+            close()
+            moveTo(8.9f, 13.98f)
+            lineToRelative(2.1f, 2.53f)
+            lineToRelative(3.1f, -3.99f)
+            curveToRelative(0.2f, -0.26f, 0.6f, -0.26f, 0.8f, 0.01f)
+            lineToRelative(3.51f, 4.68f)
+            curveToRelative(0.25f, 0.33f, 0.01f, 0.8f, -0.4f, 0.8f)
+            horizontalLineTo(6.02f)
+            curveToRelative(-0.42f, 0.0f, -0.65f, -0.48f, -0.39f, -0.81f)
+            lineTo(8.12f, 14.0f)
+            curveToRelative(0.19f, -0.26f, 0.57f, -0.27f, 0.78f, -0.02f)
+            close()
+            }
+        }
+    }
+
 }
