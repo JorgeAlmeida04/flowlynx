@@ -74,6 +74,7 @@ object PullToRefreshPolicy {
 object PageLoadProgressPolicy {
     const val MIN_VISIBLE_PROGRESS = 0.08f
     const val INDETERMINATE_CUTOFF = 18
+    const val STALLED_AFTER_PAINT_SETTLE_MS = 4_000L
 
     fun shouldShowIndicator(isLoading: Boolean, rawProgress: Int): Boolean =
         isLoading && rawProgress < 100
@@ -86,6 +87,23 @@ object PageLoadProgressPolicy {
 
     fun isIndeterminateLead(isLoading: Boolean, rawProgress: Int): Boolean =
         isLoading && rawProgress.coerceIn(0, 100) < INDETERMINATE_CUTOFF
+
+    /**
+     * True when a tab's progress indicator should auto-settle to idle because
+     * the page has already painted content (or activated media) and Gecko's
+     * load progress has stopped advancing for [STALLED_AFTER_PAINT_SETTLE_MS].
+     * Prevents frozen progress rings on streaming MP4/WebM media documents and
+     * long-lived subresource requests where `onPageStop` is delayed.
+     */
+    fun shouldSettleStalledProgress(
+        isLoading: Boolean,
+        rawProgress: Int,
+        hasPaintedOrMediaReady: Boolean,
+        stalledDurationMs: Long,
+    ): Boolean = isLoading &&
+        rawProgress in 1..99 &&
+        hasPaintedOrMediaReady &&
+        stalledDurationMs >= STALLED_AFTER_PAINT_SETTLE_MS
 }
 
 /**

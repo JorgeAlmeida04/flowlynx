@@ -142,3 +142,60 @@ object DownloadPolicy {
         }
     }
 }
+
+/**
+ * RAM-only snapshot of a tab's visible document state captured right before an
+ * explicit address-bar navigation dispatches.
+ *
+ * When GeckoView resolves that navigation as an external file download
+ * (`onExternalResponse`) without committing a new document, restoring this
+ * snapshot keeps the address bar, security lock icon, and error surface
+ * truthful to the page still rendered in GeckoView.
+ */
+data class PendingNavigationSnapshot(
+    val pendingTargetUrl: String,
+    val previousUrl: String,
+    val previousTitle: String,
+    val previousIsSecure: Boolean?,
+    val previousIsOffline: Boolean,
+    val previousIsCrashed: Boolean,
+    val previousCertBlocked: Boolean,
+    val previousRestoreFailed: Boolean,
+    val previousLoadFailed: Boolean,
+)
+
+/**
+ * Pure-JVM state transition helper for rolling back optimistic address-bar
+ * mutations when a navigation turns out to be an external download.
+ */
+object ExternalResponseRollbackPolicy {
+
+    fun capture(
+        pendingTargetUrl: String,
+        currentUrl: String,
+        title: String,
+        isSecure: Boolean?,
+        isOffline: Boolean,
+        isCrashed: Boolean,
+        certBlocked: Boolean,
+        restoreFailed: Boolean,
+        loadFailed: Boolean,
+    ): PendingNavigationSnapshot = PendingNavigationSnapshot(
+        pendingTargetUrl = pendingTargetUrl,
+        previousUrl = currentUrl,
+        previousTitle = title,
+        previousIsSecure = isSecure,
+        previousIsOffline = isOffline,
+        previousIsCrashed = isCrashed,
+        previousCertBlocked = certBlocked,
+        previousRestoreFailed = restoreFailed,
+        previousLoadFailed = loadFailed,
+    )
+
+    /**
+     * Returns the snapshot to restore when an external download fires for an
+     * uncommitted navigation, or null if no address-bar navigation was pending
+     * (e.g. a link click inside an already-loaded document).
+     */
+    fun resolveRollback(snapshot: PendingNavigationSnapshot?): PendingNavigationSnapshot? = snapshot
+}

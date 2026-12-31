@@ -99,4 +99,46 @@ class DownloadPolicyTest {
         assertTrue(sanitized.length <= 120)
         assertTrue(sanitized.endsWith(".gz"))
     }
+
+    @Test
+    fun externalResponseRollback_restoresOfflineErrorAndSecurityState() {
+        val snapshot = ExternalResponseRollbackPolicy.capture(
+            pendingTargetUrl = "https://httpbin.org/response-headers?Content-Disposition=attachment",
+            currentUrl = "http://thisdomaindoesnotexist12345.invalid/",
+            title = "",
+            isSecure = false,
+            isOffline = true,
+            isCrashed = false,
+            certBlocked = false,
+            restoreFailed = false,
+            loadFailed = true,
+        )
+        val restored = ExternalResponseRollbackPolicy.resolveRollback(snapshot)!!
+        assertEquals("http://thisdomaindoesnotexist12345.invalid/", restored.previousUrl)
+        assertEquals(false, restored.previousIsSecure)
+        assertTrue(restored.previousIsOffline)
+        assertTrue(restored.previousLoadFailed)
+        assertFalse(restored.previousCertBlocked)
+        assertNull(ExternalResponseRollbackPolicy.resolveRollback(null))
+    }
+
+    @Test
+    fun externalResponseRollback_restoresSecurePageStateOnDownloadUrl() {
+        val snapshot = ExternalResponseRollbackPolicy.capture(
+            pendingTargetUrl = "http://downloads.example.org/archive.zip",
+            currentUrl = "https://example.com/docs",
+            title = "Example Docs",
+            isSecure = true,
+            isOffline = false,
+            isCrashed = false,
+            certBlocked = false,
+            restoreFailed = false,
+            loadFailed = false,
+        )
+        val restored = ExternalResponseRollbackPolicy.resolveRollback(snapshot)!!
+        assertEquals("https://example.com/docs", restored.previousUrl)
+        assertEquals("Example Docs", restored.previousTitle)
+        assertEquals(true, restored.previousIsSecure)
+        assertFalse(restored.previousIsOffline)
+    }
 }

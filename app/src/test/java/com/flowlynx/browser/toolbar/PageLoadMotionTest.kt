@@ -138,4 +138,48 @@ class PageLoadMotionTest {
         assertTrue(PageLoadProgressPolicy.isIndeterminateLead(isLoading = true, rawProgress = 10))
         assertFalse(PageLoadProgressPolicy.isIndeterminateLead(isLoading = true, rawProgress = 40))
     }
+
+    @Test
+    fun stalledProgressSettle_onlyFiresAfterPaintAndThreshold() {
+        assertFalse(
+            PageLoadProgressPolicy.shouldSettleStalledProgress(
+                isLoading = true,
+                rawProgress = 25,
+                hasPaintedOrMediaReady = false,
+                stalledDurationMs = PageLoadProgressPolicy.STALLED_AFTER_PAINT_SETTLE_MS,
+            ),
+        )
+        assertFalse(
+            PageLoadProgressPolicy.shouldSettleStalledProgress(
+                isLoading = true,
+                rawProgress = 25,
+                hasPaintedOrMediaReady = true,
+                stalledDurationMs = PageLoadProgressPolicy.STALLED_AFTER_PAINT_SETTLE_MS - 1,
+            ),
+        )
+        assertTrue(
+            PageLoadProgressPolicy.shouldSettleStalledProgress(
+                isLoading = true,
+                rawProgress = 25,
+                hasPaintedOrMediaReady = true,
+                stalledDurationMs = PageLoadProgressPolicy.STALLED_AFTER_PAINT_SETTLE_MS,
+            ),
+        )
+        assertFalse(
+            PageLoadProgressPolicy.shouldSettleStalledProgress(
+                isLoading = false,
+                rawProgress = 25,
+                hasPaintedOrMediaReady = true,
+                stalledDurationMs = PageLoadProgressPolicy.STALLED_AFTER_PAINT_SETTLE_MS + 1000L,
+            ),
+        )
+        assertFalse(
+            PageLoadProgressPolicy.shouldSettleStalledProgress(
+                isLoading = true,
+                rawProgress = 100,
+                hasPaintedOrMediaReady = true,
+                stalledDurationMs = PageLoadProgressPolicy.STALLED_AFTER_PAINT_SETTLE_MS + 1000L,
+            ),
+        )
+    }
 }
