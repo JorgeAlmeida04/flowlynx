@@ -926,6 +926,7 @@ class FlowlynxApp : Application() {
                 clearActiveMediaSnapshot()
             }
         }
+        enforceBackgroundInactive(tab)
     }
 
     /** Stop/deactivate/close/error clears ownership and releases pin/wake-lock/service. */
@@ -949,6 +950,9 @@ class FlowlynxApp : Application() {
             clearCachedMediaStateForTab(tabId)
             if (activeMediaSnapshot?.tabId == tabId) {
                 clearActiveMediaSnapshot()
+            }
+            if (tab != null) {
+                enforceBackgroundInactive(tab)
             }
         }
     }
@@ -1205,6 +1209,7 @@ class FlowlynxApp : Application() {
                 }
                 audioMediaSessions.remove(targetTab.id)
                 clearActiveMediaSnapshot()
+                enforceBackgroundInactive(targetTab)
             }
             MediaControlCommand.NextTrack -> try {
                 media?.nextTrack()
@@ -1330,7 +1335,7 @@ class FlowlynxApp : Application() {
         val previous = workspace.activeTabOrNull()
         if (!inBackground && previous != null) {
             runCatching { requestCheckpoint(previous) }
-            runCatching { previous.session?.setActive(false) }
+            deactivateBackgroundSessionIfAllowed(previous)
         }
         val newTab = Tab(
             currentUrl = validated.orEmpty(),
@@ -1543,6 +1548,7 @@ class FlowlynxApp : Application() {
         // Spec 6.3: retiring the session ends its live permission grants too
         // (media/location streams die with the session; re-grants re-add).
         clearActivePermissionGrants(tabId)
+        cancelStalledProgressSettle(tabId)
         if (audioPinTabId == tabId) {
             audioPinTabId = null
             audioPinGeneration = -1L
@@ -1555,12 +1561,85 @@ class FlowlynxApp : Application() {
         releaseAudioWakeLockIfUnpinned()
     }
 
-    /** Pinned background playback keeps `setActive(false)` enforced. */
+    private val stalledProgressHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val stalledProgressRunnables = mutableMapOf<UUID, Runnable>()
+
+    private fun cancelStalledProgressSettle(tabId: UUID) {
+        stalledProgressRunnables.remove(tabId)?.let { runnable ->
+            runCatching { stalledProgressHandler.removeCallbacks(runnable) }
+        }
+    }
+
+    private fun scheduleStalledProgressSettle(tab: Tab, generation: Long) {
+        cancelStalledProgressSettle(tab.id)
+        if (!tab.isLoading || tab.loadProgress !in 1..99 || !tab.hasPaintedCurrentDocument) return
+        val scheduledAtMs = SystemClock.elapsedRealtime()
+        val tabId = tab.id
+        val runnable = Runnable {
+            stalledProgressRunnables.remove(tabId)
+            val (ws, liveTab) = findTabById(tabId) ?: return@Runnable
+            if (liveTab.generation != generation || liveTab.pendingDelete || liveTab.pendingDismiss) return@Runnable
+            val elapsed = SystemClock.elapsedRealtime() - scheduledAtMs
+            if (com.flowlynx.browser.toolbar.PageLoadProgressPolicy.shouldSettleStalledProgress(
+                    isLoading = liveTab.isLoading,
+                    rawProgress = liveTab.loadProgress,
+                    hasPaintedOrMediaReady = liveTab.hasPaintedCurrentDocument,
+                    stalledDurationMs = elapsed,
+                )
+            ) {
+                liveTab.isLoading = false
+                liveTab.loadProgress = 100
+                if (activeWorkspace().id == ws.id && activeTabOrNull() === liveTab) {
+                    uiCallbacks?.onPageLoadProgress(false, 100)
+                }
+            }
+        }
+        stalledProgressRunnables[tabId] = runnable
+        runCatching {
+            stalledProgressHandler.postDelayed(
+                runnable,
+                com.flowlynx.browser.toolbar.PageLoadProgressPolicy.STALLED_AFTER_PAINT_SETTLE_MS,
+            )
+        }
+    }
+
+    fun shouldKeepSessionActiveInBackground(tab: Tab?): Boolean {
+        if (tab == null || tab.pendingDelete || tab.pendingDismiss) return false
+        return MediaPlaybackPolicy.shouldKeepBackgroundSessionActive(
+            tabId = tab.id,
+            snapshot = activeMediaSnapshot,
+            backgroundPlayEnabled = backgroundPlayEnabled,
+        )
+    }
+
+    fun shouldKeepSessionActiveInBackground(session: GeckoSession?): Boolean {
+        if (session == null) return false
+        val (workspace, tabIndex) = findTab(session)
+        val tab = workspace?.tabs?.getOrNull(tabIndex) ?: return false
+        return shouldKeepSessionActiveInBackground(tab)
+    }
+
+    private fun deactivateBackgroundSessionIfAllowed(tab: Tab?) {
+        if (tab == null) return
+        if (shouldKeepSessionActiveInBackground(tab)) return
+        runCatching { tab.session?.setActive(false) }
+    }
+
+    /**
+     * Keep a backgrounded session `setActive(true)` strictly while Background
+     * Play is enabled and verified media playback is actively `PLAYING` on
+     * that tab; drop back to `setActive(false)` as soon as playback pauses,
+     * stops, or Background Play is disabled.
+     */
     private fun enforceBackgroundInactive(tab: Tab) {
         val activeId = runCatching { activeTabOrNull()?.id }.getOrNull()
-        if (tab.id != activeId) {
+        if (tab.id != activeId && tab.id !in visibleSplitPaneTabIds) {
             try {
-                tab.session?.setActive(false)
+                if (shouldKeepSessionActiveInBackground(tab)) {
+                    tab.session?.setActive(true)
+                } else {
+                    tab.session?.setActive(false)
+                }
             } catch (_: Exception) {
             }
         }
@@ -1921,6 +2000,14 @@ class FlowlynxApp : Application() {
                         if (changed) {
                             syncPageVisibilityExtension()
                             syncMediaService()
+                            if (!value) {
+                                activeMediaSnapshot?.tabId?.let { findTabById(it)?.second }?.let {
+                                    enforceBackgroundInactive(it)
+                                }
+                                audioPinTabId?.let { findTabById(it)?.second }?.let {
+                                    enforceBackgroundInactive(it)
+                                }
+                            }
                         }
                     }
                 }
@@ -2818,6 +2905,7 @@ class FlowlynxApp : Application() {
                     val isInitialCommit = awaitingInitialDocument && !blankDocument &&
                         !recoveryAttempts.containsKey(sess) && !pendingRestores.containsKey(sess)
                     awaitingInitialDocument = false
+                    tab.pendingNavigationSnapshot = null
                     val previousUrl = tab.currentUrl
                     tab.currentUrl = url ?: ""
                     if (previousUrl != tab.currentUrl) {
@@ -3010,6 +3098,32 @@ class FlowlynxApp : Application() {
                 )
             }
 
+            override fun onFirstComposite(sess: GeckoSession) {
+                val (workspace, tabIndex) = findTab(sess)
+                if (workspace == null || tabIndex == -1) return
+                val tab = workspace.tabs[tabIndex]
+                if (tab.session !== sess || tab.pendingDelete || tab.pendingDismiss) return
+                if (ownerId != null && tab.id != ownerId) return
+                if (tab.generation != creationGeneration) return
+                tab.hasPaintedCurrentDocument = true
+                if (tab.isLoading && tab.loadProgress in 1..99) {
+                    scheduleStalledProgressSettle(tab, creationGeneration)
+                }
+            }
+
+            override fun onFirstContentfulPaint(sess: GeckoSession) {
+                val (workspace, tabIndex) = findTab(sess)
+                if (workspace == null || tabIndex == -1) return
+                val tab = workspace.tabs[tabIndex]
+                if (tab.session !== sess || tab.pendingDelete || tab.pendingDismiss) return
+                if (ownerId != null && tab.id != ownerId) return
+                if (tab.generation != creationGeneration) return
+                tab.hasPaintedCurrentDocument = true
+                if (tab.isLoading && tab.loadProgress in 1..99) {
+                    scheduleStalledProgressSettle(tab, creationGeneration)
+                }
+            }
+
             override fun onExternalResponse(
                 sess: GeckoSession,
                 response: org.mozilla.geckoview.WebResponse,
@@ -3021,6 +3135,34 @@ class FlowlynxApp : Application() {
                 if (tab.session !== sess || tab.pendingDelete || tab.pendingDismiss) return
                 if (ownerId != null && tab.id != ownerId) return
                 if (tab.generation != creationGeneration) return
+                val isForeground = activeWorkspace().id == workspace.id && activeTabOrNull() === tab
+                cancelStalledProgressSettle(tab.id)
+                tab.isLoading = false
+                tab.loadProgress = 0
+                val rollback = com.flowlynx.browser.downloads.ExternalResponseRollbackPolicy
+                    .resolveRollback(tab.pendingNavigationSnapshot)
+                tab.pendingNavigationSnapshot = null
+                if (rollback != null) {
+                    tab.currentUrl = rollback.previousUrl
+                    tab.title = rollback.previousTitle
+                    tab.isSecure = rollback.previousIsSecure
+                    tab.isOffline = rollback.previousIsOffline
+                    tab.isCrashed = rollback.previousIsCrashed
+                    tab.certBlocked = rollback.previousCertBlocked
+                    tab.restoreFailed = rollback.previousRestoreFailed
+                    tab.loadFailed = rollback.previousLoadFailed
+                    persistNavigationMetadataSnapshot()
+                    uiCallbacks?.onTabMetadataChanged(workspace.id, tab.id)
+                    if (isForeground) {
+                        uiCallbacks?.onUrlChanged(tab.currentUrl)
+                        uiCallbacks?.onSecurityStateChanged(tab.isSecure)
+                        uiCallbacks?.onPageLoadProgress(false, 0)
+                        uiCallbacks?.onErrorSurfaceChanged()
+                        notifyToolbarState()
+                    }
+                } else if (isForeground) {
+                    uiCallbacks?.onPageLoadProgress(false, 0)
+                }
                 val headers = response.headers
                 val disposition = headers.entries.firstOrNull {
                     it.key.equals("content-disposition", ignoreCase = true)
@@ -3062,6 +3204,8 @@ class FlowlynxApp : Application() {
                 permissionDocumentChanged(sess)
                 val isRealDoc = url != "about:blank" && url != com.flowlynx.browser.recovery.ErrorRecovery.OFFLINE_PAGE_URL
                 if (isRealDoc) {
+                    cancelStalledProgressSettle(tab.id)
+                    tab.hasPaintedCurrentDocument = false
                     tab.isLoading = true
                     tab.loadProgress = 10
                     if (activeWorkspace().id == workspace.id && activeTabOrNull() === tab) {
@@ -3090,10 +3234,26 @@ class FlowlynxApp : Application() {
                 if (tab.session !== sess || tab.generation != creationGeneration || tab.pendingDelete || tab.pendingDismiss ||
                     (ownerId != null && tab.id != ownerId) || workspace.id in purgingWorkspaceIds ||
                     tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return
+                if (tab.isOffline || tab.certBlocked || tab.isCrashed) {
+                    cancelStalledProgressSettle(tab.id)
+                    if (tab.isLoading || tab.loadProgress != 0) {
+                        tab.isLoading = false
+                        tab.loadProgress = 0
+                        if (activeWorkspace().id == workspace.id && activeTabOrNull() === tab) {
+                            uiCallbacks?.onPageLoadProgress(false, 0)
+                        }
+                    }
+                    return
+                }
                 val clamped = progress.coerceIn(0, 100)
                 val loading = clamped in 1..99
                 tab.loadProgress = clamped
                 tab.isLoading = loading
+                if (loading && tab.hasPaintedCurrentDocument) {
+                    scheduleStalledProgressSettle(tab, creationGeneration)
+                } else if (!loading) {
+                    cancelStalledProgressSettle(tab.id)
+                }
                 if (activeWorkspace().id == workspace.id && activeTabOrNull() === tab) {
                     uiCallbacks?.onPageLoadProgress(loading, clamped)
                 }
@@ -3105,6 +3265,7 @@ class FlowlynxApp : Application() {
                 if (tab.session !== sess || tab.generation != creationGeneration || tab.pendingDelete || tab.pendingDismiss ||
                     (ownerId != null && tab.id != ownerId) || workspace.id in purgingWorkspaceIds ||
                     tabCoordinator.isWorkspaceFenced(workspace.id.toString())) return
+                cancelStalledProgressSettle(tab.id)
                 loadingRecoveryAttempt?.let { attempt ->
                     if (recoveryAttempts[sess] === attempt) recoveryAttempts.remove(sess)
                 }
@@ -3191,8 +3352,14 @@ class FlowlynxApp : Application() {
         // is generation-gated so stale events after close/evict are rejected.
         newSession.mediaSessionDelegate = object : MediaSession.Delegate {
             override fun onActivated(sess: GeckoSession, media: MediaSession) {
-                val id = ownerId ?: findTab(sess).let { (workspace, index) ->
-                    if (workspace != null && index != -1) workspace.tabs[index].id else return
+                val (workspace, index) = findTab(sess)
+                val tab = workspace?.tabs?.getOrNull(index)
+                val id = ownerId ?: tab?.id ?: return
+                if (tab != null && tab.generation == creationGeneration) {
+                    tab.hasPaintedCurrentDocument = true
+                    if (tab.isLoading && tab.loadProgress in 1..99) {
+                        scheduleStalledProgressSettle(tab, creationGeneration)
+                    }
                 }
                 trackAudioMediaSession(id, creationGeneration, media)
             }
@@ -3231,8 +3398,19 @@ class FlowlynxApp : Application() {
             }
 
             override fun onPlay(sess: GeckoSession, media: MediaSession) {
-                val id = ownerId ?: findTab(sess).let { (workspace, index) ->
-                    if (workspace != null && index != -1) workspace.tabs[index].id else return
+                val (workspace, index) = findTab(sess)
+                val tab = workspace?.tabs?.getOrNull(index)
+                val id = ownerId ?: tab?.id ?: return
+                if (tab != null && tab.generation == creationGeneration) {
+                    tab.hasPaintedCurrentDocument = true
+                    if (tab.isLoading) {
+                        cancelStalledProgressSettle(tab.id)
+                        tab.isLoading = false
+                        tab.loadProgress = 100
+                        if (workspace != null && activeWorkspace().id == workspace.id && activeTabOrNull() === tab) {
+                            uiCallbacks?.onPageLoadProgress(false, 100)
+                        }
+                    }
                 }
                 handleVerifiedAudioPlaying(id, creationGeneration, media)
             }
@@ -3699,12 +3877,21 @@ class FlowlynxApp : Application() {
         val code = error.code
         val category = error.category
         cancelRecovery(session)
+        cancelStalledProgressSettle(found.id)
+        found.pendingNavigationSnapshot = null
+        found.isLoading = false
+        found.loadProgress = 0
+        found.hasPaintedCurrentDocument = false
+        val isForegroundErrorTab = activeTabOrNull() === found
         when {
             com.flowlynx.browser.recovery.ErrorRecovery.isCertError(code, category) -> {
                 // Default-block TLS: no navigation, warning state only.
                 found.certBlocked = true
                 found.isOffline = false
                 found.loadFailed = false
+                if (isForegroundErrorTab) {
+                    uiCallbacks?.onPageLoadProgress(false, 0)
+                }
                 uiCallbacks?.onRecoveryLoading(null)
                 uiCallbacks?.onErrorSurfaceChanged()
                 notifyToolbarState()
@@ -3723,6 +3910,9 @@ class FlowlynxApp : Application() {
                 found.restoreFailed = false
                 // Cached option only when actually held (RAM quality, no IO).
                 found.hasCachedCopy = found.recoveryQuality == RecoveryQuality.CHECKPOINT
+                if (isForegroundErrorTab) {
+                    uiCallbacks?.onPageLoadProgress(false, 0)
+                }
                 uiCallbacks?.onRecoveryLoading(null)
                 uiCallbacks?.onErrorSurfaceChanged()
                 notifyToolbarState()
@@ -3771,14 +3961,22 @@ class FlowlynxApp : Application() {
         located.isOffline = false
         located.certBlocked = false
         located.loadFailed = false
+        located.isLoading = false
+        located.loadProgress = 0
+        located.hasPaintedCurrentDocument = false
+        located.pendingNavigationSnapshot = null
         // Stale retry/reload state must not fence later recovery: a crash
         // mid-retry clears the single-flight gate so RELOAD TAB stays reachable.
         located.retryInFlight = false
         located.isReloading = false
         located.restoreFailed = false
         clearNavigationAbility(located.id)
-        if (wasFullscreen && activeTabOrNull() === located) {
+        val isForegroundCrashTab = activeTabOrNull() === located
+        if (wasFullscreen && isForegroundCrashTab) {
             uiCallbacks?.onFullScreenChanged(false)
+        }
+        if (isForegroundCrashTab) {
+            uiCallbacks?.onPageLoadProgress(false, 0)
         }
         uiCallbacks?.onRecoveryLoading(null)
         uiCallbacks?.onErrorSurfaceChanged()
@@ -3836,6 +4034,8 @@ class FlowlynxApp : Application() {
         located.isCrashed = false
         located.isLoading = false
         located.loadProgress = 0
+        located.hasPaintedCurrentDocument = false
+        located.pendingNavigationSnapshot = null
         located.isReloading = false
         located.retryInFlight = false
         located.loadFailed = false
@@ -3844,6 +4044,9 @@ class FlowlynxApp : Application() {
         val isForeground = activeWorkspace().id == workspace.id && activeTabOrNull() === located
         if (wasFullscreen && isForeground) {
             uiCallbacks?.onFullScreenChanged(false)
+        }
+        if (isForeground) {
+            uiCallbacks?.onPageLoadProgress(false, 0)
         }
         if (com.flowlynx.browser.recovery.ErrorRecovery.shouldAutoRecoverKilledSession(
                 isForeground = isForeground,
@@ -4725,6 +4928,19 @@ class FlowlynxApp : Application() {
             return
         }
         cancelRecovery(session)
+        cancelStalledProgressSettle(tab.id)
+        tab.hasPaintedCurrentDocument = false
+        tab.pendingNavigationSnapshot = com.flowlynx.browser.downloads.ExternalResponseRollbackPolicy.capture(
+            pendingTargetUrl = target,
+            currentUrl = tab.currentUrl,
+            title = tab.title,
+            isSecure = tab.isSecure,
+            isOffline = tab.isOffline,
+            isCrashed = tab.isCrashed,
+            certBlocked = tab.certBlocked,
+            restoreFailed = tab.restoreFailed,
+            loadFailed = tab.loadFailed,
+        )
         try {
             session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
         } catch (_: Exception) {
@@ -5023,10 +5239,7 @@ class FlowlynxApp : Application() {
                 requestCheckpoint(previous)
             } catch (_: Exception) {
             }
-            try {
-                previous.session?.setActive(false)
-            } catch (_: Exception) {
-            }
+            deactivateBackgroundSessionIfAllowed(previous)
         }
 
         val newTab = Tab(
@@ -5096,12 +5309,7 @@ class FlowlynxApp : Application() {
                 requestCheckpoint(previous)
             } catch (_: Exception) {
             }
-            previous.session?.let {
-                try {
-                    it.setActive(false)
-                } catch (_: Exception) {
-                }
-            }
+            deactivateBackgroundSessionIfAllowed(previous)
         }
         val newTab = Tab(
             currentUrl = "",
@@ -5144,10 +5352,7 @@ class FlowlynxApp : Application() {
                 requestCheckpoint(previous)
             } catch (_: Exception) {
             }
-            try {
-                previous.session?.setActive(false)
-            } catch (_: Exception) {
-            }
+            deactivateBackgroundSessionIfAllowed(previous)
         }
         // Same-workspace duplicate inherits privacy; private stays RAM-only.
         // Duplicate never inherits the shared-pin flag (independent unpinned tab).
@@ -5700,10 +5905,7 @@ class FlowlynxApp : Application() {
                     requestCheckpoint(previous)
                 } catch (_: Exception) {
                 }
-                try {
-                    previous.session?.setActive(false)
-                } catch (_: Exception) {
-                }
+                deactivateBackgroundSessionIfAllowed(previous)
             }
             val fresh = Tab(
                 currentUrl = "",
@@ -5768,12 +5970,7 @@ class FlowlynxApp : Application() {
                     requestCheckpoint(previous)
                 } catch (_: Exception) {
                 }
-                previous.session?.let {
-                    try {
-                        it.setActive(false)
-                    } catch (_: Exception) {
-                    }
-                }
+                deactivateBackgroundSessionIfAllowed(previous)
             }
         }
         workspace.activeTabIndex = newTabIndex
@@ -6764,12 +6961,7 @@ class FlowlynxApp : Application() {
                 requestCheckpoint(previous)
             } catch (_: Exception) {
             }
-            previous.session?.let {
-                try {
-                    it.setActive(false)
-                } catch (_: Exception) {
-                }
-            }
+            deactivateBackgroundSessionIfAllowed(previous)
         }
         workspaceIndex = newIndex
         val workspace = activeWorkspace()
@@ -7890,9 +8082,11 @@ class FlowlynxApp : Application() {
         val foreground = if (workspaces.isEmpty()) null else activeTabOrNull()?.session
         val sessions = (workspaces.flatMap { it.tabs } + pendingDismissals.map { it.tab })
             .mapNotNull { it.session }.distinct()
-        // Empty and suspended foregrounds also deactivate all resident/held sessions.
+        // Empty and suspended foregrounds also deactivate non-playing sessions.
         for (session in sessions) {
-            if (session !== foreground) runCatching { session.setActive(false) }
+            if (session !== foreground && !shouldKeepSessionActiveInBackground(session)) {
+                runCatching { session.setActive(false) }
+            }
         }
         if (foreground != null) runCatching { foreground.setActive(true) }
         syncWebExtensionActiveTab(foreground)

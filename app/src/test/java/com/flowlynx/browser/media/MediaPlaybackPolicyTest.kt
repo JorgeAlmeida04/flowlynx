@@ -121,6 +121,64 @@ class MediaPlaybackPolicyTest {
     }
 
     @Test
+    fun backgroundSessionKeepAlive_strictlyGatedOnPlayingTabAndPreference() {
+        val playing = sampleSnapshot(state = MediaPlaybackPolicy.PlaybackState.PLAYING)
+        val paused = playing.copy(state = MediaPlaybackPolicy.PlaybackState.PAUSED)
+        val idle = playing.copy(state = MediaPlaybackPolicy.PlaybackState.IDLE)
+        val otherTabId = UUID.randomUUID()
+
+        assertTrue(
+            MediaPlaybackPolicy.shouldKeepBackgroundSessionActive(
+                tabId = playing.tabId,
+                snapshot = playing,
+                backgroundPlayEnabled = true,
+            ),
+        )
+        assertFalse(
+            MediaPlaybackPolicy.shouldKeepBackgroundSessionActive(
+                tabId = playing.tabId,
+                snapshot = playing,
+                backgroundPlayEnabled = false,
+            ),
+        )
+        assertFalse(
+            MediaPlaybackPolicy.shouldKeepBackgroundSessionActive(
+                tabId = otherTabId,
+                snapshot = playing,
+                backgroundPlayEnabled = true,
+            ),
+        )
+        assertFalse(
+            MediaPlaybackPolicy.shouldKeepBackgroundSessionActive(
+                tabId = paused.tabId,
+                snapshot = paused,
+                backgroundPlayEnabled = true,
+            ),
+        )
+        assertFalse(
+            MediaPlaybackPolicy.shouldKeepBackgroundSessionActive(
+                tabId = idle.tabId,
+                snapshot = idle,
+                backgroundPlayEnabled = true,
+            ),
+        )
+        assertFalse(
+            MediaPlaybackPolicy.shouldKeepBackgroundSessionActive(
+                tabId = null,
+                snapshot = playing,
+                backgroundPlayEnabled = true,
+            ),
+        )
+        assertFalse(
+            MediaPlaybackPolicy.shouldKeepBackgroundSessionActive(
+                tabId = playing.tabId,
+                snapshot = null,
+                backgroundPlayEnabled = true,
+            ),
+        )
+    }
+
+    @Test
     fun backgroundPauseRule_pausesOnlyWhenBackgroundPlayDisabledOutsidePipAndConfigChange() {
         assertFalse(MediaPlaybackPolicy.shouldPauseOnAppBackgrounded(true, false, false))
         assertTrue(MediaPlaybackPolicy.shouldPauseOnAppBackgrounded(false, false, false))

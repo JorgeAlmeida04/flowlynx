@@ -501,7 +501,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         val primarySession = if (::geckoView.isInitialized) runCatching { geckoView.session }.getOrNull() else null
         listOfNotNull(splitGeckoView1, splitGeckoView2).forEach { view ->
             val sess = runCatching { view.session }.getOrNull()
-            if (deactivateSessions && sess != null && sess !== primarySession) {
+            if (deactivateSessions && sess != null && sess !== primarySession &&
+                !(::coordinator.isInitialized && coordinator.shouldKeepSessionActiveInBackground(sess))
+            ) {
                 runCatching { sess.setActive(false) }
             }
             if (sess != null) {
@@ -778,7 +780,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             val current = runCatching { gv.session }.getOrNull()
             val desired = targetSessions.getOrNull(idx)
             if (current != null && current !== desired) {
-                if (current !in targetSessionSet) {
+                if (current !in targetSessionSet && !coordinator.shouldKeepSessionActiveInBackground(current)) {
                     runCatching { current.setActive(false) }
                 }
                 runCatching { gv.releaseSession() }
@@ -4581,7 +4583,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         if (::geckoView.isInitialized) {
             try {
-                if (ownedUi) geckoView.session?.setActive(false)
+                val activeSess = geckoView.session
+                if (ownedUi && !(::coordinator.isInitialized && coordinator.shouldKeepSessionActiveInBackground(activeSess))) {
+                    activeSess?.setActive(false)
+                }
             } catch (_: Exception) {
             }
             try {
@@ -4662,7 +4667,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             }
             try {
                 geckoView.session?.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
-                geckoView.session?.setActive(false)
+                if (!coordinator.shouldKeepSessionActiveInBackground(outgoing)) {
+                    geckoView.session?.setActive(false)
+                }
             } catch (_: Exception) {
             }
             try {
@@ -4695,7 +4702,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             if (outgoing != null && outgoing !== session) {
                 try {
                     outgoing.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
-                    outgoing.setActive(false)
+                    if (!coordinator.shouldKeepSessionActiveInBackground(outgoing)) {
+                        outgoing.setActive(false)
+                    }
                 } catch (_: Exception) {
                 }
                 try {

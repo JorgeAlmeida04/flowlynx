@@ -120,6 +120,10 @@ data class Tab(
     /** RAM-only page load status for pill-integrated loading animation and pull-to-refresh. */
     @Transient var isLoading: Boolean = false,
     @Transient var loadProgress: Int = 0,
+    /** RAM-only flag set once the current document paints or activates media (used to settle stalled streams). */
+    @Transient var hasPaintedCurrentDocument: Boolean = false,
+    /** RAM-only pre-navigation state restored if GeckoView resolves the request as an external download. */
+    @Transient var pendingNavigationSnapshot: com.flowlynx.browser.downloads.PendingNavigationSnapshot? = null,
 ) {
     val hasSession: Boolean get() = session != null
 

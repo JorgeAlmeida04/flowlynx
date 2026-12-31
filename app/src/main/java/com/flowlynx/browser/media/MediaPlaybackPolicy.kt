@@ -229,6 +229,26 @@ object MediaPlaybackPolicy {
         return rate.toFloat().coerceIn(0.25f, 4.0f)
     }
 
+    /**
+     * True when a backgrounded tab's GeckoSession must remain `setActive(true)`
+     * so GeckoView does not suspend HTML5 audio/video playback when the user
+     * switches tabs or workspaces.
+     *
+     * Strictly gated on [backgroundPlayEnabled] and verified active `PLAYING`
+     * state for that exact [tabId]. The moment playback pauses, stops, or ends,
+     * or Background Play is turned off, this returns false so the session drops
+     * immediately back to `setActive(false)`.
+     */
+    fun shouldKeepBackgroundSessionActive(
+        tabId: UUID?,
+        snapshot: MediaSnapshot?,
+        backgroundPlayEnabled: Boolean,
+    ): Boolean = backgroundPlayEnabled &&
+        tabId != null &&
+        snapshot != null &&
+        snapshot.tabId == tabId &&
+        snapshot.state == PlaybackState.PLAYING
+
     /** True when the built-in Page Visibility extension should be active. */
     fun shouldEnablePageVisibilityExtension(backgroundPlayEnabled: Boolean): Boolean =
         backgroundPlayEnabled
