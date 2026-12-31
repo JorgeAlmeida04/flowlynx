@@ -3906,10 +3906,20 @@ class FlowlynxApp : Application() {
                 )
                 if (safe != null) found.recoveryFallbackUrl = safe
                 found.isOffline = true
+                found.networkErrorKind = com.flowlynx.browser.recovery.ErrorRecovery.classifyNetworkError(code, category)
                 found.loadFailed = true
                 found.restoreFailed = false
-                // Cached option only when actually held (RAM quality, no IO).
-                found.hasCachedCopy = found.recoveryQuality == RecoveryQuality.CHECKPOINT
+                // Cached option only when a real checkpoint exists for the same host.
+                val cachedStateUrl = com.flowlynx.browser.history.HistoryInspector
+                    .parseSnapshot(found.latestStateCopy)
+                    ?.let { snap -> snap.entries.getOrNull(snap.currentIndex)?.url }
+                val hasCheckpointFile = runCatching { checkpointFile(found.id).isFile }.getOrDefault(false)
+                found.hasCachedCopy = com.flowlynx.browser.recovery.ErrorRecovery.hasCachedCopyForUrl(
+                    recoveryQuality = found.recoveryQuality,
+                    hasCheckpointFile = hasCheckpointFile,
+                    failedUrl = found.currentUrl,
+                    cachedStateUrl = cachedStateUrl,
+                )
                 if (isForegroundErrorTab) {
                     uiCallbacks?.onPageLoadProgress(false, 0)
                 }

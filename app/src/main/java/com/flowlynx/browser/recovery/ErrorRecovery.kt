@@ -67,6 +67,26 @@ object ErrorRecovery {
         LIVE,
     }
 
+    /** Specific non-TLS network failure kind so copy never falsely claims offline on DNS typos. */
+    enum class NetworkErrorKind {
+        OFFLINE,
+        DNS_NOT_FOUND,
+        CONNECTION_FAILED,
+    }
+
+    /** Classify non-TLS load failures into offline vs DNS NXDOMAIN vs generic connection failure. */
+    fun classifyNetworkError(code: Int, category: Int): NetworkErrorKind = when (code) {
+        CODE_OFFLINE -> NetworkErrorKind.OFFLINE
+        CODE_UNKNOWN_HOST -> NetworkErrorKind.DNS_NOT_FOUND
+        CODE_NET_RESET,
+        CODE_NET_TIMEOUT,
+        CODE_CONN_REFUSED,
+        CODE_NET_INTERRUPT,
+        CODE_LOCAL_NETWORK_ACCESS_DENIED,
+        -> NetworkErrorKind.CONNECTION_FAILED
+        else -> if (category == CATEGORY_NETWORK) NetworkErrorKind.CONNECTION_FAILED else NetworkErrorKind.CONNECTION_FAILED
+    }
+
     /** True when the engine error is an unverified-certificate failure. */
     fun isCertError(code: Int, category: Int): Boolean =
         category == CATEGORY_SECURITY || code in CERT_CODES
@@ -115,6 +135,25 @@ object ErrorRecovery {
      * Never fabricates a cached option.
      */
     fun shouldOfferCachedCopy(hasCachedCopy: Boolean): Boolean = hasCachedCopy
+
+    /**
+     * Strict cached-copy eligibility: requires a real persisted checkpoint file
+     * AND a host match between the failed URL and the cached checkpoint URL so
+     * a previous site's checkpoint never offers a dead button for a never-visited domain.
+     */
+    fun hasCachedCopyForUrl(
+        recoveryQuality: RecoveryQuality,
+        hasCheckpointFile: Boolean,
+        failedUrl: String?,
+        cachedStateUrl: String?,
+    ): Boolean {
+        if (recoveryQuality != RecoveryQuality.CHECKPOINT || !hasCheckpointFile) return false
+        val failedSafe = SafeNavigationUrl.produce(failedUrl) ?: return false
+        val cachedSafe = SafeNavigationUrl.produce(cachedStateUrl) ?: return false
+        val failedHost = SafeNavigationUrl.domainLabel(failedSafe)
+        val cachedHost = SafeNavigationUrl.domainLabel(cachedSafe)
+        return failedHost.isNotEmpty() && failedHost.equals(cachedHost, ignoreCase = true)
+    }
 
     /**
      * Default-block TLS: loading stays blocked unless the user explicitly

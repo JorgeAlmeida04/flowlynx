@@ -15,6 +15,10 @@
     <string name="recovery_failed_body">This page could not be restored. Enter an address above or close this tab.</string>
     <string name="recovery_offline_title">You are offline</string>
     <string name="recovery_offline_body">Check your connection and try again.</string>
+    <string name="recovery_dns_title">Site not found</string>
+    <string name="recovery_dns_body">Check the web address for typos and try again.</string>
+    <string name="recovery_connection_title">Couldn’t reach this site</string>
+    <string name="recovery_connection_body">The server didn’t respond or refused the connection. Try again in a moment.</string>
     <string name="recovery_retry">Retry</string>
     <string name="recovery_cached">View cached version</string>
     <string name="recovery_crash_title">Tab crashed unexpectedly</string>

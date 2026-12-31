@@ -873,7 +873,10 @@ internal class SwipeDismissUndoHostLayout(context: android.content.Context) : an
 
 /** Snackbar must stop its parent search at this already inset/fold-safe host. */
 @Composable
-fun SafeUndoHost(onHost: (android.widget.FrameLayout) -> Unit) {
+fun SafeUndoHost(
+    bottomClearance: androidx.compose.ui.unit.Dp = 0.dp,
+    onHost: (android.widget.FrameLayout) -> Unit,
+) {
     AndroidView(
         factory = { context ->
             SwipeDismissUndoHostLayout(context).apply {
@@ -882,7 +885,9 @@ fun SafeUndoHost(onHost: (android.widget.FrameLayout) -> Unit) {
                 onHost(this)
             }
         },
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = bottomClearance),
     )
 }
 
