@@ -360,8 +360,11 @@ class TabsSheet(
     /** Rebind one native overview window; old callback owners retire before publication. */
     fun updatePresentation(next: Presentation): Boolean {
         if (retired || closing || !isAdded || isRemoving || dialog?.isShowing != true || parentFragmentManager.isStateSaved) return false
-        if (next.privatePreviewsSecure && (next.isPrivateWorkspace || next.workspaces.any { it.isPrivate } || next.tabs.any { it.isPrivate }))
+        if (next.privatePreviewsSecure && (next.isPrivateWorkspace || next.tabs.any { it.isPrivate })) {
             dialog?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            dialog?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
         selectedIds.clear(); selectionMode = false; filterQuery = ""
         previewBounds.clear()
         previewLayouts.clear()
@@ -439,8 +442,11 @@ class TabsSheet(
                 object : androidx.activity.OnBackPressedCallback(true) {
                     override fun handleOnBackPressed() { dismiss() }
                 })
-            if (privatePreviewsSecure && (isPrivateWorkspace || workspaces.any { ws -> ws.isPrivate } || tabs.any { tab -> tab.isPrivate }))
+            if (privatePreviewsSecure && (isPrivateWorkspace || tabs.any { tab -> tab.isPrivate })) {
                 it.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                it.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
             clearPageBackground(presentation, it.window)
             syncDialogSystemBars(it.window, presentation)
         }
@@ -1213,8 +1219,11 @@ class TabsSheet(
             }
         }
         applyAdaptivePresentation()
-        if (privatePreviewsSecure && (isPrivateWorkspace || workspaces.any { it.isPrivate } || tabs.any { it.isPrivate }))
+        if (privatePreviewsSecure && (isPrivateWorkspace || tabs.any { it.isPrivate })) {
             dialog?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            dialog?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
         (dialog as? com.google.android.material.bottomsheet.BottomSheetDialog)?.behavior?.apply {
             maxWidth = ViewGroup.LayoutParams.MATCH_PARENT
             isDraggable = false

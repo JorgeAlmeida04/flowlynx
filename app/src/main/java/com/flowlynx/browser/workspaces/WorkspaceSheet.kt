@@ -107,7 +107,8 @@ class WorkspaceSheet(
                 window?.decorView?.post { if (isAdded) applyBars(window) }
             }
         }
-        val hasPrivateSurface = startCreatingPrivate || workspaces.any { it.isPrivate }
+        val editingPrivate = startEditingId != null && workspaces.any { it.id == startEditingId && it.isPrivate }
+        val hasPrivateSurface = startCreatingPrivate || editingPrivate
         if (hasPrivateSurface) {
             dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
@@ -177,7 +178,8 @@ class WorkspaceSheet(
         var menu by remember { mutableStateOf<UUID?>(null) }
         var error by remember { mutableStateOf<String?>(null) }
         @Suppress("UNUSED_VARIABLE") val observed = revision
-        val needsSecureWindow = startCreatingPrivate || privateDraft || workspaces.any { it.isPrivate }
+        val needsSecureWindow = startCreatingPrivate || privateDraft ||
+            (targetId != null && workspaces.any { it.id == targetId && it.isPrivate })
         LaunchedEffect(needsSecureWindow) {
             val win = dialog?.window ?: return@LaunchedEffect
             if (needsSecureWindow) {

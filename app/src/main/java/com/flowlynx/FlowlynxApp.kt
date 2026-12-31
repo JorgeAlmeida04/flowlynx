@@ -2931,7 +2931,8 @@ class FlowlynxApp : Application() {
                         tab.loadFailed = false
                     }
                     if (!sameFailedDocument && (previousUrl != tab.currentUrl || isInitialCommit) &&
-                        !workspace.isPrivate && !tab.isPrivate
+                        !workspace.isPrivate && !tab.isPrivate &&
+                        !com.flowlynx.browser.history.GlobalHistoryPolicy.isSearchEngineResultsUrl(tab.currentUrl)
                     ) {
                         val recordUrl = tab.currentUrl
                         val recordTitle = tab.title
@@ -3016,7 +3017,9 @@ class FlowlynxApp : Application() {
                     if (ownerId != null && tab.id != ownerId) return
                     if (tab.generation != creationGeneration) return
                     tab.title = title ?: ""
-                    if (!workspace.isPrivate && !tab.isPrivate && tab.currentUrl.isNotBlank()) {
+                    if (!workspace.isPrivate && !tab.isPrivate && tab.currentUrl.isNotBlank() &&
+                        !com.flowlynx.browser.history.GlobalHistoryPolicy.isSearchEngineResultsUrl(tab.currentUrl)
+                    ) {
                         val updateUrl = tab.currentUrl
                         val updateTitle = tab.title
                         val safe = SafeNavigationUrl.produce(updateUrl)
@@ -3344,6 +3347,28 @@ class FlowlynxApp : Application() {
                         uiCallbacks?.onSecurityStateChanged(securityInfo.isSecure)
                     }
                 }
+            }
+        }
+        newSession.historyDelegate = object : GeckoSession.HistoryDelegate {
+            override fun onHistoryStateChange(
+                sess: GeckoSession,
+                historyList: GeckoSession.HistoryDelegate.HistoryList,
+            ) {
+                val (workspace, tabIndex) = findTab(sess)
+                if (workspace == null || tabIndex == -1) return
+                if (tabCoordinator.isWorkspaceFenced(workspace.id.toString()) || workspace.id in purgingWorkspaceIds) return
+                val tab = workspace.tabs[tabIndex]
+                if (tab.session !== sess || tab.pendingDelete || tab.pendingDismiss) return
+                if (ownerId != null && tab.id != ownerId) return
+                if (tab.generation != creationGeneration) return
+                val urls = ArrayList<String?>(historyList.size)
+                for (i in 0 until historyList.size) {
+                    urls.add(historyList[i].uri)
+                }
+                tab.liveHistorySnapshot = com.flowlynx.browser.history.HistoryInspector.fromLiveHistory(
+                    rawUrls = urls,
+                    rawCurrentIndex = historyList.currentIndex,
+                )
             }
         }
         // Verified single background-audio pin: only `onPlay` acquires
@@ -3954,6 +3979,7 @@ class FlowlynxApp : Application() {
         val wasFullscreen = located.isFullscreen
         located.isFullscreen = false
         located.latestStateCopy = null
+        located.liveHistorySnapshot = null
         located.generation = retired.newGeneration
         located.recoveryQuality = RecoveryQuality.RELOAD_ONLY
         located.recoveryFallbackUrl = retired.safeFallbackUrl
@@ -4028,6 +4054,7 @@ class FlowlynxApp : Application() {
         val wasFullscreen = located.isFullscreen
         located.isFullscreen = false
         located.latestStateCopy = null
+        located.liveHistorySnapshot = null
         located.generation = retired.newGeneration
         located.recoveryQuality = retired.recoveryQuality
         located.recoveryFallbackUrl = retired.safeFallbackUrl
@@ -5146,7 +5173,11 @@ class FlowlynxApp : Application() {
             null
         }
         return try {
-            com.flowlynx.browser.history.HistoryInspector.resolveSnapshot(parsed, tab.currentUrl)
+            com.flowlynx.browser.history.HistoryInspector.preferLiveSnapshot(
+                live = tab.liveHistorySnapshot,
+                parsed = parsed,
+                currentUrl = tab.currentUrl,
+            )
         } catch (_: Exception) {
             com.flowlynx.browser.history.HistoryInspector.HistorySnapshot(emptyList(), 0)
         }

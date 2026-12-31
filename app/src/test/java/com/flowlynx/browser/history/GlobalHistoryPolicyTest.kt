@@ -98,6 +98,63 @@ class GlobalHistoryPolicyTest {
             "example.com",
             GlobalHistoryPolicy.sanitizeTitle(rawTitle = "   ", fallbackHost = "example.com"),
         )
+        assertEquals(
+            "duckduckgo.com",
+            GlobalHistoryPolicy.sanitizeTitle(
+                rawTitle = "javascript:alert(1) at DuckDuckGo",
+                fallbackHost = "duckduckgo.com",
+            ),
+        )
+        assertEquals(
+            "google.com",
+            GlobalHistoryPolicy.sanitizeTitle(
+                rawTitle = "my secret query - Google Search",
+                fallbackHost = "google.com",
+            ),
+        )
+    }
+
+    @Test
+    fun prepareVisit_skipsSearchEngineResultsPagesCompletely() {
+        val serpUrls = listOf(
+            "https://duckduckgo.com/?q=javascript%3Aalert(1)&ia=web",
+            "https://www.google.com/search?q=sensitive+medical+term",
+            "https://www.bing.com/search?q=private+query",
+            "https://search.brave.com/search?q=flowlynx",
+            "https://www.startpage.com/sp/search?query=secret",
+            "https://www.ecosia.org/search?q=trees",
+            "https://kagi.com/search?q=kotlin",
+            "https://www.qwant.com/?q=privacy",
+            "https://search.yahoo.com/search?p=news",
+            "https://yandex.com/search/?text=query",
+        )
+        for (url in serpUrls) {
+            assertTrue("Expected SERP URL to be detected: $url", GlobalHistoryPolicy.isSearchEngineResultsUrl(url))
+            assertNull(
+                "Expected SERP visit to be skipped: $url",
+                GlobalHistoryPolicy.prepareVisit(
+                    rawUrl = url,
+                    rawTitle = "secret at DuckDuckGo",
+                    isPrivateWorkspace = false,
+                    isPrivateTab = false,
+                    workspaceId = "ws-1",
+                    nowEpochMs = 1_700_000_000_000L,
+                ),
+            )
+        }
+        // Regular destination pages (and search engine homepages without query) remain recordable.
+        assertFalse(GlobalHistoryPolicy.isSearchEngineResultsUrl("https://en.wikipedia.org/wiki/DuckDuckGo"))
+        assertFalse(GlobalHistoryPolicy.isSearchEngineResultsUrl("https://duckduckgo.com/"))
+        assertNotNull(
+            GlobalHistoryPolicy.prepareVisit(
+                rawUrl = "https://en.wikipedia.org/wiki/DuckDuckGo",
+                rawTitle = "DuckDuckGo - Wikipedia",
+                isPrivateWorkspace = false,
+                isPrivateTab = false,
+                workspaceId = "ws-1",
+                nowEpochMs = 1_700_000_000_000L,
+            ),
+        )
     }
 
     @Test

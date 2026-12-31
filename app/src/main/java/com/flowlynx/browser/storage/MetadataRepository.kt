@@ -793,9 +793,13 @@ class MetadataRepository(
         isPrivateTab: Boolean,
     ): Boolean = withContext(ioDispatcher) {
         if (shouldRejectPrivateWrite(isPrivateWorkspace || isPrivateTab)) return@withContext false
+        if (com.flowlynx.browser.history.GlobalHistoryPolicy.isSearchEngineResultsUrl(rawUrl)) return@withContext false
         val sanitizedUrl = SafeNavigationUrl.produce(rawUrl) ?: return@withContext false
         val host = SafeNavigationUrl.domainLabel(sanitizedUrl)
         if (host.isBlank()) return@withContext false
+        if (com.flowlynx.browser.history.GlobalHistoryPolicy.isSearchEngineResultsTitle(rawTitle, host)) {
+            return@withContext false
+        }
         val cleanTitle = com.flowlynx.browser.history.GlobalHistoryPolicy.sanitizeTitle(rawTitle, host)
         if (cleanTitle == host) return@withContext false
         writeGate.withLock {
