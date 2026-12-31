@@ -188,6 +188,23 @@ class HistorySheet : BottomSheetDialogFragment() {
 
     override fun onStart() {
         super.onStart()
+        val systemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val resolvedDark = resolveDarkTheme(themeMode, systemDark)
+        val lightBars = !isPrivateWorkspace && !resolvedDark
+        val surfaceArgb = com.flowlynx.ui.theme.surfaceColorForTheme(workspaceTheme, isPrivateWorkspace, resolvedDark)
+        fun applyStartBars(win: android.view.Window?) {
+            val window = win ?: return
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(surfaceArgb))
+            window.decorView.setBackgroundColor(surfaceArgb)
+            androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+                isAppearanceLightStatusBars = lightBars
+                isAppearanceLightNavigationBars = lightBars
+            }
+        }
+        applyStartBars(dialog?.window)
+        dialog?.window?.decorView?.post { if (isAdded) applyStartBars(dialog?.window) }
         dialog?.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.let { sheet ->
             sheet.setBackgroundColor(android.graphics.Color.TRANSPARENT)
             sheet.layoutParams = sheet.layoutParams.apply {

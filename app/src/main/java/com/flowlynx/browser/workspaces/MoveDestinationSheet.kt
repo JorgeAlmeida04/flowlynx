@@ -128,7 +128,16 @@ class MoveDestinationSheet(
 
     override fun onStart() {
         super.onStart()
-        dialog?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        val systemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        dialog?.window?.let { win ->
+            win.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(win, false)
+            androidx.core.view.WindowCompat.getInsetsController(win, win.decorView).apply {
+                isAppearanceLightStatusBars = !systemDark
+                isAppearanceLightNavigationBars = !systemDark
+            }
+        }
         (dialog as? com.google.android.material.bottomsheet.BottomSheetDialog)?.behavior?.apply {
             state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
             skipCollapsed = true
