@@ -102,6 +102,7 @@ class ToolbarFragment : Fragment() {
     var modalActive: () -> Boolean = { false }
     var editorBlocked: () -> Boolean = { modalActive() }
     var onHandlePosition: (String, Float) -> Unit = { _, _ -> }
+    var onBubbleExpanded: () -> Boolean = { false }
     var onExpandedChanged: (Boolean) -> Unit = {}
 
     private fun setExpandedState(value: Boolean) {
@@ -154,8 +155,10 @@ class ToolbarFragment : Fragment() {
                         onRailSideChanged = { position ->
                             val sanitized = AppPreferences.sanitizeSideRailPosition(position) ?: return@CompactChrome
                             railRight = sanitized == AppPreferences.SIDE_RAIL_RIGHT
+                            handleSide = sanitized
                             actionListener?.onRailSideChanged(sanitized)
                         },
+                        onBubbleExpanded = { onBubbleExpanded() },
                         onGestureActive = { gestureActive = it },
                         recoveryVisible = recoveryVisible,
                         emptyVisible = emptySurfaceVisibleState,
@@ -276,10 +279,18 @@ class ToolbarFragment : Fragment() {
     fun configureLayout(isWide: Boolean, right: Boolean) {
         wide = isWide
         railRight = right
+        if (isWide && !chrome.hidden) {
+            val dockSide = BubbleGeometry.bubbleSideForWideDock(right)
+            if (handleSide != dockSide) {
+                handleSide = dockSide
+                handlePositionRevision++
+            }
+        }
     }
 
     fun configureHandle(side: String, height: Float) {
-        handleSide = AppPreferences.sanitizeSideRailPosition(side) ?: AppPreferences.SIDE_RAIL_RIGHT
+        val sanitized = AppPreferences.sanitizeSideRailPosition(side) ?: AppPreferences.SIDE_RAIL_RIGHT
+        handleSide = if (wide && !chrome.hidden) BubbleGeometry.bubbleSideForWideDock(railRight) else sanitized
         handleHeight = CompactHandle.height(height)
     }
 
@@ -341,16 +352,31 @@ class ToolbarFragment : Fragment() {
 
     /** Auto-morph to bubble after navigating away from an empty/home surface. */
     fun collapseForNavigation() {
+        if (wide) {
+            val dockSide = BubbleGeometry.bubbleSideForWideDock(railRight)
+            if (handleSide != dockSide) {
+                handleSide = dockSide
+                handlePositionRevision++
+            }
+        }
         chrome.collapseForNavigation(
             protected = gestureActive || modalActive() || recoveryVisible || emptySurfaceVisibleState,
         )
     }
 
     /** Manual user collapse into the floating bubble from the overflow menu. */
-    fun collapseToBubble(): Boolean =
-        chrome.collapseManually(
+    fun collapseToBubble(): Boolean {
+        if (wide) {
+            val dockSide = BubbleGeometry.bubbleSideForWideDock(railRight)
+            if (handleSide != dockSide) {
+                handleSide = dockSide
+                handlePositionRevision++
+            }
+        }
+        return chrome.collapseManually(
             protected = expanded || gestureActive || recoveryVisible || emptySurfaceVisibleState,
         )
+    }
 
     fun showHandlePositionPicker() {
         val ctx = context ?: return

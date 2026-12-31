@@ -214,14 +214,26 @@ fun SplitScreenChromeOverlay(
                         ),
                 )
 
-                val railClearanceDp = if (isTopBottom && pane.paneIndex > 0 && state.floatingRailSide != null) {
+                val railIsLeft = state.floatingRailSide.equals(
+                    com.flowlynx.browser.storage.AppPreferences.SIDE_RAIL_LEFT,
+                    ignoreCase = true,
+                )
+                val railIsRight = state.floatingRailSide.equals(
+                    com.flowlynx.browser.storage.AppPreferences.SIDE_RAIL_RIGHT,
+                    ignoreCase = true,
+                )
+                val needsRailClearance = (railIsLeft || railIsRight) && (
+                    (isTopBottom && pane.paneIndex > 0) ||
+                        (!isTopBottom && ((railIsLeft && pane.paneIndex == 0) || (railIsRight && pane.paneIndex == state.panes.lastIndex)))
+                    )
+                val railClearanceDp = if (needsRailClearance) {
                     (com.flowlynx.browser.toolbar.BubbleGeometry.WIDE_RAIL_WIDTH_DP +
                         com.flowlynx.browser.toolbar.BubbleGeometry.WIDE_RAIL_INSET_DP + 10f).dp
                 } else {
                     8.dp
                 }
-                val rowStartPad = if (state.floatingRailSide == "LEFT") railClearanceDp else 8.dp
-                val rowEndPad = if (state.floatingRailSide == "RIGHT") railClearanceDp else 8.dp
+                val rowStartPad = if (railIsLeft && needsRailClearance) railClearanceDp else 8.dp
+                val rowEndPad = if (railIsRight && needsRailClearance) railClearanceDp else 8.dp
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
