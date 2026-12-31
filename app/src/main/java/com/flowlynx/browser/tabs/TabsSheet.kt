@@ -515,9 +515,9 @@ class TabsSheet(
          * Prefers the domain initial, then title initial, else "N".
          */
         fun fallbackInitial(title: String, domainFallback: String): String {
-            val fromDomain = domainFallback.trim().firstOrNull()
-            if (fromDomain != null && fromDomain.isLetterOrDigit()) {
-                return fromDomain.uppercaseChar().toString()
+            val fromDomain = com.flowlynx.browser.history.GlobalHistoryPolicy.avatarLetterForHost(domainFallback)
+            if (fromDomain != null) {
+                return fromDomain
             }
             val fromTitle = title.trim().firstOrNull()
             if (fromTitle != null && fromTitle.isLetterOrDigit()) {

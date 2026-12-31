@@ -420,7 +420,11 @@ object ScopedMenus {
                     label = "History",
                     badge = safeHistory.takeIf { it > 0 }?.toString(),
                     enabled = true,
-                    contentDescription = if (safeHistory > 0) "History, $safeHistory entries" else "History",
+                    contentDescription = when {
+                        safeHistory == 1 -> "History, 1 entry"
+                        safeHistory > 1 -> "History, $safeHistory entries"
+                        else -> "History"
+                    },
                 ),
             )
             add(
@@ -525,7 +529,11 @@ object ScopedMenus {
                 label = "History",
                 badge = safeHistory.takeIf { it > 0 }?.toString(),
                 enabled = true,
-                contentDescription = if (safeHistory > 0) "History, $safeHistory entries" else "History",
+                contentDescription = when {
+                        safeHistory == 1 -> "History, 1 entry"
+                        safeHistory > 1 -> "History, $safeHistory entries"
+                        else -> "History"
+                    },
             ),
             PanelRowItem(
                 id = OverviewPanelId.EXTENSIONS,

@@ -1262,15 +1262,15 @@ fun AppearanceSettingsPage(
                         size = 46.dp,
                     )
                 }
-                androidx.compose.material3.TextButton(
-                    onClick = { showHctStudio = !showHctStudio },
-                    modifier = Modifier.testTag("settings-toggle-hct-studio"),
-                ) {
-                    Icon(FlowlynxIcons.Palette, contentDescription = null, modifier = Modifier.size(16.dp))
-                    androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
-                    Text(if (showHctStudio) "Hide 3-color HCT studio" else "Customize 3 colors (HCT)")
-                }
                 if (showHctStudio) {
+                    androidx.compose.material3.TextButton(
+                        onClick = { showHctStudio = false },
+                        modifier = Modifier.testTag("settings-toggle-hct-studio"),
+                    ) {
+                        Icon(FlowlynxIcons.Palette, contentDescription = null, modifier = Modifier.size(16.dp))
+                        androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
+                        Text("Hide 3-color HCT studio")
+                    }
                     com.flowlynx.browser.workspaces.HctTriColorPickerCard(
                         currentTheme = activeWorkspaceTheme,
                         workspaceName = activeWorkspaceName,
@@ -1438,6 +1438,7 @@ fun NavigationControlsSettingsPage(
     onHapticFeedbackChange: (Boolean) -> Unit = {},
     onOpenSideRailPosition: () -> Unit,
     onOpenHandlePosition: () -> Unit,
+    showSidebarPosition: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1483,14 +1484,16 @@ fun NavigationControlsSettingsPage(
                 onCheckedChange = onBubbleMagneticSnapChange,
                 modifier = Modifier.testTag("settings-magnetic-snap-row"),
             )
-            ExpressiveCardDivider()
-            ExpressiveActionRow(
-                title = stringResource(R.string.overflow_sidebar_position),
-                valueBadge = sideRailSummary,
-                enabled = prefsAvailable,
-                onClick = onOpenSideRailPosition,
-                modifier = Modifier.testTag("settings-side-rail-row"),
-            )
+            if (showSidebarPosition) {
+                ExpressiveCardDivider()
+                ExpressiveActionRow(
+                    title = stringResource(R.string.overflow_sidebar_position),
+                    valueBadge = sideRailSummary,
+                    enabled = prefsAvailable,
+                    onClick = onOpenSideRailPosition,
+                    modifier = Modifier.testTag("settings-side-rail-row"),
+                )
+            }
             ExpressiveCardDivider()
             ExpressiveActionRow(
                 title = stringResource(R.string.handle_position_title),

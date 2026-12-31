@@ -6202,7 +6202,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             title = getString(R.string.site_settings_title),
                             isPrivate = isPrivate,
                             onBack = { sheet.dismiss() },
-                            backContentDescription = getString(R.string.site_settings_done),
+                            backContentDescription = "Back",
                         )
                         SiteSettingsRow(
                             securityLabel = "$titleOrigin — $securityLabel",
@@ -7423,6 +7423,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     }
 
                     SettingsRoute.NavigationControls -> {
+                        val navWideState = com.flowlynx.browser.toolbar.ZenSidebarPolicy.resolveSettingState(
+                            isWide = isWideLayout(),
+                            hasHingeSensor = hasHingeSensor(),
+                        )
                         com.flowlynx.browser.settings.NavigationControlsSettingsPage(
                             isPrivate = workspace.isPrivate,
                             prefsAvailable = prefs != null,
@@ -7431,6 +7435,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             hapticFeedbackEnabled = storedHapticFeedback,
                             sideRailSummary = sideRailSummary,
                             handleSummary = handleSummary,
+                            showSidebarPosition = navWideState != com.flowlynx.browser.toolbar.ZenSidebarPolicy.WideTabSettingState.DISABLED_SLAB_PHONE,
                             onBack = { navigateBack() },
                             onAutoMorphBubbleChange = { checked ->
                                 lifecycleScope.launch {

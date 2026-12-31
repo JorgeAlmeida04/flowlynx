@@ -316,7 +316,7 @@
     <string name="fast_setup_search_google_note">Standard Google Search</string>
     <string name="fast_setup_ublock_title">uBlock Origin</string>
     <string name="fast_setup_ublock_summary">Blocks ads &amp; trackers, including in Private Tabs</string>
-    <string name="fast_setup_ublock_extensions_note">Auto-updates via Mozilla. Enable or disable anytime from Extensions on your nav bar.</string>
+    <string name="fast_setup_ublock_extensions_note">Auto-updates via Mozilla. Enable or disable anytime from Extensions in the browser menu.</string>
     <string name="fast_setup_tab_manager_title">Tab Manager</string>
     <string name="fast_setup_tab_manager_subtitle">Choose your large-screen tab layout.</string>
     <string name="fast_setup_tab_card_view_summary">Full-screen visual tab overview</string>

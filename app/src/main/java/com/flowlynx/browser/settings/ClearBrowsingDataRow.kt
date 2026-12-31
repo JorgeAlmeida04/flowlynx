@@ -17,6 +17,10 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -53,6 +57,7 @@ fun ClearBrowsingDataRow(
     closeOpenTabs: Boolean = false,
     onCloseOpenTabsChange: (Boolean) -> Unit = {},
 ) {
+    var hasInteractedWithCategories by remember { mutableStateOf(false) }
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -77,6 +82,7 @@ fun ClearBrowsingDataRow(
                             value = checked,
                             role = Role.Checkbox,
                             onValueChange = { next ->
+                                hasInteractedWithCategories = true
                                 val updated = if (next) selected + category else selected - category
                                 onSelectionChange(updated, scope)
                             },
@@ -245,18 +251,28 @@ fun ClearBrowsingDataRow(
             capability.privateGlobalVerified,
         )
         if (support is BrowsingDataPurge.Support.Blocked) {
-            ExpressiveTonalCard(
-                cornerRadius = 20.dp,
-                containerColor = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.6f),
-            ) {
+            val isInitialEmptyHint = support.reasonCode == BrowsingDataPurge.BLOCKED_NO_CATEGORY &&
+                !hasInteractedWithCategories
+            if (isInitialEmptyHint) {
                 Text(
                     text = stringResource(blockedReasonResource(support.reasonCode)),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            } else {
+                ExpressiveTonalCard(
+                    cornerRadius = 20.dp,
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.6f),
+                ) {
+                    Text(
+                        text = stringResource(blockedReasonResource(support.reasonCode)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
             }
         }
 
