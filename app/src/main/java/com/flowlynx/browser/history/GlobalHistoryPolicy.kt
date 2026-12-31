@@ -58,9 +58,96 @@ object GlobalHistoryPolicy {
     )
 
     /**
+     * True when [rawUrl] is a search-engine results page (SERP) whose visit
+     * carries a search query and must be skipped from Global History so search
+     * terms never leak via page titles or clutter history with bare engine rows.
+     */
+    fun isSearchEngineResultsUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val uri = try {
+            java.net.URI(rawUrl.trim())
+        } catch (_: Exception) {
+            return false
+        }
+        val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        val host = uri.host?.lowercase(Locale.US)?.removePrefix("www.") ?: return false
+        val path = uri.rawPath.orEmpty().lowercase(Locale.US)
+        val rawQuery = uri.rawQuery.orEmpty()
+        val queryKeys = if (rawQuery.isEmpty()) {
+            emptySet()
+        } else {
+            rawQuery.split('&').mapNotNull { part ->
+                val eq = part.indexOf('=')
+                if (eq <= 0) return@mapNotNull null
+                val key = part.substring(0, eq).lowercase(Locale.US)
+                val value = part.substring(eq + 1)
+                if (value.isNotEmpty()) key else null
+            }.toSet()
+        }
+        return when {
+            host == "duckduckgo.com" || host.endsWith(".duckduckgo.com") ->
+                "q" in queryKeys || path == "/html" || path == "/html/" || path == "/lite" || path == "/lite/"
+            host == "google.com" || host.startsWith("google.") || host.contains(".google.") ->
+                path == "/search" || path.startsWith("/search/") || (path == "/m" && "q" in queryKeys) || "q" in queryKeys
+            host == "bing.com" || host.endsWith(".bing.com") ->
+                path == "/search" || path.endsWith("/search") || "q" in queryKeys
+            host == "search.brave.com" ->
+                path == "/search" || path.startsWith("/search/") || "q" in queryKeys
+            host == "startpage.com" || host.endsWith(".startpage.com") ->
+                path.contains("/search") || path.contains("/dsearch") || "q" in queryKeys || "query" in queryKeys
+            host == "ecosia.org" || host.endsWith(".ecosia.org") ->
+                path == "/search" || path.startsWith("/search/") || "q" in queryKeys
+            host == "kagi.com" || host.endsWith(".kagi.com") ->
+                path == "/search" || path.startsWith("/search/") || "q" in queryKeys
+            host == "qwant.com" || host.endsWith(".qwant.com") ->
+                "q" in queryKeys
+            host == "search.yahoo.com" || host.endsWith(".search.yahoo.com") ->
+                path == "/search" || path.startsWith("/search;") || "p" in queryKeys
+            host == "yandex.com" || host.startsWith("yandex.") || host.contains(".yandex.") ->
+                path == "/search" || path.startsWith("/search/") || "text" in queryKeys
+            host == "mojeek.com" || host.endsWith(".mojeek.com") ->
+                path == "/search" || "q" in queryKeys
+            host == "perplexity.ai" || host.endsWith(".perplexity.ai") ->
+                path == "/search" || path.startsWith("/search/") || "q" in queryKeys
+            else -> false
+        }
+    }
+
+    /**
+     * Defense-in-depth check for POST-based or redirected search-engine pages
+     * whose titles embed the user's raw search query (e.g. `"foo at DuckDuckGo"`,
+     * `"foo - Google Search"`).
+     */
+    fun isSearchEngineResultsTitle(rawTitle: String?, host: String): Boolean {
+        val title = rawTitle?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val normalizedHost = host.lowercase(Locale.US).removePrefix("www.")
+        val loweredTitle = title.lowercase(Locale.US)
+        return when {
+            normalizedHost == "duckduckgo.com" || normalizedHost.endsWith(".duckduckgo.com") ->
+                loweredTitle.endsWith(" at duckduckgo")
+            normalizedHost == "google.com" || normalizedHost.startsWith("google.") || normalizedHost.contains(".google.") ->
+                loweredTitle.endsWith(" - google search") || loweredTitle.endsWith(" - pesquisa google")
+            normalizedHost == "bing.com" || normalizedHost.endsWith(".bing.com") ->
+                loweredTitle.endsWith(" - search") || loweredTitle.endsWith(" - bing")
+            normalizedHost == "search.brave.com" ->
+                loweredTitle.endsWith(" - brave search")
+            normalizedHost == "startpage.com" || normalizedHost.endsWith(".startpage.com") ->
+                loweredTitle.endsWith(" - startpage") || loweredTitle.endsWith(" - startpage.com")
+            normalizedHost == "ecosia.org" || normalizedHost.endsWith(".ecosia.org") ->
+                loweredTitle.endsWith(" - ecosia")
+            normalizedHost == "kagi.com" || normalizedHost.endsWith(".kagi.com") ->
+                loweredTitle.endsWith(" - kagi search") || loweredTitle.endsWith(" | kagi search")
+            normalizedHost == "qwant.com" || normalizedHost.endsWith(".qwant.com") ->
+                loweredTitle.endsWith(" - qwant")
+            else -> false
+        }
+    }
+
+    /**
      * Prepare a sanitized history visit for durable recording, or null when
-     * the visit must NOT be recorded (Private Mode, unsafe/internal URL, or
-     * credential-bearing URL).
+     * the visit must NOT be recorded (Private Mode, unsafe/internal URL,
+     * credential-bearing URL, or search-engine results page).
      */
     fun prepareVisit(
         rawUrl: String?,
@@ -71,9 +158,11 @@ object GlobalHistoryPolicy {
         nowEpochMs: Long,
     ): SanitizedVisit? {
         if (isPrivateWorkspace || isPrivateTab) return null
+        if (isSearchEngineResultsUrl(rawUrl)) return null
         val sanitizedUrl = SafeNavigationUrl.produce(rawUrl) ?: return null
         val host = SafeNavigationUrl.domainLabel(sanitizedUrl)
         if (host.isBlank()) return null
+        if (isSearchEngineResultsTitle(rawTitle, host)) return null
         val title = sanitizeTitle(rawTitle, fallbackHost = host)
         return SanitizedVisit(
             sanitizedUrl = sanitizedUrl,
@@ -85,8 +174,8 @@ object GlobalHistoryPolicy {
     }
 
     /**
-     * Sanitize a page title so raw query strings, control characters, or
-     * oversized strings never enter Room.
+     * Sanitize a page title so raw query strings, search-engine query echoes,
+     * control characters, or oversized strings never enter Room.
      */
     fun sanitizeTitle(rawTitle: String?, fallbackHost: String): String {
         val cleaned = rawTitle
@@ -94,6 +183,9 @@ object GlobalHistoryPolicy {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: return fallbackHost
+        if (isSearchEngineResultsTitle(cleaned, fallbackHost)) {
+            return fallbackHost
+        }
         // If Gecko echoes a raw URL with query/fragment as the title before
         // document title loads, strip it through SafeNavigationUrl.
         val lowered = cleaned.lowercase(Locale.US)

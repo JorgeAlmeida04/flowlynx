@@ -199,6 +199,67 @@ class HistoryInspectorTest {
     }
 
     @Test
+    fun fromLiveHistory_omitsUnsafeEntriesAndTracksCurrentIndexAccurately() {
+        val live = HistoryInspector.fromLiveHistory(
+            rawUrls = listOf(
+                "https://example.com/",
+                "about:blank",
+                "https://duckduckgo.com/?q=test",
+                "https://en.wikipedia.org/wiki/Main_Page",
+            ),
+            rawCurrentIndex = 3,
+        )
+        assertEquals(3, live.entries.size)
+        assertEquals("https://example.com", live.entries[0].url)
+        assertEquals(0, live.entries[0].engineIndex)
+        assertEquals("https://duckduckgo.com", live.entries[1].url)
+        assertEquals(2, live.entries[1].engineIndex)
+        assertEquals("https://en.wikipedia.org/wiki/Main_Page", live.entries[2].url)
+        assertEquals(3, live.entries[2].engineIndex)
+        assertEquals(2, live.currentIndex)
+        assertEquals(3, live.currentEngineOffset)
+    }
+
+    @Test
+    fun preferLiveSnapshot_appendsCurrentPageWhenLaggingCheckpointMissesLatestNavigation() {
+        val laggingParsed = HistoryInspector.parseSnapshot(
+            state(
+                listOf(
+                    entry("https://example.com/"),
+                    entry("https://duckduckgo.com/"),
+                ),
+                index = 1,
+            ),
+        )!!
+        val resolved = HistoryInspector.preferLiveSnapshot(
+            live = null,
+            parsed = laggingParsed,
+            currentUrl = "https://en.wikipedia.org/wiki/Android",
+        )
+        assertEquals(3, resolved.entries.size)
+        assertEquals("https://en.wikipedia.org/wiki/Android", resolved.entries[2].url)
+        assertEquals("en.wikipedia.org", resolved.entries[2].domain)
+        assertEquals(2, resolved.currentIndex)
+        assertEquals(2, resolved.currentEngineOffset)
+    }
+
+    @Test
+    fun preferLiveSnapshot_movesPointerOnBackWithoutDuplicatingEntries() {
+        val live = HistoryInspector.fromLiveHistory(
+            rawUrls = listOf("https://example.com/", "https://en.wikipedia.org/"),
+            rawCurrentIndex = 1,
+        )
+        val resolved = HistoryInspector.preferLiveSnapshot(
+            live = live,
+            parsed = null,
+            currentUrl = "https://example.com/",
+        )
+        assertEquals(2, resolved.entries.size)
+        assertEquals(0, resolved.currentIndex)
+        assertEquals(0, resolved.currentEngineOffset)
+    }
+
+    @Test
     fun resolveBack_editorFirst_thenSheet_thenPage_thenSystem() {
         assertEquals(
             HistoryInspector.BackResolution.CANCEL_EDITOR,

@@ -4919,11 +4919,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             true
         }
         val secure = forceSecure || activePrivate
-        val mixedPrivateRows = (
-            tabOverviewOverlay?.isVisible == true ||
-                visibleSheet()?.takeIf { it.dialog?.isShowing == true }?.let { it is TabsSheet || it is WorkspaceSheet } == true
-            ) && coordinator.workspaces.any { it.isPrivate }
-        setSecure(secure || mixedPrivateRows)
+        setSecure(secure)
         return window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0
     }
 
@@ -6547,7 +6543,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         if (visibleSheet() != null || tabOverviewOverlay?.isVisible == true) return false
         val workspace = try { coordinator.activeWorkspace() } catch (_: Exception) { return false }
         val secureEnforced = try {
-            updateSecureFlag(forceSecure = coordinator.workspaces.any { it.isPrivate })
+            updateSecureFlag(forceSecure = workspace.isPrivate)
         } catch (_: Exception) {
             false
         }
@@ -10488,7 +10484,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     ) {
         if (!browserActionsReady() || isFinishing || isDestroyed) return
         val secureEnforced = try {
-            updateSecureFlag(forceSecure = coordinator.workspaces.any { it.isPrivate })
+            updateSecureFlag(forceSecure = workspace.isPrivate)
         } catch (_: Exception) {
             false
         }
@@ -11105,10 +11101,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         returnSettingsRoute: SettingsRoute = SettingsRoute.Root,
     ) {
         if (!browserActionsReady()) return
-        // Mixed-sheet secure retention: any private row keeps FLAG_SECURE
-        // while the sheet (with private previews/rows) is visible.
-        val hasPrivateRow = coordinator.workspaces.any { it.isPrivate }
-        if ((hasPrivateRow || startCreatingPrivate) && !updateSecureFlag(forceSecure = true)) return
+        val editingPrivate = startEditingId != null &&
+            coordinator.workspaces.any { it.id == startEditingId && it.isPrivate }
+        if ((editingPrivate || startCreatingPrivate) && !updateSecureFlag(forceSecure = true)) return
         lateinit var sheet: WorkspaceSheet
         val managerToken = Any()
         var sheetCommitted = false

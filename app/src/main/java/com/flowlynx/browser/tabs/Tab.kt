@@ -124,6 +124,8 @@ data class Tab(
     @Transient var hasPaintedCurrentDocument: Boolean = false,
     /** RAM-only pre-navigation state restored if GeckoView resolves the request as an external download. */
     @Transient var pendingNavigationSnapshot: com.flowlynx.browser.downloads.PendingNavigationSnapshot? = null,
+    /** RAM-only live session history stack synchronized from `GeckoSession.HistoryDelegate.onHistoryStateChange`. */
+    @Transient var liveHistorySnapshot: com.flowlynx.browser.history.HistoryInspector.HistorySnapshot? = null,
 ) {
     val hasSession: Boolean get() = session != null
 

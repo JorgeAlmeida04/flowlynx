@@ -89,6 +89,80 @@ object HistoryInspector {
     }
 
     /**
+     * Build a sanitized chronological snapshot directly from GeckoView's live
+     * `HistoryDelegate.HistoryList` URIs and 0-based `currentIndex`.
+     * Unsafe/internal entries are omitted from display while preserving exact
+     * raw engine offsets so `session.gotoHistoryIndex` always targets the right entry.
+     */
+    fun fromLiveHistory(
+        rawUrls: List<String?>,
+        rawCurrentIndex: Int,
+    ): HistorySnapshot {
+        if (rawUrls.isEmpty()) return HistorySnapshot(emptyList(), 0, 0)
+        val entries = ArrayList<HistoryEntry>(rawUrls.size)
+        rawUrls.forEachIndexed { offset, rawUrl ->
+            val safe = SafeNavigationUrl.produce(rawUrl) ?: return@forEachIndexed
+            entries.add(HistoryEntry(safe, SafeNavigationUrl.domainLabel(safe), offset))
+        }
+        val currentEngineOffset = rawCurrentIndex.coerceIn(0, rawUrls.lastIndex)
+        if (entries.isEmpty()) return HistorySnapshot(emptyList(), 0, currentEngineOffset)
+        val currentIndex = entries.indexOfLast { it.engineIndex <= currentEngineOffset }
+            .let { if (it < 0) 0 else it }
+        return HistorySnapshot(entries, currentIndex, currentEngineOffset)
+    }
+
+    /**
+     * Prefer the live `HistoryDelegate` snapshot when available; fall back to
+     * the parsed `latestStateCopy` checkpoint or current-URL-only snapshot.
+     *
+     * When the best available snapshot is behind a newly committed [currentUrl]
+     * (e.g. a debounced checkpoint before `onHistoryStateChange` arrives),
+     * reconciles the current position so "This Tab" never omits the active page
+     * or mislabels the previous page as current.
+     */
+    fun preferLiveSnapshot(
+        live: HistorySnapshot?,
+        parsed: HistorySnapshot?,
+        currentUrl: String?,
+    ): HistorySnapshot {
+        val base = when {
+            live != null && live.entries.isNotEmpty() -> live
+            parsed != null && parsed.entries.isNotEmpty() -> parsed
+            else -> return currentUrlSnapshot(currentUrl)
+        }
+        val safeCurrent = SafeNavigationUrl.produce(currentUrl) ?: return base
+        val currentEntry = base.entries.getOrNull(base.currentIndex)
+        if (currentEntry?.url == safeCurrent) return base
+        // If the live/parsed stack already contains the current URL (e.g. immediately
+        // after Back/Forward before index sync), point to the nearest matching entry.
+        val matchingIndex = base.entries.indices
+            .filter { base.entries[it].url == safeCurrent }
+            .minByOrNull { kotlin.math.abs(it - base.currentIndex) }
+        if (matchingIndex != null) {
+            return base.copy(
+                currentIndex = matchingIndex,
+                currentEngineOffset = base.entries[matchingIndex].engineIndex,
+            )
+        }
+        // Otherwise the snapshot lagged behind a forward navigation: truncate any
+        // stale forward branch past currentIndex and append the newly committed page.
+        val prefix = base.entries.take(base.currentIndex + 1)
+        val nextEngineOffset = (base.currentEngineOffset + 1).coerceAtLeast(
+            (prefix.lastOrNull()?.engineIndex ?: -1) + 1,
+        )
+        val updated = prefix + HistoryEntry(
+            url = safeCurrent,
+            domain = SafeNavigationUrl.domainLabel(safeCurrent),
+            engineIndex = nextEngineOffset,
+        )
+        return HistorySnapshot(
+            entries = updated,
+            currentIndex = updated.lastIndex,
+            currentEngineOffset = nextEngineOffset,
+        )
+    }
+
+    /**
      * Pure fallback selection for the history sheet: a non-empty parsed
      * snapshot wins; otherwise the current-URL-only sheet (empty when the
      * current URL is unsafe/absent).
