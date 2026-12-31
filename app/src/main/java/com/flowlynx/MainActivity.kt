@@ -10357,9 +10357,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     /** Expose only the topmost active modal overlay to TalkBack / Switch Access. */
     private fun syncModalAccessibilityIsolation() {
         val root = findViewById<ViewGroup>(R.id.root_horizontal) ?: return
-        val fullScreenModal = fastSetupCompose != null ||
-            (startupCompose?.visibility == View.VISIBLE) ||
+        val opaqueContentOverlay = fastSetupCompose != null ||
+            (startupCompose?.visibility == View.VISIBLE)
+        val fullScreenModal = opaqueContentOverlay ||
             (::coordinator.isInitialized && !coordinator.isStartupReady)
+        root.visibility = if (opaqueContentOverlay) View.INVISIBLE else View.VISIBLE
         if (fullScreenModal) {
             root.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             return
