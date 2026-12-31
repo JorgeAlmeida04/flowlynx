@@ -48,6 +48,15 @@ object SplitScreenPolicy {
         TOP_BOTTOM,
     }
 
+    /** Physical foldable hinge orientation reported by Jetpack WindowManager `FoldingFeature`. */
+    enum class HingeOrientation {
+        NONE,
+        /** Book-style foldables (vertical crease between left & right screen halves). */
+        VERTICAL,
+        /** Tabletop / flip foldables (horizontal crease between top & bottom screen halves). */
+        HORIZONTAL,
+    }
+
     data class SplitGroup(
         val workspaceId: UUID,
         val paneTabIds: List<UUID>,
@@ -85,13 +94,22 @@ object SplitScreenPolicy {
     }
 
     /**
-     * Orientation-aware split axis:
-     * - Portrait tablets (`windowHeightDp > windowWidthDp`): stacked top/bottom (`TOP_BOTTOM`)
-     *   so both webpages keep comfortable full-width readability.
-     * - Landscape tablets & square-wide foldables (`windowWidthDp >= windowHeightDp`):
-     *   side-by-side columns (`SIDE_BY_SIDE`).
+     * Orientation & hinge-aware split axis:
+     * - Book-style foldables with a vertical hinge (`HingeOrientation.VERTICAL`):
+     *   ALWAYS side-by-side (`SIDE_BY_SIDE`) so panes align with the left/right
+     *   halves instead of slicing both webpages across the vertical crease even
+     *   when the square inner screen is slightly taller than wide (e.g. 2076×2152).
+     * - Tabletop/flip foldables (`HingeOrientation.HORIZONTAL`): stacked `TOP_BOTTOM`.
+     * - Non-foldable screens (`HingeOrientation.NONE`): portrait (`height > width`)
+     *   stacks `TOP_BOTTOM`, landscape/square uses `SIDE_BY_SIDE`.
      */
-    fun resolveSplitAxis(windowWidthDp: Float, windowHeightDp: Float): SplitAxis {
+    fun resolveSplitAxis(
+        windowWidthDp: Float,
+        windowHeightDp: Float,
+        hingeOrientation: HingeOrientation = HingeOrientation.NONE,
+    ): SplitAxis {
+        if (hingeOrientation == HingeOrientation.VERTICAL) return SplitAxis.SIDE_BY_SIDE
+        if (hingeOrientation == HingeOrientation.HORIZONTAL) return SplitAxis.TOP_BOTTOM
         if (!windowWidthDp.isFinite() || !windowHeightDp.isFinite() || windowHeightDp <= 0f) {
             return SplitAxis.SIDE_BY_SIDE
         }
@@ -113,11 +131,15 @@ object SplitScreenPolicy {
      * Orientation + width-driven maximum simultaneous panes:
      * - `< 600dp`: 1 (phones & closed foldables)
      * - Portrait tablets (`height > width`, `width >= 600dp`): capped at **2** (horizontal top/bottom split)
-     * - Landscape tablets/foldables (`width >= height`): 2 (`600..959dp`) or 3 (`>= 960dp`)
+     * - Landscape tablets/foldables (`width >= height` or vertical hinge): 2 (`600..959dp`) or 3 (`>= 960dp`)
      */
-    fun maxPanesForWindowDp(windowWidthDp: Float, windowHeightDp: Float): Int {
+    fun maxPanesForWindowDp(
+        windowWidthDp: Float,
+        windowHeightDp: Float,
+        hingeOrientation: HingeOrientation = HingeOrientation.NONE,
+    ): Int {
         if (!windowWidthDp.isFinite() || windowWidthDp < TWO_PANE_MIN_WIDTH_DP) return 1
-        if (resolveSplitAxis(windowWidthDp, windowHeightDp) == SplitAxis.TOP_BOTTOM) {
+        if (resolveSplitAxis(windowWidthDp, windowHeightDp, hingeOrientation) == SplitAxis.TOP_BOTTOM) {
             return MAX_PORTRAIT_PANES
         }
         return maxPanesForWidthDp(windowWidthDp)
@@ -205,11 +227,12 @@ object SplitScreenPolicy {
         windowWidthDp: Float,
         isFullscreen: Boolean,
         windowHeightDp: Float = 0f,
+        hingeOrientation: HingeOrientation = HingeOrientation.NONE,
     ): VisibleSplitLayout? {
         if (isFullscreen) return null
-        val axis = resolveSplitAxis(windowWidthDp, windowHeightDp)
-        val maxPanes = if (windowHeightDp > 0f) {
-            maxPanesForWindowDp(windowWidthDp, windowHeightDp)
+        val axis = resolveSplitAxis(windowWidthDp, windowHeightDp, hingeOrientation)
+        val maxPanes = if (windowHeightDp > 0f || hingeOrientation != HingeOrientation.NONE) {
+            maxPanesForWindowDp(windowWidthDp, windowHeightDp, hingeOrientation)
         } else {
             maxPanesForWidthDp(windowWidthDp)
         }

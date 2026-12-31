@@ -229,6 +229,14 @@ class CompactChromeTest {
         assertEquals(350f, BubbleGeometry.omniboxPopoutWidthDp(800f), 0.001f)
         assertEquals("LEFT", BubbleGeometry.railSideForBubble(12f, 56f, 800f))
         assertEquals("RIGHT", BubbleGeometry.railSideForBubble(732f, 56f, 800f))
+        assertEquals(
+            com.flowlynx.browser.storage.AppPreferences.SIDE_RAIL_LEFT,
+            BubbleGeometry.bubbleSideForWideDock(railRight = false),
+        )
+        assertEquals(
+            com.flowlynx.browser.storage.AppPreferences.SIDE_RAIL_RIGHT,
+            BubbleGeometry.bubbleSideForWideDock(railRight = true),
+        )
         assertEquals(62f, BubbleGeometry.PHONE_PILL_HEIGHT_DP, 0.001f)
         assertEquals(72f, BubbleGeometry.WIDE_RAIL_WIDTH_DP, 0.001f)
         assertEquals(56f, BubbleGeometry.BUBBLE_SIZE_DP, 0.001f)
