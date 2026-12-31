@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -269,6 +270,10 @@ private fun ContextMenuActionRow(
             .heightIn(min = 44.dp)
             .testTag(testTag)
             .clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = label
+            }
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -296,7 +301,7 @@ private fun iconForWebAction(id: ContextMenuPolicy.WebContextActionId): ImageVec
     ContextMenuPolicy.WebContextActionId.OPEN_LINK_SPLIT_VIEW -> FlowlynxIcons.DesktopWindows
     ContextMenuPolicy.WebContextActionId.OPEN_LINK_PRIVATE_TAB -> FlowlynxIcons.ShieldLock
     ContextMenuPolicy.WebContextActionId.COPY_LINK -> FlowlynxIcons.ContentCopy
-    ContextMenuPolicy.WebContextActionId.SHARE_LINK -> FlowlynxIcons.Explore
+    ContextMenuPolicy.WebContextActionId.SHARE_LINK -> FlowlynxIcons.Share
     ContextMenuPolicy.WebContextActionId.OPEN_MEDIA_NEW_TAB -> FlowlynxIcons.OpenInNew
     ContextMenuPolicy.WebContextActionId.COPY_MEDIA_LINK -> FlowlynxIcons.ContentCopy
     ContextMenuPolicy.WebContextActionId.SAVE_MEDIA -> FlowlynxIcons.Download

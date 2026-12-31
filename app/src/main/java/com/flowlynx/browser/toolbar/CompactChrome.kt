@@ -320,6 +320,14 @@ object BubbleGeometry {
     /** Side that a wide rail should dock to when expanding from a bubble at [bubbleXPx]. */
     fun railSideForBubble(bubbleXPx: Float, bubbleSizePx: Float, paneWidthPx: Float): String =
         CompactHandle.side(bubbleXPx + bubbleSizePx / 2f, paneWidthPx.coerceAtLeast(1f))
+
+    /**
+     * Resolve the bubble edge when collapsing a wide-screen Navigation Rail or
+     * Zen Sidebar so controls always collapse toward their own docked edge
+     * instead of teleporting across the viewport to a stale default edge.
+     */
+    fun bubbleSideForWideDock(railRight: Boolean): String =
+        if (railRight) AppPreferences.SIDE_RAIL_RIGHT else AppPreferences.SIDE_RAIL_LEFT
 }
 
 data class ChromeFold(val left: Int, val top: Int, val right: Int, val bottom: Int, val vertical: Boolean)
@@ -873,7 +881,10 @@ internal class SwipeDismissUndoHostLayout(context: android.content.Context) : an
 
 /** Snackbar must stop its parent search at this already inset/fold-safe host. */
 @Composable
-fun SafeUndoHost(onHost: (android.widget.FrameLayout) -> Unit) {
+fun SafeUndoHost(
+    bottomClearance: androidx.compose.ui.unit.Dp = 0.dp,
+    onHost: (android.widget.FrameLayout) -> Unit,
+) {
     AndroidView(
         factory = { context ->
             SwipeDismissUndoHostLayout(context).apply {
@@ -882,7 +893,9 @@ fun SafeUndoHost(onHost: (android.widget.FrameLayout) -> Unit) {
                 onHost(this)
             }
         },
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = bottomClearance),
     )
 }
 
@@ -903,6 +916,7 @@ fun CompactChrome(
     handlePositionRevision: Int = 0,
     onHandlePosition: (String, Float) -> Unit,
     onRailSideChanged: (String) -> Unit = {},
+    onBubbleExpanded: () -> Boolean = { false },
     onGestureActive: (Boolean) -> Unit,
     recoveryVisible: Boolean = false,
     emptyVisible: Boolean = false,
@@ -1240,6 +1254,7 @@ fun CompactChrome(
                             onRailSideChanged(bubbleSide)
                         }
                     }
+                    onBubbleExpanded()
                     state.reveal()
                 },
             )

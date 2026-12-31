@@ -139,6 +139,13 @@ class ExtensionPopupSheet(
 
     override fun onStart() {
         super.onStart()
+        val systemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val resolvedDark = resolveDarkTheme(themeMode, systemDark)
+        syncPopupDialogWindow(dialog?.window, resolvedDark)
+        dialog?.window?.decorView?.post {
+            if (isAdded) syncPopupDialogWindow(dialog?.window, resolvedDark)
+        }
         dialog?.findViewById<View>(com.google.android.material.R.id.container)?.fitsSystemWindows = false
         dialog?.findViewById<View>(com.google.android.material.R.id.coordinator)?.fitsSystemWindows = false
         dialog?.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {

@@ -420,7 +420,11 @@ object ScopedMenus {
                     label = "History",
                     badge = safeHistory.takeIf { it > 0 }?.toString(),
                     enabled = true,
-                    contentDescription = if (safeHistory > 0) "History, $safeHistory entries" else "History",
+                    contentDescription = when {
+                        safeHistory == 1 -> "History, 1 entry"
+                        safeHistory > 1 -> "History, $safeHistory entries"
+                        else -> "History"
+                    },
                 ),
             )
             add(
@@ -525,7 +529,11 @@ object ScopedMenus {
                 label = "History",
                 badge = safeHistory.takeIf { it > 0 }?.toString(),
                 enabled = true,
-                contentDescription = if (safeHistory > 0) "History, $safeHistory entries" else "History",
+                contentDescription = when {
+                        safeHistory == 1 -> "History, 1 entry"
+                        safeHistory > 1 -> "History, $safeHistory entries"
+                        else -> "History"
+                    },
             ),
             PanelRowItem(
                 id = OverviewPanelId.EXTENSIONS,
@@ -716,6 +724,17 @@ class BrowserSurfaceSheet(
 
     override fun onStart() {
         super.onStart()
+        val systemDark = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val activeThemeMode = themeModeProvider?.invoke() ?: themeMode
+        val resolvedDark = resolveDarkTheme(activeThemeMode, systemDark)
+        syncDialogSystemBars(dialog?.window, resolvedDark)
+        dialog?.window?.decorView?.post {
+            if (isAdded) {
+                val latestMode = themeModeProvider?.invoke() ?: themeMode
+                syncDialogSystemBars(dialog?.window, resolveDarkTheme(latestMode, systemDark))
+            }
+        }
         dialog?.findViewById<android.view.View>(com.google.android.material.R.id.container)?.fitsSystemWindows = false
         dialog?.findViewById<android.view.View>(com.google.android.material.R.id.coordinator)?.fitsSystemWindows = false
         dialog?.findViewById<android.view.View>(com.google.android.material.R.id.design_bottom_sheet)?.let { sheet ->

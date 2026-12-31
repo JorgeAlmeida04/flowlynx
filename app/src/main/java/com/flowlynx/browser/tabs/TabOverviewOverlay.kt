@@ -120,16 +120,17 @@ internal class TabOverviewOverlay(
     private val nativeUndoHost: SwipeDismissUndoHostLayout = SwipeDismissUndoHostLayout(context).apply {
         id = android.R.id.content
         isSaveEnabled = false
-        val actionBarClearancePx = (68f * context.resources.displayMetrics.density).toInt()
-        setPadding(0, 0, 0, actionBarClearancePx)
+        // Clear both the bottom New Workspace / + New Tab row (~64dp) and the
+        // Workspace Switcher Dock pills (~68dp) above it so the Undo banner
+        // never obscures workspace switching in Tab Overview.
+        val overviewBottomDockClearancePx = (140f * context.resources.displayMetrics.density).toInt()
+        setPadding(0, 0, 0, overviewBottomDockClearancePx)
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(this) { hostView, insets ->
             val safe = insets.getInsets(
                 androidx.core.view.WindowInsetsCompat.Type.systemBars() or
                     androidx.core.view.WindowInsetsCompat.Type.displayCutout(),
             )
-            // Float the Undo banner cleanly above the New Workspace / + New Tab
-            // action row so + New Tab is always unobstructed and immediately tappable.
-            hostView.setPadding(safe.left, safe.top, safe.right, safe.bottom + actionBarClearancePx)
+            hostView.setPadding(safe.left, safe.top, safe.right, safe.bottom + overviewBottomDockClearancePx)
             insets
         }
     }

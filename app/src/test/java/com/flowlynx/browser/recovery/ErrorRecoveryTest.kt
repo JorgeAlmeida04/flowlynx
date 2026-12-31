@@ -49,6 +49,63 @@ class ErrorRecoveryTest {
         assertFalse(ErrorRecovery.shouldOfferCachedCopy(false))
     }
 
+    @Test
+    fun hasCachedCopyForUrl_requiresCheckpointFileAndMatchingHost() {
+        assertTrue(
+            ErrorRecovery.hasCachedCopyForUrl(
+                recoveryQuality = RecoveryQuality.CHECKPOINT,
+                hasCheckpointFile = true,
+                failedUrl = "https://en.wikipedia.org/wiki/Android",
+                cachedStateUrl = "https://en.wikipedia.org/wiki/Main_Page",
+            ),
+        )
+        // Previous site's checkpoint must NOT offer a dead cached button on an invalid/new domain.
+        assertFalse(
+            ErrorRecovery.hasCachedCopyForUrl(
+                recoveryQuality = RecoveryQuality.CHECKPOINT,
+                hasCheckpointFile = true,
+                failedUrl = "http://thisdomaindoesnotexist12345.invalid/",
+                cachedStateUrl = "https://en.wikipedia.org/wiki/Main_Page",
+            ),
+        )
+        assertFalse(
+            ErrorRecovery.hasCachedCopyForUrl(
+                recoveryQuality = RecoveryQuality.CHECKPOINT,
+                hasCheckpointFile = false,
+                failedUrl = "https://en.wikipedia.org/wiki/Android",
+                cachedStateUrl = "https://en.wikipedia.org/wiki/Android",
+            ),
+        )
+        assertFalse(
+            ErrorRecovery.hasCachedCopyForUrl(
+                recoveryQuality = RecoveryQuality.RELOAD_ONLY,
+                hasCheckpointFile = true,
+                failedUrl = "https://en.wikipedia.org/wiki/Android",
+                cachedStateUrl = "https://en.wikipedia.org/wiki/Android",
+            ),
+        )
+    }
+
+    @Test
+    fun classifyNetworkError_distinguishesOfflineDnsAndConnectionFailed() {
+        assertEquals(
+            ErrorRecovery.NetworkErrorKind.OFFLINE,
+            ErrorRecovery.classifyNetworkError(ErrorRecovery.CODE_OFFLINE, ErrorRecovery.CATEGORY_NETWORK),
+        )
+        assertEquals(
+            ErrorRecovery.NetworkErrorKind.DNS_NOT_FOUND,
+            ErrorRecovery.classifyNetworkError(ErrorRecovery.CODE_UNKNOWN_HOST, ErrorRecovery.CATEGORY_NETWORK),
+        )
+        assertEquals(
+            ErrorRecovery.NetworkErrorKind.CONNECTION_FAILED,
+            ErrorRecovery.classifyNetworkError(ErrorRecovery.CODE_CONN_REFUSED, ErrorRecovery.CATEGORY_NETWORK),
+        )
+        assertEquals(
+            ErrorRecovery.NetworkErrorKind.CONNECTION_FAILED,
+            ErrorRecovery.classifyNetworkError(ErrorRecovery.CODE_NET_TIMEOUT, ErrorRecovery.CATEGORY_NETWORK),
+        )
+    }
+
     // --- Error classification ---
 
     @Test
