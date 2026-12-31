@@ -1010,12 +1010,14 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         activeContextMenu = menu
         contextMenuOverlayView?.visibility = View.VISIBLE
         contextMenuOverlayView?.bringToFront()
+        syncModalAccessibilityIsolation()
     }
 
     private fun dismissContextMenu() {
         if (activeContextMenu == null && contextMenuOverlayView?.visibility != View.VISIBLE) return
         activeContextMenu = null
         contextMenuOverlayView?.visibility = View.GONE
+        syncModalAccessibilityIsolation()
     }
 
     private var pageMenuOverlayView: ComposeView? = null
@@ -1086,6 +1088,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         pageMenuVisible = true
         pageMenuOverlayView?.visibility = View.VISIBLE
         pageMenuOverlayView?.bringToFront()
+        syncModalAccessibilityIsolation()
         updatePictureInPictureParams()
         refreshActiveMediaChip()
         refreshUpgradeBubblePill()
@@ -1096,10 +1099,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         val callback = pageMenuOnDismissed
         pageMenuOnDismissed = null
         pageMenuVisible = false
+        syncModalAccessibilityIsolation()
         pageMenuOverlayView?.postDelayed({
             if (!pageMenuVisible) {
                 pageMenuContentState = null
                 pageMenuOverlayView?.visibility = View.GONE
+                syncModalAccessibilityIsolation()
             }
         }, 180L)
         if (invokeDismissed) callback?.invoke()
@@ -1115,6 +1120,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         pageMenuVisible = false
         pageMenuContentState = null
         pageMenuOverlayView?.visibility = View.GONE
+        syncModalAccessibilityIsolation()
         if (wasVisible && invokeDismissed) callback?.invoke()
         if (wasVisible) {
             updatePictureInPictureParams()
@@ -3460,9 +3466,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     if (::toolbarFragment.isInitialized) {
                         toolbarFragment.setStartupReady(ready)
                     }
-                    findViewById<View>(R.id.root_horizontal).importantForAccessibility =
-                        if (ready) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                     startupCompose?.visibility = if (ready) View.GONE else View.VISIBLE
+                    syncModalAccessibilityIsolation()
                     applyAdaptiveLayout()
                     if (ready) {
                         attachActiveSession()
@@ -3817,8 +3822,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             }
             status.visibility = if (coordinator.isStartupReady) View.GONE else View.VISIBLE
         }
-        findViewById<View>(R.id.root_horizontal).importantForAccessibility =
-            if (coordinator.isStartupReady) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        syncModalAccessibilityIsolation()
     }
 
     private fun showFastSetupOverlay() {
@@ -3856,8 +3860,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 )
             }
         }
-        findViewById<View>(R.id.root_horizontal)?.importantForAccessibility =
-            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        syncModalAccessibilityIsolation()
     }
 
     private fun completeFastSetup(
@@ -3968,8 +3971,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             (overlay.parent as? android.view.ViewGroup)?.removeView(overlay)
         } catch (_: Exception) {
         }
-        findViewById<View>(R.id.root_horizontal)?.importantForAccessibility =
-            if (coordinator.isStartupReady) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        syncModalAccessibilityIsolation()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -10452,29 +10454,71 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         return overlay
     }
 
-    /** Expose only the modal Tab Manager to accessibility services while it is open. */
-    private fun setTabOverviewAccessibilityModal(modal: Boolean) {
-        val overlayView = tabOverviewOverlay?.view ?: return
+    /** Expose only the topmost active modal overlay to TalkBack / Switch Access. */
+    private fun syncModalAccessibilityIsolation() {
         val root = findViewById<ViewGroup>(R.id.root_horizontal) ?: return
+        val opaqueContentOverlay = fastSetupCompose != null ||
+            (startupCompose?.visibility == View.VISIBLE)
+        val fullScreenModal = opaqueContentOverlay ||
+            (::coordinator.isInitialized && !coordinator.isStartupReady)
+        root.visibility = if (opaqueContentOverlay) View.INVISIBLE else View.VISIBLE
+        if (fullScreenModal) {
+            root.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            return
+        }
+        root.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        val activeInRootModal: View? = when {
+            activeContextMenu != null && contextMenuOverlayView?.visibility == View.VISIBLE -> contextMenuOverlayView
+            pageMenuVisible && pageMenuOverlayView?.visibility == View.VISIBLE -> pageMenuOverlayView
+            tabOverviewOverlay?.isVisible == true -> tabOverviewOverlay?.view
+            else -> null
+        }
         for (i in 0 until root.childCount) {
             val child = root.getChildAt(i)
-            if (child === overlayView) {
-                child.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            } else {
-                child.importantForAccessibility = if (modal) {
-                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                } else {
-                    View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                }
+            child.importantForAccessibility = when {
+                activeInRootModal == null -> View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                child === activeInRootModal -> View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                else -> View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             }
         }
-        try {
-            androidx.core.view.ViewCompat.setAccessibilityPaneTitle(
-                overlayView,
-                if (modal) "Tab Manager" else null,
-            )
-        } catch (_: Exception) {
+        tabOverviewOverlay?.view?.let { overlayView ->
+            val overviewActive = activeInRootModal === overlayView
+            runCatching {
+                androidx.core.view.ViewCompat.setAccessibilityPaneTitle(
+                    overlayView,
+                    if (overviewActive) "Tab Manager" else null,
+                )
+            }
         }
+        contextMenuOverlayView?.let { menuView ->
+            runCatching {
+                androidx.core.view.ViewCompat.setAccessibilityPaneTitle(
+                    menuView,
+                    if (activeInRootModal === menuView) "Context menu" else null,
+                )
+            }
+        }
+        pageMenuOverlayView?.let { menuView ->
+            runCatching {
+                androidx.core.view.ViewCompat.setAccessibilityPaneTitle(
+                    menuView,
+                    if (activeInRootModal === menuView) "Page menu" else null,
+                )
+            }
+        }
+    }
+
+    /** Expose only the modal Tab Manager to accessibility services while it is open. */
+    private fun setTabOverviewAccessibilityModal(modal: Boolean) {
+        val overlayView = tabOverviewOverlay?.view
+        if (overlayView != null) {
+            overlayView.importantForAccessibility = if (modal) {
+                View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            } else {
+                View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            }
+        }
+        syncModalAccessibilityIsolation()
     }
 
     /**
