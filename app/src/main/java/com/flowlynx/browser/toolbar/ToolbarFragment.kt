@@ -104,6 +104,7 @@ class ToolbarFragment : Fragment() {
     var onHandlePosition: (String, Float) -> Unit = { _, _ -> }
     var onBubbleExpanded: () -> Boolean = { false }
     var onExpandedChanged: (Boolean) -> Unit = {}
+    private var wideBubbleUserPositioned = false
 
     private fun setExpandedState(value: Boolean) {
         if (expanded == value) return
@@ -148,12 +149,14 @@ class ToolbarFragment : Fragment() {
                         magneticSnap = bubbleMagneticSnap,
                         handlePositionRevision = handlePositionRevision,
                         onHandlePosition = { side, height ->
+                            wideBubbleUserPositioned = true
                             handleSide = side
                             handleHeight = height
                             onHandlePosition(side, height)
                         },
                         onRailSideChanged = { position ->
                             val sanitized = AppPreferences.sanitizeSideRailPosition(position) ?: return@CompactChrome
+                            wideBubbleUserPositioned = false
                             railRight = sanitized == AppPreferences.SIDE_RAIL_RIGHT
                             handleSide = sanitized
                             actionListener?.onRailSideChanged(sanitized)
@@ -243,7 +246,9 @@ class ToolbarFragment : Fragment() {
                                 onRailSideChanged = { position ->
                                     val sanitized = AppPreferences.sanitizeSideRailPosition(position)
                                         ?: return@AdaptiveChromeCallbacks
+                                    wideBubbleUserPositioned = false
                                     railRight = sanitized == AppPreferences.SIDE_RAIL_RIGHT
+                                    handleSide = sanitized
                                     actionListener?.onRailSideChanged(sanitized)
                                 },
                                 onPillScrubPreview = { steps -> actionListener?.scrubPreviewLabel(steps) },
@@ -277,9 +282,13 @@ class ToolbarFragment : Fragment() {
     }
 
     fun configureLayout(isWide: Boolean, right: Boolean) {
+        val dockChanged = wide != isWide || railRight != right
         wide = isWide
         railRight = right
-        if (isWide && !chrome.hidden) {
+        if (dockChanged) {
+            wideBubbleUserPositioned = false
+        }
+        if (isWide && (!chrome.hidden || !wideBubbleUserPositioned)) {
             val dockSide = BubbleGeometry.bubbleSideForWideDock(right)
             if (handleSide != dockSide) {
                 handleSide = dockSide
@@ -290,12 +299,17 @@ class ToolbarFragment : Fragment() {
 
     fun configureHandle(side: String, height: Float) {
         val sanitized = AppPreferences.sanitizeSideRailPosition(side) ?: AppPreferences.SIDE_RAIL_RIGHT
-        handleSide = if (wide && !chrome.hidden) BubbleGeometry.bubbleSideForWideDock(railRight) else sanitized
+        handleSide = if (wide && !wideBubbleUserPositioned) {
+            BubbleGeometry.bubbleSideForWideDock(railRight)
+        } else {
+            sanitized
+        }
         handleHeight = CompactHandle.height(height)
     }
 
     /** Apply and persist bubble/handle edge + vertical position from Settings. */
     fun applyHandlePosition(side: String, height: Float) {
+        wideBubbleUserPositioned = true
         handleSide = AppPreferences.sanitizeSideRailPosition(side) ?: AppPreferences.SIDE_RAIL_RIGHT
         handleHeight = CompactHandle.height(height)
         handlePositionRevision++

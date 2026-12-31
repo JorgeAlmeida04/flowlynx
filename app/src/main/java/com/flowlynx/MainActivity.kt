@@ -3501,6 +3501,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         val prefs = coordinator.appPreferences ?: return
         lifecycleScope.launch {
             try {
+                var lastAppliedHandlePref: Pair<String, Float>? = null
                 prefs.chromeUiPrefs.collect { snap ->
                     val layoutChanged =
                         wideTabLayoutMode != snap.wideTabLayoutMode ||
@@ -3517,7 +3518,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     if (layoutChanged && !isFinishing && !isDestroyed) {
                         applyAdaptiveLayout()
                     }
-                    toolbarFragment.configureHandle(snap.handleSide, snap.handleHeight)
+                    val handlePref = snap.handleSide to snap.handleHeight
+                    if (handlePref != lastAppliedHandlePref) {
+                        lastAppliedHandlePref = handlePref
+                        toolbarFragment.configureHandle(snap.handleSide, snap.handleHeight)
+                    }
                     toolbarFragment.configureAutoMorphBubble(snap.autoMorphBubble)
                     toolbarFragment.configureBubbleMagneticSnap(snap.bubbleMagneticSnap)
                     val appearanceChanged =
@@ -3892,14 +3897,16 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         lifecycleScope.launch {
             try {
+                // Persist wide tab layout mode FIRST so observeChromePreferences never emits
+                // an intermediate stale CARD_VIEW snapshot that closes zenSidebarOpen.
                 try {
-                    prefs?.setDefaultSearchEngineUrl(selections.searchEngineUrl)
+                    prefs?.setWideTabLayoutMode(safeWideMode)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Exception) {
                 }
                 try {
-                    prefs?.setWideTabLayoutMode(safeWideMode)
+                    prefs?.setDefaultSearchEngineUrl(selections.searchEngineUrl)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -3934,6 +3941,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 }
             } finally {
                 if (!isFinishing && !isDestroyed) {
+                    if (shouldAutoOpenZen) {
+                        wideTabLayoutMode = safeWideMode
+                        zenSidebarOpen = true
+                        zenSidebarCollapsedToBubble = false
+                        applyAdaptiveLayout()
+                    }
                     coordinator.markFastSetupCompleted()
                     dismissFastSetupOverlay()
                     refreshToolbar()
