@@ -7,8 +7,8 @@ package com.flowlynx.browser.release
  */
 object ReleaseNotesPolicy {
 
-    const val LATEST_VERSION_NAME = "1.5.2"
-    const val LATEST_VERSION_CODE = 8
+    const val LATEST_VERSION_NAME = "1.5.3"
+    const val LATEST_VERSION_CODE = 9
 
     data class ReleaseEntry(
         val versionName: String,
@@ -20,6 +20,25 @@ object ReleaseNotesPolicy {
     )
 
     fun entries(isPlayStoreInstall: Boolean): List<ReleaseEntry> = listOf(
+        ReleaseEntry(
+            versionName = "1.5.3",
+            versionCode = 9,
+            headline = "Background Media, Hinge-Aware Foldable Split & 19 QA Fixes",
+            highlights = buildList {
+                add("Fixed background HTML5 audio and video playback so media keeps playing smoothly when switching tabs with the floating Active Media Chip, and cleanly releases when paused or finished")
+                add("Prevented external file downloads from overwriting the active tab URL or security icon, and cleared stalled page loading indicators after network errors or media loads")
+                add("Added hinge-aware Split-Screen orientation on foldables (side-by-side on vertical folds), preserved left-docked Navigation Rail and Zen Sidebar bubble edges, and auto-opened Zen Sidebar when picked in Quick Setup")
+                add("Ported the network error recovery card to Material 3 Expressive Compose with workspace colors, clearer DNS vs offline messaging, and gated cached-copy actions")
+                add("Fixed live This Tab history updates, stopped search-engine result pages from cluttering Global History, and kept Personal Tab Overview visible even when Private tabs are open in the background")
+                add("Fixed Light Mode status bar icon contrast across bottom sheets, isolated onboarding and modal overlays for screen readers, pinned the New Workspace action footer, and preserved Tab Manager state during live system font-size changes")
+                add("Polished Tab Manager undo banner clearance above workspace pills, empty-state search bar focus, Share link iconography, subdomain-aware tab/history avatars, and compact phone settings copy")
+                if (!isPlayStoreInstall) {
+                    add("Automatic GitHub update checks stay optional in About (toggle off anytime)")
+                }
+            },
+            hasMediaSettingsShortcut = false,
+            hasNotificationOptInShortcut = false,
+        ),
         ReleaseEntry(
             versionName = "1.5.2",
             versionCode = 8,
