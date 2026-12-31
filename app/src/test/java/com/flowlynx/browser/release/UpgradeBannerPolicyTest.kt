@@ -62,15 +62,15 @@ class UpgradeBannerPolicyTest {
 
     @Test
     fun upgradePillCopy_disclosesAutoUpdateCheckOnlyOnNonPlayInstalls() {
-        val play = UpgradeBannerPolicy.buildUpgradePill("1.5.2", isPlayStoreInstall = true)
-        val sideload = UpgradeBannerPolicy.buildUpgradePill("1.5.2", isPlayStoreInstall = false)
+        val play = UpgradeBannerPolicy.buildUpgradePill("1.5.3", isPlayStoreInstall = true)
+        val sideload = UpgradeBannerPolicy.buildUpgradePill("1.5.3", isPlayStoreInstall = false)
 
-        assertTrue(play.subtitle.contains("side-anchored", ignoreCase = true))
-        assertTrue(play.subtitle.contains("Zen-to-Bubble", ignoreCase = true))
+        assertTrue(play.subtitle.contains("Background playback", ignoreCase = true))
+        assertTrue(play.subtitle.contains("19 QA fixes", ignoreCase = true))
         assertFalse(play.subtitle.contains("update checks", ignoreCase = true))
         assertFalse(play.subtitle.contains("—"))
 
-        assertTrue(sideload.subtitle.contains("side-anchored", ignoreCase = true))
+        assertTrue(sideload.subtitle.contains("Background playback", ignoreCase = true))
         assertTrue(sideload.subtitle.contains("auto update checks", ignoreCase = true))
         assertFalse(sideload.subtitle.contains("—"))
     }

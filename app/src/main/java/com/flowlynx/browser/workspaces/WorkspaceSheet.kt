@@ -24,6 +24,7 @@ import com.flowlynx.R
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -121,6 +122,29 @@ class WorkspaceSheet(
     }
     override fun onStart() {
         super.onStart()
+        val active = entryWorkspace()
+        val systemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val resolvedDark = resolveDarkTheme(themeMode, systemDark)
+        val isPrivSurface = startCreatingPrivate || active?.isPrivate == true
+        val lightBars = !isPrivSurface && !resolvedDark
+        val surfaceArgb = com.flowlynx.ui.theme.surfaceColorForTheme(
+            active?.theme ?: WorkspaceTheme.THEME_SYSTEM,
+            isPrivSurface,
+            resolvedDark,
+        )
+        fun applyStartBars(win: android.view.Window?) {
+            val window = win ?: return
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(surfaceArgb))
+            window.decorView.setBackgroundColor(surfaceArgb)
+            androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+                isAppearanceLightStatusBars = lightBars
+                isAppearanceLightNavigationBars = lightBars
+            }
+        }
+        applyStartBars(dialog?.window)
+        dialog?.window?.decorView?.post { if (isAdded) applyStartBars(dialog?.window) }
         dialog?.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.let { sheet ->
             sheet.setBackgroundColor(android.graphics.Color.TRANSPARENT)
             sheet.layoutParams = sheet.layoutParams.apply {
@@ -381,7 +405,15 @@ class WorkspaceSheet(
         } else {
             null
         }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.fillMaxSize()) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -396,7 +428,12 @@ class WorkspaceSheet(
                 }
                 Surface(
                     onClick = onCancel,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .semantics {
+                            contentDescription = "Close"
+                            role = androidx.compose.ui.semantics.Role.Button
+                        },
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
@@ -676,12 +713,12 @@ class WorkspaceSheet(
             }
 
             if (!isPrivate) {
-                TextButton(onClick = { advanced = !advanced }) {
-                    Icon(FlowlynxIcons.Palette, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (advanced) "Hide 3-color HCT studio" else "Customize 3 colors (HCT)")
-                }
                 if (advanced) {
+                    TextButton(onClick = { advanced = false }) {
+                        Icon(FlowlynxIcons.Palette, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Hide 3-color HCT studio")
+                    }
                     HctTriColorPickerCard(
                         currentTheme = theme,
                         workspaceName = name,
@@ -740,38 +777,66 @@ class WorkspaceSheet(
                     }
                 }
             }
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { contentDescription = it }) }
-            Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+            }
+            // Pinned bottom action bar so Cancel / Create are immediately discoverable without scrolling.
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 2.dp,
             ) {
-                FilledTonalButton(onClick = onCancel, shape = CircleShape) { Text("Cancel") }
-                Button(
-                    shape = CircleShape,
-                    onClick = {
-                        if (!canMutate()) return@Button
-                        error = null
-                        nameError = WorkspaceManager.validateName(name)
-                        emojiError = WorkspaceManager.validateEmoji(emoji)
-                        themeError = WorkspaceManager.validateTheme(theme)
-                        if (themeError != null) advanced = true
-                        if (nameError != null || emojiError != null || themeError != null) return@Button
-                        val finalTheme = WorkspaceTheme.sanitizeTheme(theme)
-                        if (!WorkspaceTheme.isSystemTheme(finalTheme) && (!WorkspaceTheme.passesGate(finalTheme, false) || !WorkspaceTheme.passesGate(finalTheme, true))) {
-                            themeError = "Contrast fails in light or dark mode. Use accessible tone."; advanced = true; return@Button
-                        }
-                        if (id != null && workspaces.none { it.id == id }) { error = "Workspace no longer exists."; return@Button }
-                        val saved = runCatching {
-                            onSaveWorkspace?.invoke(id, isPrivate, name.trim(), emoji.trim(), finalTheme) ?: run {
-                                if (id == null) {
-                                    if (isPrivate) onCreatePrivateWorkspace(name.trim(), emoji.trim(), finalTheme) else onCreateWorkspace(name.trim(), emoji.trim(), finalTheme)
-                                } else onRenameWorkspace(workspaces.indexOfFirst { it.id == id }, name.trim(), emoji.trim(), finalTheme)
-                                true
-                            }
-                        }.getOrDefault(false)
-                        if (saved) dismiss() else error = "Could not save workspace. Your draft is kept. Try again."
-                    },
-                ) { Text(if (id == null) "Create" else "Save", style = MaterialTheme.typography.labelLarge) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .imePadding(),
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    error?.let {
+                        Text(
+                            it,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier
+                                .padding(horizontal = 18.dp, vertical = 6.dp)
+                                .semantics { contentDescription = it },
+                        )
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilledTonalButton(onClick = onCancel, shape = CircleShape) { Text("Cancel") }
+                        Button(
+                            shape = CircleShape,
+                            onClick = {
+                                if (!canMutate()) return@Button
+                                error = null
+                                nameError = WorkspaceManager.validateName(name)
+                                emojiError = WorkspaceManager.validateEmoji(emoji)
+                                themeError = WorkspaceManager.validateTheme(theme)
+                                if (themeError != null) advanced = true
+                                if (nameError != null || emojiError != null || themeError != null) return@Button
+                                val finalTheme = WorkspaceTheme.sanitizeTheme(theme)
+                                if (!WorkspaceTheme.isSystemTheme(finalTheme) && (!WorkspaceTheme.passesGate(finalTheme, false) || !WorkspaceTheme.passesGate(finalTheme, true))) {
+                                    themeError = "Contrast fails in light or dark mode. Use accessible tone."; advanced = true; return@Button
+                                }
+                                if (id != null && workspaces.none { it.id == id }) { error = "Workspace no longer exists."; return@Button }
+                                val saved = runCatching {
+                                    onSaveWorkspace?.invoke(id, isPrivate, name.trim(), emoji.trim(), finalTheme) ?: run {
+                                        if (id == null) {
+                                            if (isPrivate) onCreatePrivateWorkspace(name.trim(), emoji.trim(), finalTheme) else onCreateWorkspace(name.trim(), emoji.trim(), finalTheme)
+                                        } else onRenameWorkspace(workspaces.indexOfFirst { it.id == id }, name.trim(), emoji.trim(), finalTheme)
+                                        true
+                                    }
+                                }.getOrDefault(false)
+                                if (saved) dismiss() else error = "Could not save workspace. Your draft is kept. Try again."
+                            },
+                        ) { Text(if (id == null) "Create" else "Save", style = MaterialTheme.typography.labelLarge) }
+                    }
+                }
             }
         }
     }

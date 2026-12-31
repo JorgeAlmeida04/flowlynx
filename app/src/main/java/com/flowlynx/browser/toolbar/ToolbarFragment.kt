@@ -82,6 +82,7 @@ class ToolbarFragment : Fragment() {
     private var extensionCount by mutableIntStateOf(0)
     private var pageLoading by mutableStateOf(false)
     private var pageLoadProgress by mutableIntStateOf(0)
+    private var recoveryCardState by mutableStateOf<com.flowlynx.browser.recovery.RecoveryCardUiState?>(null)
 
     private var editorFocusVersion = 0L
     private var pendingEditorFocus: Runnable? = null
@@ -102,7 +103,9 @@ class ToolbarFragment : Fragment() {
     var modalActive: () -> Boolean = { false }
     var editorBlocked: () -> Boolean = { modalActive() }
     var onHandlePosition: (String, Float) -> Unit = { _, _ -> }
+    var onBubbleExpanded: () -> Boolean = { false }
     var onExpandedChanged: (Boolean) -> Unit = {}
+    private var wideBubbleUserPositioned = false
 
     private fun setExpandedState(value: Boolean) {
         if (expanded == value) return
@@ -147,15 +150,19 @@ class ToolbarFragment : Fragment() {
                         magneticSnap = bubbleMagneticSnap,
                         handlePositionRevision = handlePositionRevision,
                         onHandlePosition = { side, height ->
+                            wideBubbleUserPositioned = true
                             handleSide = side
                             handleHeight = height
                             onHandlePosition(side, height)
                         },
                         onRailSideChanged = { position ->
                             val sanitized = AppPreferences.sanitizeSideRailPosition(position) ?: return@CompactChrome
+                            wideBubbleUserPositioned = false
                             railRight = sanitized == AppPreferences.SIDE_RAIL_RIGHT
+                            handleSide = sanitized
                             actionListener?.onRailSideChanged(sanitized)
                         },
+                        onBubbleExpanded = { onBubbleExpanded() },
                         onGestureActive = { gestureActive = it },
                         recoveryVisible = recoveryVisible,
                         emptyVisible = emptySurfaceVisibleState,
@@ -163,40 +170,50 @@ class ToolbarFragment : Fragment() {
                         pageLoading = pageLoading,
                         pageLoadProgress = pageLoadProgress,
                         currentUrl = lastUrl,
-                        recoveryCard = if (card != null) {
-                            {
-                                val radii = LocalFlowlynxRadii.current
-                                Surface(
-                                    shape = RoundedCornerShape(radii.card),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    shadowElevation = 6.dp,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    AndroidView(
-                                        factory = { ctx ->
-                                            android.widget.ScrollView(ctx).apply {
-                                                isSaveEnabled = false
-                                                (card.parent as? ViewGroup)?.removeView(card)
-                                                addView(card)
-                                            }
-                                        },
-                                        update = { scrollView ->
-                                            @Suppress("UNUSED_EXPRESSION")
-                                            cardRevision
-                                            if (card.parent !== scrollView) {
-                                                (card.parent as? ViewGroup)?.removeView(card)
-                                                scrollView.removeAllViews()
-                                                scrollView.addView(card)
-                                            }
-                                            applyRecoveryCardTonalText(card, chromeTheme, chromePrivate)
-                                        },
+                        recoveryCard = when {
+                            recoveryCardState != null -> {
+                                val composeCard = recoveryCardState!!
+                                {
+                                    com.flowlynx.browser.recovery.ExpressiveRecoveryCard(
+                                        state = composeCard,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
                             }
-                        } else {
-                            null
+                            card != null -> {
+                                {
+                                    val radii = LocalFlowlynxRadii.current
+                                    Surface(
+                                        shape = RoundedCornerShape(radii.card),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        shadowElevation = 6.dp,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        AndroidView(
+                                            factory = { ctx ->
+                                                android.widget.ScrollView(ctx).apply {
+                                                    isSaveEnabled = false
+                                                    (card.parent as? ViewGroup)?.removeView(card)
+                                                    addView(card)
+                                                }
+                                            },
+                                            update = { scrollView ->
+                                                @Suppress("UNUSED_EXPRESSION")
+                                                cardRevision
+                                                if (card.parent !== scrollView) {
+                                                    (card.parent as? ViewGroup)?.removeView(card)
+                                                    scrollView.removeAllViews()
+                                                    scrollView.addView(card)
+                                                }
+                                                applyRecoveryCardTonalText(card, chromeTheme, chromePrivate)
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            }
+                            else -> null
                         },
                     ) { barModifier, interactive ->
                         AdaptiveChromeBar(
@@ -240,7 +257,9 @@ class ToolbarFragment : Fragment() {
                                 onRailSideChanged = { position ->
                                     val sanitized = AppPreferences.sanitizeSideRailPosition(position)
                                         ?: return@AdaptiveChromeCallbacks
+                                    wideBubbleUserPositioned = false
                                     railRight = sanitized == AppPreferences.SIDE_RAIL_RIGHT
+                                    handleSide = sanitized
                                     actionListener?.onRailSideChanged(sanitized)
                                 },
                                 onPillScrubPreview = { steps -> actionListener?.scrubPreviewLabel(steps) },
@@ -274,17 +293,34 @@ class ToolbarFragment : Fragment() {
     }
 
     fun configureLayout(isWide: Boolean, right: Boolean) {
+        val dockChanged = wide != isWide || railRight != right
         wide = isWide
         railRight = right
+        if (dockChanged) {
+            wideBubbleUserPositioned = false
+        }
+        if (isWide && (!chrome.hidden || !wideBubbleUserPositioned)) {
+            val dockSide = BubbleGeometry.bubbleSideForWideDock(right)
+            if (handleSide != dockSide) {
+                handleSide = dockSide
+                handlePositionRevision++
+            }
+        }
     }
 
     fun configureHandle(side: String, height: Float) {
-        handleSide = AppPreferences.sanitizeSideRailPosition(side) ?: AppPreferences.SIDE_RAIL_RIGHT
+        val sanitized = AppPreferences.sanitizeSideRailPosition(side) ?: AppPreferences.SIDE_RAIL_RIGHT
+        handleSide = if (wide && !wideBubbleUserPositioned) {
+            BubbleGeometry.bubbleSideForWideDock(railRight)
+        } else {
+            sanitized
+        }
         handleHeight = CompactHandle.height(height)
     }
 
     /** Apply and persist bubble/handle edge + vertical position from Settings. */
     fun applyHandlePosition(side: String, height: Float) {
+        wideBubbleUserPositioned = true
         handleSide = AppPreferences.sanitizeSideRailPosition(side) ?: AppPreferences.SIDE_RAIL_RIGHT
         handleHeight = CompactHandle.height(height)
         handlePositionRevision++
@@ -341,16 +377,31 @@ class ToolbarFragment : Fragment() {
 
     /** Auto-morph to bubble after navigating away from an empty/home surface. */
     fun collapseForNavigation() {
+        if (wide) {
+            val dockSide = BubbleGeometry.bubbleSideForWideDock(railRight)
+            if (handleSide != dockSide) {
+                handleSide = dockSide
+                handlePositionRevision++
+            }
+        }
         chrome.collapseForNavigation(
             protected = gestureActive || modalActive() || recoveryVisible || emptySurfaceVisibleState,
         )
     }
 
     /** Manual user collapse into the floating bubble from the overflow menu. */
-    fun collapseToBubble(): Boolean =
-        chrome.collapseManually(
+    fun collapseToBubble(): Boolean {
+        if (wide) {
+            val dockSide = BubbleGeometry.bubbleSideForWideDock(railRight)
+            if (handleSide != dockSide) {
+                handleSide = dockSide
+                handlePositionRevision++
+            }
+        }
+        return chrome.collapseManually(
             protected = expanded || gestureActive || recoveryVisible || emptySurfaceVisibleState,
         )
+    }
 
     fun showHandlePositionPicker() {
         val ctx = context ?: return
@@ -387,6 +438,11 @@ class ToolbarFragment : Fragment() {
     fun resetPageScroll() = chrome.resetScroll()
     fun revealControls() = chrome.reveal()
     fun controlsHidden(): Boolean = chrome.hidden
+
+    fun updateRecoveryCard(state: com.flowlynx.browser.recovery.RecoveryCardUiState?) {
+        recoveryCardState = state
+        recoveryVisibilityChanged(state != null)
+    }
 
     fun hostRecoveryCard(card: View) {
         hostedRecoveryCard = card

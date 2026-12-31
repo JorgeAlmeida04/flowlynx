@@ -259,6 +259,51 @@ object GlobalHistoryPolicy {
         }
     }
 
+    /** Common multi-part public suffixes whose registrable domain sits at `labels.size - 3`. */
+    private val MULTI_PART_PUBLIC_SUFFIXES = setOf(
+        "co.uk", "org.uk", "ac.uk", "gov.uk",
+        "com.br", "org.br", "com.au", "net.au", "org.au",
+        "co.jp", "ne.jp", "or.jp", "co.kr", "co.nz", "co.in",
+        "com.mx", "com.ar", "com.cn", "com.tw", "com.hk", "com.sg",
+        "co.za", "com.tr", "com.es", "com.pt",
+    )
+
+    /**
+     * Extract a meaningful uppercase initial letter for a hostname avatar,
+     * preferring the registrable brand label over subdomains (e.g.
+     * `en.wikipedia.org` -> `W`, `news.ycombinator.com` -> `Y`,
+     * `www.iana.org` -> `I`, `news.bbc.co.uk` -> `B`).
+     */
+    fun avatarLetterForHost(rawHost: String?): String? {
+        val cleaned = rawHost
+            ?.trim()
+            ?.substringBefore(':')
+            ?.trim('.')
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+        val firstChar = cleaned.firstOrNull() ?: return null
+        if (!firstChar.isLetterOrDigit()) return null
+        val labels = cleaned.split('.').filter { it.isNotEmpty() }
+        if (labels.isEmpty()) return null
+        // IPv4 addresses or single-label hosts use the first character directly.
+        if (labels.size == 1 || labels.all { part -> part.all(Char::isDigit) }) {
+            return firstChar.uppercaseChar().toString()
+        }
+        val brandLabel = when {
+            labels.size >= 3 -> {
+                val tailTwo = "${labels[labels.size - 2].lowercase(Locale.US)}.${labels[labels.size - 1].lowercase(Locale.US)}"
+                if (tailTwo in MULTI_PART_PUBLIC_SUFFIXES) {
+                    labels[labels.size - 3]
+                } else {
+                    labels[labels.size - 2]
+                }
+            }
+            else -> labels[0]
+        }
+        val letter = brandLabel.firstOrNull { it.isLetterOrDigit() } ?: firstChar
+        return letter.uppercaseChar().toString()
+    }
+
     /** Compact relative timestamp label for a history row. */
     fun relativeTimeLabel(visitedAtEpochMs: Long, nowEpochMs: Long): String {
         val deltaMs = (nowEpochMs - visitedAtEpochMs).coerceAtLeast(0L)

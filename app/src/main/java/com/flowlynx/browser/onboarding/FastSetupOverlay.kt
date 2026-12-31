@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -138,12 +139,13 @@ fun FastSetupOverlay(
                     .fillMaxSize()
                     .systemBarsPadding()
                     .imePadding(),
-                contentAlignment = Alignment.Center,
+                contentAlignment = Alignment.TopCenter,
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .widthIn(max = 540.dp)
+                        .widthIn(max = 600.dp)
+                        .fillMaxWidth()
+                        .fillMaxHeight()
                         .padding(horizontal = 20.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
@@ -849,7 +851,11 @@ private fun TabManagerStepContent(
                             )
                         }
                         Icon(
-                            imageVector = FlowlynxIcons.DesktopWindows,
+                            imageVector = if (mode == AppPreferences.WIDE_TAB_LAYOUT_ZEN_SIDEBAR) {
+                                FlowlynxIcons.DesktopWindows
+                            } else {
+                                FlowlynxIcons.FolderOpen
+                            },
                             contentDescription = null,
                             modifier = Modifier.size(20.dp),
                         )

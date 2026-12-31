@@ -121,6 +121,56 @@ class SplitScreenPolicyTest {
     }
 
     @Test
+    fun `book foldable with vertical hinge splits side-by-side even when inner display is taller than wide`() {
+        val ws = UUID.randomUUID()
+        val a = UUID.randomUUID()
+        val b = UUID.randomUUID()
+        val valid = setOf(a, b)
+        val group = SplitScreenPolicy.addPane(null, ws, activeTabId = a, newTabId = b, maxPanes = 2)
+
+        // Pixel 10 Pro Fold inner display: 2076x2152 @ 390dpi (~851dp x 882dp -> height > width)
+        assertEquals(
+            SplitScreenPolicy.SplitAxis.SIDE_BY_SIDE,
+            SplitScreenPolicy.resolveSplitAxis(
+                windowWidthDp = 851f,
+                windowHeightDp = 882f,
+                hingeOrientation = SplitScreenPolicy.HingeOrientation.VERTICAL,
+            ),
+        )
+        val bookLayout = SplitScreenPolicy.resolveVisibleLayout(
+            storedGroup = group,
+            workspaceId = ws,
+            validWorkspaceTabIds = valid,
+            activeTabId = a,
+            windowWidthDp = 851f,
+            windowHeightDp = 882f,
+            isFullscreen = false,
+            hingeOrientation = SplitScreenPolicy.HingeOrientation.VERTICAL,
+        )!!
+        assertEquals(SplitScreenPolicy.SplitAxis.SIDE_BY_SIDE, bookLayout.axis)
+
+        // Tabletop / flip foldable with horizontal hinge stacks top/bottom
+        assertEquals(
+            SplitScreenPolicy.SplitAxis.TOP_BOTTOM,
+            SplitScreenPolicy.resolveSplitAxis(
+                windowWidthDp = 851f,
+                windowHeightDp = 700f,
+                hingeOrientation = SplitScreenPolicy.HingeOrientation.HORIZONTAL,
+            ),
+        )
+
+        // Non-foldable portrait tablet still stacks top/bottom
+        assertEquals(
+            SplitScreenPolicy.SplitAxis.TOP_BOTTOM,
+            SplitScreenPolicy.resolveSplitAxis(
+                windowWidthDp = 720f,
+                windowHeightDp = 1100f,
+                hingeOrientation = SplitScreenPolicy.HingeOrientation.NONE,
+            ),
+        )
+    }
+
+    @Test
     fun `strict workspace isolation purges foreign or closed tabs and never mixes workspaces`() {
         val standardWs = UUID.randomUUID()
         val privateWs = UUID.randomUUID()

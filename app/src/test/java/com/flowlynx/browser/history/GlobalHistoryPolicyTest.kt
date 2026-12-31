@@ -239,4 +239,16 @@ class GlobalHistoryPolicyTest {
         val filtered = GlobalHistoryPolicy.filter(listOf(todayItem, yesterdayItem, earlierItem), "kotlin")
         assertEquals(listOf("t1"), filtered.map { it.id })
     }
+
+    @Test
+    fun avatarLetterForHost_prefersRegistrableBrandOverSubdomains() {
+        assertEquals("W", GlobalHistoryPolicy.avatarLetterForHost("en.wikipedia.org"))
+        assertEquals("Y", GlobalHistoryPolicy.avatarLetterForHost("news.ycombinator.com"))
+        assertEquals("I", GlobalHistoryPolicy.avatarLetterForHost("www.iana.org"))
+        assertEquals("B", GlobalHistoryPolicy.avatarLetterForHost("news.bbc.co.uk"))
+        assertEquals("E", GlobalHistoryPolicy.avatarLetterForHost("example.com"))
+        assertEquals("É", GlobalHistoryPolicy.avatarLetterForHost("école.fr"))
+        assertNull(GlobalHistoryPolicy.avatarLetterForHost(".."))
+        assertNull(GlobalHistoryPolicy.avatarLetterForHost("-example"))
+    }
 }

@@ -18,7 +18,7 @@
     </style>
 
     <style name="ThemeOverlay.Flowlynx.Sheet" parent="ThemeOverlay.Material3.BottomSheetDialog">
-        <item name="enableEdgeToEdge">true</item>
+        <item name="enableEdgeToEdge">false</item>
         <item name="android:windowIsFloating">false</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:backgroundDimEnabled">true</item>
@@ -38,7 +38,7 @@
          and nonanimated so the live webpage minimizes directly into its tab card
          with zero Frame-0 flash. -->
     <style name="ThemeOverlay.Flowlynx.TabOverview" parent="ThemeOverlay.Material3.BottomSheetDialog">
-        <item name="enableEdgeToEdge">true</item>
+        <item name="enableEdgeToEdge">false</item>
         <item name="android:windowIsFloating">false</item>
         <item name="android:backgroundDimEnabled">false</item>
         <item name="android:statusBarColor">@android:color/transparent</item>

@@ -315,7 +315,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         urlEditorExpanded = frag.isUrlExpanded()
         frag.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
-        emptyRecoveryCard?.let(frag::hostRecoveryCard)
+        activeRecoveryCardState?.let(frag::updateRecoveryCard)
         frag.modalActive = {
             activeContextMenu != null || pageMenuVisible || visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || !hasWindowFocus() || supportFragmentManager.isStateSaved
         }
@@ -330,6 +330,37 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     throw e
                 } catch (_: Exception) {
                 }
+            }
+        }
+        frag.onBubbleExpanded = {
+            if (zenSidebarCollapsedToBubble &&
+                isWideLayout() &&
+                wideTabLayoutMode == AppPreferences.WIDE_TAB_LAYOUT_ZEN_SIDEBAR
+            ) {
+                zenSidebarCollapsedToBubble = false
+                val visibleSplit = resolveCurrentSplitLayout()
+                val viewportWidthDp = currentViewportWidthDp()
+                val clampedSidebarDp = com.flowlynx.browser.toolbar.ZenSidebarPolicy.clampSidebarWidthDp(
+                    requestedDp = zenSidebarWidthDp,
+                    viewportWidthDp = viewportWidthDp,
+                )
+                val autoTucked = visibleSplit != null &&
+                    com.flowlynx.browser.split.SplitScreenPolicy.shouldAutoTuckSidebar(
+                        visiblePaneCount = visibleSplit.visibleTabIds.size,
+                        windowWidthDp = viewportWidthDp,
+                        sidebarWidthDp = clampedSidebarDp,
+                        splitAxis = visibleSplit.axis,
+                    )
+                if (!autoTucked) {
+                    zenSidebarOpen = true
+                    applyAdaptiveLayout()
+                    true
+                } else {
+                    false
+                }
+            } else {
+                zenSidebarCollapsedToBubble = false
+                false
             }
         }
         frag.setStartupReady(coordinator.isStartupReady)
@@ -447,6 +478,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     private var wideTabLayoutMode by mutableStateOf(AppPreferences.DEFAULT_WIDE_TAB_LAYOUT_MODE)
     private var zenSidebarWidthDp by mutableFloatStateOf(AppPreferences.DEFAULT_ZEN_SIDEBAR_WIDTH_DP)
     private var zenSidebarOpen by mutableStateOf(false)
+    private var zenSidebarCollapsedToBubble: Boolean = false
+    private var activeHingeOrientation = com.flowlynx.browser.split.SplitScreenPolicy.HingeOrientation.NONE
     private var zenSidebarUrlExpanded by mutableStateOf(false)
     private var zenSidebarUrlFocusNonce by mutableLongStateOf(0L)
     private var zenSidebarRevision by mutableIntStateOf(0)
@@ -468,6 +501,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         com.flowlynx.browser.split.SplitScreenPolicy.maxPanesForWindowDp(
             windowWidthDp = currentViewportWidthDp(),
             windowHeightDp = currentViewportHeightDp(),
+            hingeOrientation = activeHingeOrientation,
         )
 
     private fun resolveCurrentSplitLayout(): com.flowlynx.browser.split.SplitScreenPolicy.VisibleSplitLayout? {
@@ -492,6 +526,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             windowWidthDp = currentViewportWidthDp(),
             isFullscreen = contentFullscreen,
             windowHeightDp = currentViewportHeightDp(),
+            hingeOrientation = activeHingeOrientation,
         )
     }
 
@@ -911,7 +946,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             axis = visibleLayout.axis,
             contentTopInWindowPx = insetTop.toFloat(),
             contentHeightPx = contentHeightPx,
-            floatingRailSide = if (sidebarLeftMarginPx == 0 && sidebarRightMarginPx == 0) {
+            floatingRailSide = if (sidebarLeftMarginPx == 0 && sidebarRightMarginPx == 0 &&
+                !(::toolbarFragment.isInitialized && toolbarFragment.controlsHidden())
+            ) {
                 if (isZenSidebarDockedRight()) AppPreferences.SIDE_RAIL_RIGHT else AppPreferences.SIDE_RAIL_LEFT
             } else {
                 null
@@ -973,12 +1010,14 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         activeContextMenu = menu
         contextMenuOverlayView?.visibility = View.VISIBLE
         contextMenuOverlayView?.bringToFront()
+        syncModalAccessibilityIsolation()
     }
 
     private fun dismissContextMenu() {
         if (activeContextMenu == null && contextMenuOverlayView?.visibility != View.VISIBLE) return
         activeContextMenu = null
         contextMenuOverlayView?.visibility = View.GONE
+        syncModalAccessibilityIsolation()
     }
 
     private var pageMenuOverlayView: ComposeView? = null
@@ -1049,6 +1088,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         pageMenuVisible = true
         pageMenuOverlayView?.visibility = View.VISIBLE
         pageMenuOverlayView?.bringToFront()
+        syncModalAccessibilityIsolation()
         updatePictureInPictureParams()
         refreshActiveMediaChip()
         refreshUpgradeBubblePill()
@@ -1059,10 +1099,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         val callback = pageMenuOnDismissed
         pageMenuOnDismissed = null
         pageMenuVisible = false
+        syncModalAccessibilityIsolation()
         pageMenuOverlayView?.postDelayed({
             if (!pageMenuVisible) {
                 pageMenuContentState = null
                 pageMenuOverlayView?.visibility = View.GONE
+                syncModalAccessibilityIsolation()
             }
         }, 180L)
         if (invokeDismissed) callback?.invoke()
@@ -1078,6 +1120,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         pageMenuVisible = false
         pageMenuContentState = null
         pageMenuOverlayView?.visibility = View.GONE
+        syncModalAccessibilityIsolation()
         if (wasVisible && invokeDismissed) callback?.invoke()
         if (wasVisible) {
             updatePictureInPictureParams()
@@ -2118,6 +2161,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
     private var emptyCanvasTitle by mutableStateOf<String?>(null)
     private var recoveryStatus: android.widget.TextView? = null
+    private var activeRecoveryCardState: com.flowlynx.browser.recovery.RecoveryCardUiState? = null
     private var emptyRecoveryCard: android.view.View? = null
     private var recoveryText: android.widget.TextView? = null
     private var recoveryRetry: android.view.View? = null
@@ -3423,9 +3467,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     if (::toolbarFragment.isInitialized) {
                         toolbarFragment.setStartupReady(ready)
                     }
-                    findViewById<View>(R.id.root_horizontal).importantForAccessibility =
-                        if (ready) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                     startupCompose?.visibility = if (ready) View.GONE else View.VISIBLE
+                    syncModalAccessibilityIsolation()
                     applyAdaptiveLayout()
                     if (ready) {
                         attachActiveSession()
@@ -3460,11 +3503,32 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     }
 
     private fun observeChromePreferences() {
+        observeWindowFoldFeatures()
         val prefs = coordinator.appPreferences ?: return
         lifecycleScope.launch {
             try {
+                var lastAppliedHandlePref: Pair<String, Float>? = null
                 prefs.chromeUiPrefs.collect { snap ->
-                    toolbarFragment.configureHandle(snap.handleSide, snap.handleHeight)
+                    val layoutChanged =
+                        wideTabLayoutMode != snap.wideTabLayoutMode ||
+                            zenSidebarWidthDp != snap.zenSidebarWidthDp ||
+                            storedSideRail != snap.sideRailPosition
+                    wideTabLayoutMode = snap.wideTabLayoutMode
+                    if (snap.wideTabLayoutMode != AppPreferences.WIDE_TAB_LAYOUT_ZEN_SIDEBAR && zenSidebarOpen) {
+                        zenSidebarOpen = false
+                        zenSidebarCollapsedToBubble = false
+                        zenSidebarUrlExpanded = false
+                    }
+                    zenSidebarWidthDp = snap.zenSidebarWidthDp
+                    storedSideRail = snap.sideRailPosition
+                    if (layoutChanged && !isFinishing && !isDestroyed) {
+                        applyAdaptiveLayout()
+                    }
+                    val handlePref = snap.handleSide to snap.handleHeight
+                    if (handlePref != lastAppliedHandlePref) {
+                        lastAppliedHandlePref = handlePref
+                        toolbarFragment.configureHandle(snap.handleSide, snap.handleHeight)
+                    }
                     toolbarFragment.configureAutoMorphBubble(snap.autoMorphBubble)
                     toolbarFragment.configureBubbleMagneticSnap(snap.bubbleMagneticSnap)
                     val appearanceChanged =
@@ -3477,21 +3541,38 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                         toolbarFragment.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
                         syncSystemBarAppearance()
                     }
-                    val layoutChanged =
-                        wideTabLayoutMode != snap.wideTabLayoutMode ||
-                            zenSidebarWidthDp != snap.zenSidebarWidthDp ||
-                            storedSideRail != snap.sideRailPosition
-                    wideTabLayoutMode = snap.wideTabLayoutMode
-                    if (snap.wideTabLayoutMode != AppPreferences.WIDE_TAB_LAYOUT_ZEN_SIDEBAR && zenSidebarOpen) {
-                        zenSidebarOpen = false
-                        zenSidebarUrlExpanded = false
-                    }
-                    zenSidebarWidthDp = snap.zenSidebarWidthDp
-                    storedSideRail = snap.sideRailPosition
-                    if (layoutChanged && !isFinishing && !isDestroyed) {
-                        applyAdaptiveLayout()
-                    }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun observeWindowFoldFeatures() {
+        lifecycleScope.launch {
+            try {
+                androidx.window.layout.WindowInfoTracker.getOrCreate(this@MainActivity)
+                    .windowLayoutInfo(this@MainActivity)
+                    .collect { info ->
+                        val feature = info.displayFeatures
+                            .filterIsInstance<androidx.window.layout.FoldingFeature>()
+                            .firstOrNull()
+                        val next = when (feature?.orientation) {
+                            androidx.window.layout.FoldingFeature.Orientation.VERTICAL ->
+                                com.flowlynx.browser.split.SplitScreenPolicy.HingeOrientation.VERTICAL
+                            androidx.window.layout.FoldingFeature.Orientation.HORIZONTAL ->
+                                com.flowlynx.browser.split.SplitScreenPolicy.HingeOrientation.HORIZONTAL
+                            else ->
+                                com.flowlynx.browser.split.SplitScreenPolicy.HingeOrientation.NONE
+                        }
+                        if (next != activeHingeOrientation) {
+                            activeHingeOrientation = next
+                            if (!isFinishing && !isDestroyed && ::toolbarFragment.isInitialized) {
+                                applyAdaptiveLayout()
+                            }
+                        }
+                    }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -3742,8 +3823,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             }
             status.visibility = if (coordinator.isStartupReady) View.GONE else View.VISIBLE
         }
-        findViewById<View>(R.id.root_horizontal).importantForAccessibility =
-            if (coordinator.isStartupReady) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        syncModalAccessibilityIsolation()
     }
 
     private fun showFastSetupOverlay() {
@@ -3781,8 +3861,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 )
             }
         }
-        findViewById<View>(R.id.root_horizontal)?.importantForAccessibility =
-            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        syncModalAccessibilityIsolation()
     }
 
     private fun completeFastSetup(
@@ -3802,11 +3881,16 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         // Apply Tab Manager mode on eligible large-screen / foldable devices
         val safeWideMode = AppPreferences.sanitizeWideTabLayoutMode(selections.wideTabLayoutMode)
-        if (wideTabLayoutMode != safeWideMode) {
+        val shouldAutoOpenZen = safeWideMode == AppPreferences.WIDE_TAB_LAYOUT_ZEN_SIDEBAR && isWideLayout()
+        if (wideTabLayoutMode != safeWideMode || (shouldAutoOpenZen && !zenSidebarOpen)) {
             wideTabLayoutMode = safeWideMode
             if (safeWideMode != AppPreferences.WIDE_TAB_LAYOUT_ZEN_SIDEBAR) {
                 zenSidebarOpen = false
+                zenSidebarCollapsedToBubble = false
                 zenSidebarUrlExpanded = false
+            } else if (shouldAutoOpenZen) {
+                zenSidebarOpen = true
+                zenSidebarCollapsedToBubble = false
             }
             applyAdaptiveLayout()
         }
@@ -3817,14 +3901,16 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         lifecycleScope.launch {
             try {
+                // Persist wide tab layout mode FIRST so observeChromePreferences never emits
+                // an intermediate stale CARD_VIEW snapshot that closes zenSidebarOpen.
                 try {
-                    prefs?.setDefaultSearchEngineUrl(selections.searchEngineUrl)
+                    prefs?.setWideTabLayoutMode(safeWideMode)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Exception) {
                 }
                 try {
-                    prefs?.setWideTabLayoutMode(safeWideMode)
+                    prefs?.setDefaultSearchEngineUrl(selections.searchEngineUrl)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -3859,6 +3945,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 }
             } finally {
                 if (!isFinishing && !isDestroyed) {
+                    if (shouldAutoOpenZen) {
+                        wideTabLayoutMode = safeWideMode
+                        zenSidebarOpen = true
+                        zenSidebarCollapsedToBubble = false
+                        applyAdaptiveLayout()
+                    }
                     coordinator.markFastSetupCompleted()
                     dismissFastSetupOverlay()
                     refreshToolbar()
@@ -3880,8 +3972,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             (overlay.parent as? android.view.ViewGroup)?.removeView(overlay)
         } catch (_: Exception) {
         }
-        findViewById<View>(R.id.root_horizontal)?.importantForAccessibility =
-            if (coordinator.isStartupReady) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        syncModalAccessibilityIsolation()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -5494,17 +5585,23 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             com.flowlynx.browser.recovery.ErrorRecovery.Surface.OFFLINE -> {
                 // Bundled local page is loaded in-engine; Retry reloads the
                 // safe destination (only when one resolves), cached only
-                // when actually held.
+                // when actually held for this host.
                 val offerCached = com.flowlynx.browser.recovery.ErrorRecovery
                     .shouldOfferCachedCopy(tab?.hasCachedCopy == true)
                 val retrySafe = com.flowlynx.browser.recovery.ErrorRecovery.resolveRetryUrl(
                     tab?.currentUrl, tab?.recoveryFallbackUrl,
                 )
+                val (errTitleRes, errBodyRes) = when (tab?.networkErrorKind) {
+                    com.flowlynx.browser.recovery.ErrorRecovery.NetworkErrorKind.DNS_NOT_FOUND ->
+                        R.string.recovery_dns_title to R.string.recovery_dns_body
+                    com.flowlynx.browser.recovery.ErrorRecovery.NetworkErrorKind.CONNECTION_FAILED ->
+                        R.string.recovery_connection_title to R.string.recovery_connection_body
+                    else -> R.string.recovery_offline_title to R.string.recovery_offline_body
+                }
                 setRecoveryCard(
                     show = true,
-                    text = getString(R.string.recovery_offline_title) + "\n" +
-                        getString(R.string.recovery_offline_body),
-                    description = getString(R.string.recovery_offline_title),
+                    text = getString(errTitleRes) + "\n" + getString(errBodyRes),
+                    description = getString(errTitleRes),
                     retryLabel = retrySafe?.let { getString(R.string.recovery_retry) },
                     showCached = offerCached,
                 )
@@ -5557,7 +5654,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
     }
 
-    /** Single writer for the recovery card: copy, contentDescription, buttons. */
+    /** Single writer for the M3 Expressive Compose recovery card: title, body, buttons. */
     private fun setRecoveryCard(
         show: Boolean,
         text: String = "",
@@ -5568,46 +5665,41 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     ) {
         runOnUiThread {
             if (!show) {
+                activeRecoveryCardState = null
                 emptyRecoveryCard?.visibility = android.view.View.GONE
-                if (::toolbarFragment.isInitialized) toolbarFragment.recoveryVisibilityChanged(false)
+                if (::toolbarFragment.isInitialized) toolbarFragment.updateRecoveryCard(null)
                 return@runOnUiThread
             }
-            val card = ensureRecoveryCard() ?: return@runOnUiThread
-            card.visibility = android.view.View.VISIBLE
-            if (::toolbarFragment.isInitialized) toolbarFragment.recoveryVisibilityChanged(true)
-            try {
-                recoveryText?.text = text
-                if (description.isNotEmpty()) recoveryText?.contentDescription = description
-            } catch (_: Exception) {
+            val lines = text.split('\n', limit = 2)
+            val cardTitle = lines.getOrNull(0)?.trim()?.ifEmpty { description } ?: description
+            val cardBody = lines.getOrNull(1)?.trim().orEmpty()
+            val resolvedSecondary = if (showCached) {
+                cachedLabel ?: runCatching { getString(R.string.recovery_cached) }.getOrDefault("View cached version")
+            } else {
+                null
             }
-            try {
-                val retry = recoveryRetry as? android.widget.Button
-                if (retryLabel != null) {
-                    retry?.text = retryLabel
-                    retry?.contentDescription = retryLabel
-                    retry?.tooltipText = retryLabel
-                    retry?.visibility = android.view.View.VISIBLE
-                } else {
-                    retry?.visibility = android.view.View.GONE
-                }
-            } catch (_: Exception) {
-            }
-            try {
-                val cached = recoveryCached as? android.widget.Button
-                val label = cachedLabel ?: try {
-                    getString(R.string.recovery_cached)
-                } catch (_: Exception) {
-                    "View cached version"
-                }
-                if (showCached) {
-                    cached?.text = label
-                    cached?.contentDescription = label
-                    cached?.tooltipText = label
-                    cached?.visibility = android.view.View.VISIBLE
-                } else {
-                    cached?.visibility = android.view.View.GONE
-                }
-            } catch (_: Exception) {
+            val nextState = com.flowlynx.browser.recovery.RecoveryCardUiState(
+                title = cardTitle,
+                body = cardBody,
+                primaryLabel = retryLabel,
+                secondaryLabel = resolvedSecondary,
+                onPrimaryClick = { onRecoveryRetryClicked() },
+                onSecondaryClick = { onRecoveryCachedClicked() },
+                onCloseClick = {
+                    if (browserActionsReady()) {
+                        val ws = coordinator.activeWorkspace()
+                        if (ws.activeTabOrNull() != null) {
+                            coordinator.closeTab(ws.activeTabIndex)
+                            attachActiveSession()
+                            refreshToolbar()
+                            showUndoSnackbar()
+                        }
+                    }
+                },
+            )
+            activeRecoveryCardState = nextState
+            if (::toolbarFragment.isInitialized) {
+                toolbarFragment.updateRecoveryCard(nextState)
             }
         }
     }
@@ -6174,6 +6266,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 else -> getString(R.string.origin_dialog_no_site)
             }
             val titleOrigin = origin ?: getString(R.string.origin_dialog_no_site)
+            val siteSecuritySummary = if (origin == null) {
+                getString(R.string.origin_dialog_no_site)
+            } else {
+                "$titleOrigin — $securityLabel"
+            }
             val pending = initial.toMutableMap()
             lateinit var sheet: BrowserSurfaceSheet
             fun sheetActive(): Boolean = ownsSite() && visibleSheet() === sheet && sheet.dialog?.isShowing == true
@@ -6198,10 +6295,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             title = getString(R.string.site_settings_title),
                             isPrivate = isPrivate,
                             onBack = { sheet.dismiss() },
-                            backContentDescription = getString(R.string.site_settings_done),
+                            backContentDescription = "Back",
                         )
                         SiteSettingsRow(
-                            securityLabel = "$titleOrigin — $securityLabel",
+                            securityLabel = siteSecuritySummary,
                             states = states,
                             onDecision = { capability, decision ->
                                 if (origin == null || !sheetActive()) return@SiteSettingsRow
@@ -6831,7 +6928,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         var address by mutableStateOf(coordinator.activeTabOrNull()?.currentUrl.orEmpty())
         var canReload by mutableStateOf(canReloadTab(coordinator.activeTabOrNull()))
         var canCollapseToBubble by mutableStateOf(
-            ownerTabId != null && emptyCanvasTitle == null && emptyRecoveryCard?.visibility != View.VISIBLE,
+            ownerTabId != null && emptyCanvasTitle == null && activeRecoveryCardState == null,
         )
         var isPinned by mutableStateOf(coordinator.activeTabOrNull()?.isSharedPinned == true)
         var isDesktopSite by mutableStateOf(coordinator.activeTabOrNull()?.desktopSite == true)
@@ -6883,7 +6980,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                         if (zenSidebarOpen) {
                             // Collapse the floating chrome to Bubble *before* revealing it so
                             // closing Zen Sidebar transitions straight into the floating Bubble
-                            // in one tap with zero Wide Rail flash.
+                            // on the same docked edge in one tap with zero Wide Rail flash.
+                            zenSidebarCollapsedToBubble = true
+                            toolbarFragment.configureLayout(isWideLayout(), isZenSidebarDockedRight())
                             toolbarFragment.collapseToBubble()
                             zenSidebarUrlExpanded = false
                             zenSidebarOpen = false
@@ -6891,6 +6990,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             zenGhostOverlay?.visibility = View.GONE
                             applyAdaptiveLayout()
                         } else {
+                            zenSidebarCollapsedToBubble = false
                             toolbarFragment.collapseToBubble()
                         }
                     }
@@ -6962,7 +7062,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 val active = coordinator.activeTabOrNull()
                 address = active?.currentUrl.orEmpty()
                 canReload = canReloadTab(active)
-                canCollapseToBubble = active != null && emptyCanvasTitle == null && emptyRecoveryCard?.visibility != View.VISIBLE
+                canCollapseToBubble = active != null && emptyCanvasTitle == null && activeRecoveryCardState == null
                 isPinned = active?.isSharedPinned == true
                 isDesktopSite = active?.desktopSite == true
                 historyCount = activeTabHistoryCount()
@@ -7106,7 +7206,15 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             }
             val desktopSummary = if (activeTabDesktop) "On" else "Off"
 
-            com.flowlynx.browser.panels.ExpressivePanelEntry(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = androidx.compose.ui.Alignment.TopCenter,
+            ) {
+            com.flowlynx.browser.panels.ExpressivePanelEntry(
+                modifier = Modifier
+                    .widthIn(max = 720.dp)
+                    .fillMaxWidth(),
+            ) {
                 AnimatedContent(
                     targetState = route,
                     transitionSpec = {
@@ -7419,6 +7527,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     }
 
                     SettingsRoute.NavigationControls -> {
+                        val navWideState = com.flowlynx.browser.toolbar.ZenSidebarPolicy.resolveSettingState(
+                            isWide = isWideLayout(),
+                            hasHingeSensor = hasHingeSensor(),
+                        )
                         com.flowlynx.browser.settings.NavigationControlsSettingsPage(
                             isPrivate = workspace.isPrivate,
                             prefsAvailable = prefs != null,
@@ -7427,6 +7539,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             hapticFeedbackEnabled = storedHapticFeedback,
                             sideRailSummary = sideRailSummary,
                             handleSummary = handleSummary,
+                            showSidebarPosition = navWideState != com.flowlynx.browser.toolbar.ZenSidebarPolicy.WideTabSettingState.DISABLED_SLAB_PHONE,
                             onBack = { navigateBack() },
                             onAutoMorphBubbleChange = { checked ->
                                 lifecycleScope.launch {
@@ -7947,6 +8060,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     }
                 }
                 }
+            }
             }
         }
         showSingleSheet(sheet, "BrowserSurfaceSheet", navigationToken = token)
@@ -10348,29 +10462,71 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         return overlay
     }
 
-    /** Expose only the modal Tab Manager to accessibility services while it is open. */
-    private fun setTabOverviewAccessibilityModal(modal: Boolean) {
-        val overlayView = tabOverviewOverlay?.view ?: return
+    /** Expose only the topmost active modal overlay to TalkBack / Switch Access. */
+    private fun syncModalAccessibilityIsolation() {
         val root = findViewById<ViewGroup>(R.id.root_horizontal) ?: return
+        val opaqueContentOverlay = fastSetupCompose != null ||
+            (startupCompose?.visibility == View.VISIBLE)
+        val fullScreenModal = opaqueContentOverlay ||
+            (::coordinator.isInitialized && !coordinator.isStartupReady)
+        root.visibility = if (opaqueContentOverlay) View.INVISIBLE else View.VISIBLE
+        if (fullScreenModal) {
+            root.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            return
+        }
+        root.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        val activeInRootModal: View? = when {
+            activeContextMenu != null && contextMenuOverlayView?.visibility == View.VISIBLE -> contextMenuOverlayView
+            pageMenuVisible && pageMenuOverlayView?.visibility == View.VISIBLE -> pageMenuOverlayView
+            tabOverviewOverlay?.isVisible == true -> tabOverviewOverlay?.view
+            else -> null
+        }
         for (i in 0 until root.childCount) {
             val child = root.getChildAt(i)
-            if (child === overlayView) {
-                child.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            } else {
-                child.importantForAccessibility = if (modal) {
-                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                } else {
-                    View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                }
+            child.importantForAccessibility = when {
+                activeInRootModal == null -> View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                child === activeInRootModal -> View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                else -> View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             }
         }
-        try {
-            androidx.core.view.ViewCompat.setAccessibilityPaneTitle(
-                overlayView,
-                if (modal) "Tab Manager" else null,
-            )
-        } catch (_: Exception) {
+        tabOverviewOverlay?.view?.let { overlayView ->
+            val overviewActive = activeInRootModal === overlayView
+            runCatching {
+                androidx.core.view.ViewCompat.setAccessibilityPaneTitle(
+                    overlayView,
+                    if (overviewActive) "Tab Manager" else null,
+                )
+            }
         }
+        contextMenuOverlayView?.let { menuView ->
+            runCatching {
+                androidx.core.view.ViewCompat.setAccessibilityPaneTitle(
+                    menuView,
+                    if (activeInRootModal === menuView) "Context menu" else null,
+                )
+            }
+        }
+        pageMenuOverlayView?.let { menuView ->
+            runCatching {
+                androidx.core.view.ViewCompat.setAccessibilityPaneTitle(
+                    menuView,
+                    if (activeInRootModal === menuView) "Page menu" else null,
+                )
+            }
+        }
+    }
+
+    /** Expose only the modal Tab Manager to accessibility services while it is open. */
+    private fun setTabOverviewAccessibilityModal(modal: Boolean) {
+        val overlayView = tabOverviewOverlay?.view
+        if (overlayView != null) {
+            overlayView.importantForAccessibility = if (modal) {
+                View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            } else {
+                View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            }
+        }
+        syncModalAccessibilityIsolation()
     }
 
     /**
