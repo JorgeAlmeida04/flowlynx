@@ -1020,7 +1020,7 @@ class TabsSheet(
                                         )
                                     }
                                 }
-                                com.flowlynx.browser.toolbar.SafeUndoHost { undoHost = it }
+                                com.flowlynx.browser.toolbar.SafeUndoHost(bottomClearance = 140.dp) { undoHost = it }
                             }
                         }
                         if (overlayVisible) PageCardSnapshot(bitmap!!, {

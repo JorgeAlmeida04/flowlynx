@@ -485,6 +485,8 @@ fun ZenSidebar(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            val emptySearchPrompt = stringResource(R.string.url_hint)
+                            val isEmptySearchIcon = !state.isPrivate && state.url.isBlank()
                             Box(
                                 modifier = Modifier
                                     .size(26.dp)
@@ -492,13 +494,23 @@ fun ZenSidebar(
                                     .clickable(
                                         enabled = actionsEnabled,
                                         role = Role.Button,
-                                        onClick = callbacks.onSecurityClick,
+                                        onClick = {
+                                            if (isEmptySearchIcon) {
+                                                callbacks.onUrlEditorExpandedChanged(true)
+                                            } else {
+                                                callbacks.onSecurityClick()
+                                            }
+                                        },
                                     )
                                     .semantics {
-                                        contentDescription = when (lockState) {
-                                            UrlPill.LockState.SECURE -> "Secure connection"
-                                            UrlPill.LockState.NOT_SECURE -> "Not secure connection"
-                                            UrlPill.LockState.NONE -> "Site information"
+                                        contentDescription = if (isEmptySearchIcon) {
+                                            emptySearchPrompt
+                                        } else {
+                                            when (lockState) {
+                                                UrlPill.LockState.SECURE -> "Secure connection"
+                                                UrlPill.LockState.NOT_SECURE -> "Not secure connection"
+                                                UrlPill.LockState.NONE -> "Site information"
+                                            }
                                         }
                                     },
                                 contentAlignment = Alignment.Center,

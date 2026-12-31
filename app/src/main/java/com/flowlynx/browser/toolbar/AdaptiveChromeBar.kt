@@ -761,7 +761,9 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                // Inline security/shield-lock target
+                                // Inline security/shield-lock (or search focus when empty) target
+                                val emptySearchPrompt = stringResource(R.string.url_hint)
+                                val isEmptySearchIcon = !state.isPrivate && state.url.isBlank()
                                 Box(
                                     modifier = Modifier
                                         .testTag(ChromeTestTags.BTN_SECURITY)
@@ -771,11 +773,15 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                                             role = Role.Button,
                                             onClick = {
                                                 FlowlynxHaptics.tap(hostView)
-                                                callbacks.onSecurityClick()
+                                                if (isEmptySearchIcon) {
+                                                    callbacks.onUrlPillClick()
+                                                } else {
+                                                    callbacks.onSecurityClick()
+                                                }
                                             },
                                         )
                                         .semantics {
-                                            contentDescription = lockDesc
+                                            contentDescription = if (isEmptySearchIcon) emptySearchPrompt else lockDesc
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -1249,6 +1255,8 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    val emptySearchPrompt = stringResource(R.string.url_hint)
+                    val isEmptySearchIcon = !state.isPrivate && state.url.isBlank()
                     Box(
                         modifier = Modifier
                             .testTag(ChromeTestTags.BTN_SECURITY)
@@ -1256,10 +1264,16 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
                             .clickable(
                                 enabled = actionsEnabled,
                                 role = Role.Button,
-                                onClick = callbacks.onSecurityClick,
+                                onClick = {
+                                    if (isEmptySearchIcon) {
+                                        callbacks.onUrlPillClick()
+                                    } else {
+                                        callbacks.onSecurityClick()
+                                    }
+                                },
                             )
                             .semantics {
-                                contentDescription = lockDesc
+                                contentDescription = if (isEmptySearchIcon) emptySearchPrompt else lockDesc
                             },
                         contentAlignment = Alignment.Center,
                     ) {

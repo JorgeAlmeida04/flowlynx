@@ -315,7 +315,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
         urlEditorExpanded = frag.isUrlExpanded()
         frag.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
-        emptyRecoveryCard?.let(frag::hostRecoveryCard)
+        activeRecoveryCardState?.let(frag::updateRecoveryCard)
         frag.modalActive = {
             activeContextMenu != null || pageMenuVisible || visibleSheet() != null || tabOverviewOverlay?.isVisible == true || compactModalDepth > 0 || !hasWindowFocus() || supportFragmentManager.isStateSaved
         }
@@ -2161,6 +2161,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
 
     private var emptyCanvasTitle by mutableStateOf<String?>(null)
     private var recoveryStatus: android.widget.TextView? = null
+    private var activeRecoveryCardState: com.flowlynx.browser.recovery.RecoveryCardUiState? = null
     private var emptyRecoveryCard: android.view.View? = null
     private var recoveryText: android.widget.TextView? = null
     private var recoveryRetry: android.view.View? = null
@@ -5588,17 +5589,23 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             com.flowlynx.browser.recovery.ErrorRecovery.Surface.OFFLINE -> {
                 // Bundled local page is loaded in-engine; Retry reloads the
                 // safe destination (only when one resolves), cached only
-                // when actually held.
+                // when actually held for this host.
                 val offerCached = com.flowlynx.browser.recovery.ErrorRecovery
                     .shouldOfferCachedCopy(tab?.hasCachedCopy == true)
                 val retrySafe = com.flowlynx.browser.recovery.ErrorRecovery.resolveRetryUrl(
                     tab?.currentUrl, tab?.recoveryFallbackUrl,
                 )
+                val (errTitleRes, errBodyRes) = when (tab?.networkErrorKind) {
+                    com.flowlynx.browser.recovery.ErrorRecovery.NetworkErrorKind.DNS_NOT_FOUND ->
+                        R.string.recovery_dns_title to R.string.recovery_dns_body
+                    com.flowlynx.browser.recovery.ErrorRecovery.NetworkErrorKind.CONNECTION_FAILED ->
+                        R.string.recovery_connection_title to R.string.recovery_connection_body
+                    else -> R.string.recovery_offline_title to R.string.recovery_offline_body
+                }
                 setRecoveryCard(
                     show = true,
-                    text = getString(R.string.recovery_offline_title) + "\n" +
-                        getString(R.string.recovery_offline_body),
-                    description = getString(R.string.recovery_offline_title),
+                    text = getString(errTitleRes) + "\n" + getString(errBodyRes),
+                    description = getString(errTitleRes),
                     retryLabel = retrySafe?.let { getString(R.string.recovery_retry) },
                     showCached = offerCached,
                 )
@@ -5651,7 +5658,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }
     }
 
-    /** Single writer for the recovery card: copy, contentDescription, buttons. */
+    /** Single writer for the M3 Expressive Compose recovery card: title, body, buttons. */
     private fun setRecoveryCard(
         show: Boolean,
         text: String = "",
@@ -5662,46 +5669,41 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     ) {
         runOnUiThread {
             if (!show) {
+                activeRecoveryCardState = null
                 emptyRecoveryCard?.visibility = android.view.View.GONE
-                if (::toolbarFragment.isInitialized) toolbarFragment.recoveryVisibilityChanged(false)
+                if (::toolbarFragment.isInitialized) toolbarFragment.updateRecoveryCard(null)
                 return@runOnUiThread
             }
-            val card = ensureRecoveryCard() ?: return@runOnUiThread
-            card.visibility = android.view.View.VISIBLE
-            if (::toolbarFragment.isInitialized) toolbarFragment.recoveryVisibilityChanged(true)
-            try {
-                recoveryText?.text = text
-                if (description.isNotEmpty()) recoveryText?.contentDescription = description
-            } catch (_: Exception) {
+            val lines = text.split('\n', limit = 2)
+            val cardTitle = lines.getOrNull(0)?.trim()?.ifEmpty { description } ?: description
+            val cardBody = lines.getOrNull(1)?.trim().orEmpty()
+            val resolvedSecondary = if (showCached) {
+                cachedLabel ?: runCatching { getString(R.string.recovery_cached) }.getOrDefault("View cached version")
+            } else {
+                null
             }
-            try {
-                val retry = recoveryRetry as? android.widget.Button
-                if (retryLabel != null) {
-                    retry?.text = retryLabel
-                    retry?.contentDescription = retryLabel
-                    retry?.tooltipText = retryLabel
-                    retry?.visibility = android.view.View.VISIBLE
-                } else {
-                    retry?.visibility = android.view.View.GONE
-                }
-            } catch (_: Exception) {
-            }
-            try {
-                val cached = recoveryCached as? android.widget.Button
-                val label = cachedLabel ?: try {
-                    getString(R.string.recovery_cached)
-                } catch (_: Exception) {
-                    "View cached version"
-                }
-                if (showCached) {
-                    cached?.text = label
-                    cached?.contentDescription = label
-                    cached?.tooltipText = label
-                    cached?.visibility = android.view.View.VISIBLE
-                } else {
-                    cached?.visibility = android.view.View.GONE
-                }
-            } catch (_: Exception) {
+            val nextState = com.flowlynx.browser.recovery.RecoveryCardUiState(
+                title = cardTitle,
+                body = cardBody,
+                primaryLabel = retryLabel,
+                secondaryLabel = resolvedSecondary,
+                onPrimaryClick = { onRecoveryRetryClicked() },
+                onSecondaryClick = { onRecoveryCachedClicked() },
+                onCloseClick = {
+                    if (browserActionsReady()) {
+                        val ws = coordinator.activeWorkspace()
+                        if (ws.activeTabOrNull() != null) {
+                            coordinator.closeTab(ws.activeTabIndex)
+                            attachActiveSession()
+                            refreshToolbar()
+                            showUndoSnackbar()
+                        }
+                    }
+                },
+            )
+            activeRecoveryCardState = nextState
+            if (::toolbarFragment.isInitialized) {
+                toolbarFragment.updateRecoveryCard(nextState)
             }
         }
     }
@@ -6268,6 +6270,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 else -> getString(R.string.origin_dialog_no_site)
             }
             val titleOrigin = origin ?: getString(R.string.origin_dialog_no_site)
+            val siteSecuritySummary = if (origin == null) {
+                getString(R.string.origin_dialog_no_site)
+            } else {
+                "$titleOrigin — $securityLabel"
+            }
             val pending = initial.toMutableMap()
             lateinit var sheet: BrowserSurfaceSheet
             fun sheetActive(): Boolean = ownsSite() && visibleSheet() === sheet && sheet.dialog?.isShowing == true
@@ -6295,7 +6302,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             backContentDescription = getString(R.string.site_settings_done),
                         )
                         SiteSettingsRow(
-                            securityLabel = "$titleOrigin — $securityLabel",
+                            securityLabel = siteSecuritySummary,
                             states = states,
                             onDecision = { capability, decision ->
                                 if (origin == null || !sheetActive()) return@SiteSettingsRow
@@ -6925,7 +6932,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         var address by mutableStateOf(coordinator.activeTabOrNull()?.currentUrl.orEmpty())
         var canReload by mutableStateOf(canReloadTab(coordinator.activeTabOrNull()))
         var canCollapseToBubble by mutableStateOf(
-            ownerTabId != null && emptyCanvasTitle == null && emptyRecoveryCard?.visibility != View.VISIBLE,
+            ownerTabId != null && emptyCanvasTitle == null && activeRecoveryCardState == null,
         )
         var isPinned by mutableStateOf(coordinator.activeTabOrNull()?.isSharedPinned == true)
         var isDesktopSite by mutableStateOf(coordinator.activeTabOrNull()?.desktopSite == true)
@@ -7059,7 +7066,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 val active = coordinator.activeTabOrNull()
                 address = active?.currentUrl.orEmpty()
                 canReload = canReloadTab(active)
-                canCollapseToBubble = active != null && emptyCanvasTitle == null && emptyRecoveryCard?.visibility != View.VISIBLE
+                canCollapseToBubble = active != null && emptyCanvasTitle == null && activeRecoveryCardState == null
                 isPinned = active?.isSharedPinned == true
                 isDesktopSite = active?.desktopSite == true
                 historyCount = activeTabHistoryCount()

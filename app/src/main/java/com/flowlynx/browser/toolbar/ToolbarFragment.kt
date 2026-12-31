@@ -82,6 +82,7 @@ class ToolbarFragment : Fragment() {
     private var extensionCount by mutableIntStateOf(0)
     private var pageLoading by mutableStateOf(false)
     private var pageLoadProgress by mutableIntStateOf(0)
+    private var recoveryCardState by mutableStateOf<com.flowlynx.browser.recovery.RecoveryCardUiState?>(null)
 
     private var editorFocusVersion = 0L
     private var pendingEditorFocus: Runnable? = null
@@ -169,40 +170,50 @@ class ToolbarFragment : Fragment() {
                         pageLoading = pageLoading,
                         pageLoadProgress = pageLoadProgress,
                         currentUrl = lastUrl,
-                        recoveryCard = if (card != null) {
-                            {
-                                val radii = LocalFlowlynxRadii.current
-                                Surface(
-                                    shape = RoundedCornerShape(radii.card),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    shadowElevation = 6.dp,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    AndroidView(
-                                        factory = { ctx ->
-                                            android.widget.ScrollView(ctx).apply {
-                                                isSaveEnabled = false
-                                                (card.parent as? ViewGroup)?.removeView(card)
-                                                addView(card)
-                                            }
-                                        },
-                                        update = { scrollView ->
-                                            @Suppress("UNUSED_EXPRESSION")
-                                            cardRevision
-                                            if (card.parent !== scrollView) {
-                                                (card.parent as? ViewGroup)?.removeView(card)
-                                                scrollView.removeAllViews()
-                                                scrollView.addView(card)
-                                            }
-                                            applyRecoveryCardTonalText(card, chromeTheme, chromePrivate)
-                                        },
+                        recoveryCard = when {
+                            recoveryCardState != null -> {
+                                val composeCard = recoveryCardState!!
+                                {
+                                    com.flowlynx.browser.recovery.ExpressiveRecoveryCard(
+                                        state = composeCard,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
                             }
-                        } else {
-                            null
+                            card != null -> {
+                                {
+                                    val radii = LocalFlowlynxRadii.current
+                                    Surface(
+                                        shape = RoundedCornerShape(radii.card),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        shadowElevation = 6.dp,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        AndroidView(
+                                            factory = { ctx ->
+                                                android.widget.ScrollView(ctx).apply {
+                                                    isSaveEnabled = false
+                                                    (card.parent as? ViewGroup)?.removeView(card)
+                                                    addView(card)
+                                                }
+                                            },
+                                            update = { scrollView ->
+                                                @Suppress("UNUSED_EXPRESSION")
+                                                cardRevision
+                                                if (card.parent !== scrollView) {
+                                                    (card.parent as? ViewGroup)?.removeView(card)
+                                                    scrollView.removeAllViews()
+                                                    scrollView.addView(card)
+                                                }
+                                                applyRecoveryCardTonalText(card, chromeTheme, chromePrivate)
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            }
+                            else -> null
                         },
                     ) { barModifier, interactive ->
                         AdaptiveChromeBar(
@@ -427,6 +438,11 @@ class ToolbarFragment : Fragment() {
     fun resetPageScroll() = chrome.resetScroll()
     fun revealControls() = chrome.reveal()
     fun controlsHidden(): Boolean = chrome.hidden
+
+    fun updateRecoveryCard(state: com.flowlynx.browser.recovery.RecoveryCardUiState?) {
+        recoveryCardState = state
+        recoveryVisibilityChanged(state != null)
+    }
 
     fun hostRecoveryCard(card: View) {
         hostedRecoveryCard = card

@@ -95,6 +95,9 @@ data class Tab(
      */
     /** RAM-only: true when the last navigation failed offline/DNS/reset. */
     var isOffline: Boolean = false,
+    /** RAM-only: specific network error classification (offline vs DNS NXDOMAIN vs connection failed). */
+    @Transient var networkErrorKind: com.flowlynx.browser.recovery.ErrorRecovery.NetworkErrorKind =
+        com.flowlynx.browser.recovery.ErrorRecovery.NetworkErrorKind.OFFLINE,
     /** RAM-only: true after a content crash retired the session. */
     var isCrashed: Boolean = false,
     /** RAM-only: true while a TLS failure blocks loading. Default-block. */
