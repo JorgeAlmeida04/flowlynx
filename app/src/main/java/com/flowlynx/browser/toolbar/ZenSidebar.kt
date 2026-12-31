@@ -1233,7 +1233,8 @@ private fun ZenSidebarTabRow(
                             modifier = Modifier.size(13.dp),
                         )
                         tab.domain.isNotBlank() -> Text(
-                            text = tab.domain.first().uppercase(),
+                            text = com.flowlynx.browser.history.GlobalHistoryPolicy.avatarLetterForHost(tab.domain)
+                                ?: tab.domain.first().uppercase(),
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = if (tab.isSelected) {
                                 MaterialTheme.colorScheme.primary

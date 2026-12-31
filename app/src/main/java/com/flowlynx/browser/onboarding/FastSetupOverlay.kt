@@ -851,7 +851,11 @@ private fun TabManagerStepContent(
                             )
                         }
                         Icon(
-                            imageVector = FlowlynxIcons.DesktopWindows,
+                            imageVector = if (mode == AppPreferences.WIDE_TAB_LAYOUT_ZEN_SIDEBAR) {
+                                FlowlynxIcons.DesktopWindows
+                            } else {
+                                FlowlynxIcons.FolderOpen
+                            },
                             contentDescription = null,
                             modifier = Modifier.size(20.dp),
                         )

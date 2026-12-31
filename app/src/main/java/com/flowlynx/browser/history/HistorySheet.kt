@@ -707,12 +707,7 @@ private fun GlobalHistoryEntryCard(
     onOpenNewTab: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val badgeChar = entry.host
-        .removePrefix("www.")
-        .firstOrNull()
-        ?.uppercaseChar()
-        ?.toString()
-        ?: "?"
+    val badgeChar = GlobalHistoryPolicy.avatarLetterForHost(entry.host) ?: "?"
 
     Surface(
         modifier = Modifier

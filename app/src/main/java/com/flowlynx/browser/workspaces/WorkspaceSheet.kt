@@ -711,12 +711,12 @@ class WorkspaceSheet(
             }
 
             if (!isPrivate) {
-                TextButton(onClick = { advanced = !advanced }) {
-                    Icon(FlowlynxIcons.Palette, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (advanced) "Hide 3-color HCT studio" else "Customize 3 colors (HCT)")
-                }
                 if (advanced) {
+                    TextButton(onClick = { advanced = false }) {
+                        Icon(FlowlynxIcons.Palette, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Hide 3-color HCT studio")
+                    }
                     HctTriColorPickerCard(
                         currentTheme = theme,
                         workspaceName = name,
