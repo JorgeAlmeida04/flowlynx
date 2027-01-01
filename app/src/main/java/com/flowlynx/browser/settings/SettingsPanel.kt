@@ -2,7 +2,6 @@ package com.flowlynx.browser.settings
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,11 +14,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,12 +36,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -55,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.flowlynx.R
 import com.flowlynx.browser.input.rememberFlowlynxHaptics
+import com.flowlynx.browser.onboarding.FlowlynxAppIconBadge
 import com.flowlynx.browser.panels.ExpressiveActionRow
 import com.flowlynx.browser.panels.ExpressiveCardDivider
 import com.flowlynx.browser.panels.ExpressiveMonoBadge
@@ -68,6 +63,7 @@ import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.toolbar.CompactHandle
 import com.flowlynx.browser.toolbar.ZenSidebarPolicy
 import com.flowlynx.ui.theme.FlowlynxIcons
+import com.flowlynx.ui.theme.LocalFlowlynxDarkTheme
 import com.flowlynx.ui.theme.OutfitFontFamily
 import kotlin.math.roundToInt
 
@@ -94,6 +90,8 @@ fun SettingsPanel(
     onOpenClearBrowsingData: () -> Unit,
     onOpenAbout: () -> Unit,
     updateAvailableTag: String? = null,
+    appIconVariant: String = AppIconPolicy.DEFAULT_ICON_VARIANT,
+    appIconDark: Boolean = AppIconPolicy.DEFAULT_ICON_DARK,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -198,6 +196,15 @@ fun SettingsPanel(
                         stringResource(R.string.setting_hub_about_summary, appVersion.ifBlank { "1.0" })
                     },
                     onClick = onOpenAbout,
+                    leadingContent = {
+                        FlowlynxAppIconBadge(
+                            size = 40.dp,
+                            iconVariant = appIconVariant,
+                            iconDark = appIconDark,
+                            cornerRadius = 13.dp,
+                            contentDescription = null,
+                        )
+                    },
                     modifier = Modifier.testTag("settings-hub-about"),
                 )
             }
@@ -654,6 +661,8 @@ fun AboutFlowlynxSettingsPage(
     directUpdaterEnabled: Boolean = false,
     notificationsEnabled: Boolean = false,
     onEnableNotifications: () -> Unit = {},
+    appIconVariant: String = AppIconPolicy.DEFAULT_ICON_VARIANT,
+    appIconDark: Boolean = AppIconPolicy.DEFAULT_ICON_DARK,
     modifier: Modifier = Modifier,
 ) {
     var whatsNewExpanded by remember(initialWhatsNewExpanded) {
@@ -662,10 +671,6 @@ fun AboutFlowlynxSettingsPage(
     val releaseEntries = remember(showNonPlayUpdates) {
         ReleaseNotesPolicy.entries(isPlayStoreInstall = !showNonPlayUpdates)
     }
-    val defaultIconSpec = remember { AppIconPolicy.specFor(AppIconPolicy.ICON_DEFAULT) }
-    val previewDark = isSystemInDarkTheme()
-    val crestGrad = (if (previewDark) defaultIconSpec.darkGradientArgb else defaultIconSpec.standardGradientArgb)
-        .map { Color(it) }
 
     Column(
         modifier = modifier
@@ -695,20 +700,13 @@ fun AboutFlowlynxSettingsPage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(58.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Brush.linearGradient(crestGrad)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = painterResource(defaultIconSpec.foregroundRes),
-                        contentDescription = "Flowlynx",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.requiredSize(82.dp),
-                    )
-                }
+                FlowlynxAppIconBadge(
+                    size = 58.dp,
+                    iconVariant = appIconVariant,
+                    iconDark = appIconDark,
+                    cornerRadius = 18.dp,
+                    modifier = Modifier.testTag("settings-about-hero-crest"),
+                )
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1086,6 +1084,7 @@ private fun SettingsHubCategoryRow(
     modifier: Modifier = Modifier,
     iconContainerColor: Color = MaterialTheme.colorScheme.primaryContainer,
     iconContentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
+    leadingContent: (@Composable () -> Unit)? = null,
 ) {
     val haptics = rememberFlowlynxHaptics()
     Row(
@@ -1100,18 +1099,22 @@ private fun SettingsHubCategoryRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Surface(
-            modifier = Modifier.size(40.dp),
-            shape = RoundedCornerShape(13.dp),
-            color = iconContainerColor,
-            contentColor = iconContentColor,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp).clearAndSetSemantics {},
-                )
+        if (leadingContent != null) {
+            leadingContent()
+        } else {
+            Surface(
+                modifier = Modifier.size(40.dp),
+                shape = RoundedCornerShape(13.dp),
+                color = iconContainerColor,
+                contentColor = iconContentColor,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp).clearAndSetSemantics {},
+                    )
+                }
             }
         }
         Column(
@@ -1879,8 +1882,7 @@ private fun AppIconPickerSection(
     enabled: Boolean,
     onSelect: (variant: String, dark: Boolean) -> Unit,
 ) {
-    val systemDark = isSystemInDarkTheme()
-    val previewDark = darkMode || systemDark
+    val resolvedAppDark = LocalFlowlynxDarkTheme.current ?: isSystemInDarkTheme()
     val modeOptions = listOf(
         AppIconPolicy.MODE_AUTO to stringResource(R.string.setting_app_icon_mode_auto),
         AppIconPolicy.MODE_DARK to stringResource(R.string.setting_app_icon_mode_dark),
@@ -1923,8 +1925,6 @@ private fun AppIconPickerSection(
                 ) {
                     rowIcons.forEach { spec ->
                         val isSelected = spec.id == selectedVariant
-                        val gradColors = (if (previewDark) spec.darkGradientArgb else spec.standardGradientArgb)
-                            .map { Color(it) }
                         val shape = RoundedCornerShape(18.dp)
                         val label = stringResource(spec.labelRes)
                         Column(
@@ -1961,20 +1961,14 @@ private fun AppIconPickerSection(
                                     .padding(3.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(RoundedCornerShape(15.dp))
-                                        .background(Brush.linearGradient(gradColors)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Image(
-                                        painter = painterResource(spec.foregroundRes),
-                                        contentDescription = label,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.requiredSize(88.dp),
-                                    )
-                                }
+                                FlowlynxAppIconBadge(
+                                    size = 58.dp,
+                                    iconVariant = spec.id,
+                                    iconDark = darkMode,
+                                    resolvedAppDark = resolvedAppDark,
+                                    cornerRadius = 15.dp,
+                                    contentDescription = label,
+                                )
                                 if (isSelected) {
                                     Box(
                                         modifier = Modifier

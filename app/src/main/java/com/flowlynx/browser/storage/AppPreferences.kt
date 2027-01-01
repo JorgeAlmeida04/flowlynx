@@ -503,6 +503,8 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         val wideTabLayoutMode: String,
         val zenSidebarWidthDp: Float,
         val sideRailPosition: String?,
+        val appIconVariant: String = com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_VARIANT,
+        val appIconDark: Boolean = com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_DARK,
     )
 
     val chromeUiPrefs: Flow<ChromeUiPrefsSnapshot> = dataStore.data.map { prefs ->
@@ -518,6 +520,8 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
             wideTabLayoutMode = resolveWideTabLayoutMode(prefs[WIDE_TAB_LAYOUT_MODE]),
             zenSidebarWidthDp = sanitizeZenSidebarWidthDp(prefs[ZEN_SIDEBAR_WIDTH_DP]),
             sideRailPosition = sanitizeSideRailPosition(prefs[SIDE_RAIL_POSITION]),
+            appIconVariant = sanitizeAppIconVariant(prefs[APP_ICON_VARIANT]),
+            appIconDark = resolveAppIconDark(prefs[APP_ICON_DARK]),
         )
     }
 

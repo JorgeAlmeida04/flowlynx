@@ -1778,6 +1778,32 @@ class FlowlynxApp : Application() {
         }
     }
 
+    /**
+     * Fast non-sensitive cache for the selected app icon variant + Auto/Dark mode so
+     * cold-start crests (restoring overlay, About, Fast Setup) render the user's chosen
+     * Flowlynx icon from Frame 0 without blocking on DataStore disk I/O.
+     */
+    fun readCachedAppIcon(): Pair<String, Boolean> {
+        return try {
+            val sp = getSharedPreferences("flowlynx_ui_cache", MODE_PRIVATE)
+            AppPreferences.sanitizeAppIconVariant(sp.getString("app_icon_variant", null)) to
+                sp.getBoolean("app_icon_dark", com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_DARK)
+        } catch (_: Exception) {
+            com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_VARIANT to
+                com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_DARK
+        }
+    }
+
+    fun cacheAppIcon(variant: String, dark: Boolean) {
+        try {
+            getSharedPreferences("flowlynx_ui_cache", MODE_PRIVATE).edit()
+                .putString("app_icon_variant", AppPreferences.sanitizeAppIconVariant(variant))
+                .putBoolean("app_icon_dark", dark)
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
     private fun fastStartupUuid(): UUID {
         val r = java.util.concurrent.ThreadLocalRandom.current()
         val msb = (r.nextLong() and -0xf001L) or 0x4000L

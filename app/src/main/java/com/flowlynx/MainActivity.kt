@@ -455,6 +455,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         val (mode, radii) = coordinator.readCachedAppearance()
         composeThemeMode = AppPreferences.resolveThemeMode(mode)
         composeExtraExpressiveRadii = radii
+        val (iconVariant, iconDark) = coordinator.readCachedAppIcon()
+        composeAppIconVariant = com.flowlynx.browser.settings.AppIconPolicy.sanitizeVariant(iconVariant)
+        composeAppIconDark = iconDark
     }
 
     private fun createSurfaceSheet(
@@ -3910,6 +3913,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                         toolbarFragment.updateAppearance(composeThemeMode, composeExtraExpressiveRadii)
                         syncSystemBarAppearance()
                     }
+                    if (composeAppIconVariant != snap.appIconVariant || composeAppIconDark != snap.appIconDark) {
+                        composeAppIconVariant = snap.appIconVariant
+                        composeAppIconDark = snap.appIconDark
+                        coordinator.cacheAppIcon(snap.appIconVariant, snap.appIconDark)
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -4219,6 +4227,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     wideTabSettingState = wideState,
                     showNonPlayUpdates = !isPlayStoreBuild,
                     isSettingUp = fastSetupSettingUp,
+                    appIconVariant = composeAppIconVariant,
+                    appIconDark = composeAppIconDark,
                     notificationsGranted = notificationsGrantedState,
                     onRequestNotifications = { requestAppNotificationsFromUser() },
                     onSkip = {
@@ -7577,10 +7587,6 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 .collectAsState(initial = AppPreferences.DEFAULT_MAX_ACTIVE_SESSIONS)
             val storedHandle by (prefs?.handlePosition ?: kotlinx.coroutines.flow.flowOf(AppPreferences.SIDE_RAIL_RIGHT to 0.6f))
                 .collectAsState(initial = AppPreferences.SIDE_RAIL_RIGHT to 0.6f)
-            val storedAppIconVariant by (prefs?.appIconVariant ?: kotlinx.coroutines.flow.flowOf(com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_VARIANT))
-                .collectAsState(initial = com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_VARIANT)
-            val storedAppIconDark by (prefs?.appIconDark ?: kotlinx.coroutines.flow.flowOf(com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_DARK))
-                .collectAsState(initial = com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_DARK)
             val storedBackgroundPlay by (prefs?.backgroundPlayEnabled ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_BACKGROUND_PLAY_ENABLED))
                 .collectAsState(initial = AppPreferences.DEFAULT_BACKGROUND_PLAY_ENABLED)
             val storedAutoPip by (prefs?.autoPipEnabled ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_AUTO_PIP_ENABLED))
@@ -7698,6 +7704,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                 )
                             },
                             updateAvailableTag = if (isPlayStoreBuild) null else updateTag,
+                            appIconVariant = composeAppIconVariant,
+                            appIconDark = composeAppIconDark,
                         )
                     }
 
@@ -7840,6 +7848,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             prefsAvailable = prefs != null,
                             autoUpdateCheckEnabled = storedAutoUpdateCheck,
                             updateStatus = settingsUpdateStatusState,
+                            appIconVariant = composeAppIconVariant,
+                            appIconDark = composeAppIconDark,
                             onBack = { navigateBack() },
                             onOpenMediaAndPlayback = { route = SettingsRoute.MediaAndPlayback },
                             onCheckForUpdates = { triggerUpdateCheck(manual = true) },
@@ -7879,8 +7889,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             prefsAvailable = prefs != null,
                             themeMode = composeThemeMode,
                             extraExpressiveRadii = composeExtraExpressiveRadii,
-                            appIconVariant = storedAppIconVariant,
-                            appIconDark = storedAppIconDark,
+                            appIconVariant = composeAppIconVariant,
+                            appIconDark = composeAppIconDark,
                             activeWorkspaceName = workspace.name,
                             activeWorkspaceIcon = workspace.emoji,
                             activeWorkspaceTheme = liveWorkspaceTheme,
@@ -7953,6 +7963,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             },
                             onAppIconChange = icon@{ nextVariant, nextDark ->
                                 val safeVariant = com.flowlynx.browser.settings.AppIconPolicy.sanitizeVariant(nextVariant)
+                                val previousVariant = composeAppIconVariant
+                                val previousDark = composeAppIconDark
+                                composeAppIconVariant = safeVariant
+                                composeAppIconDark = nextDark
+                                coordinator.cacheAppIcon(safeVariant, nextDark)
                                 com.flowlynx.browser.settings.AppIconManager.stage(safeVariant, nextDark)
                                 lifecycleScope.launch {
                                     try {
@@ -7960,6 +7975,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                         throw e
                                     } catch (_: Exception) {
+                                        if (composeAppIconVariant == safeVariant && composeAppIconDark == nextDark) {
+                                            composeAppIconVariant = previousVariant
+                                            composeAppIconDark = previousDark
+                                            coordinator.cacheAppIcon(previousVariant, previousDark)
+                                        }
                                     }
                                 }
                             },

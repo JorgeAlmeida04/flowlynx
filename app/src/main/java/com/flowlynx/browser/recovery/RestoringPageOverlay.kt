@@ -16,6 +16,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +53,7 @@ import com.flowlynx.browser.input.rememberFlowlynxHaptics
 import com.flowlynx.browser.onboarding.FlowlynxAnimatedCrest
 import com.flowlynx.browser.settings.AppIconPolicy
 import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
+import com.flowlynx.ui.theme.LocalFlowlynxDarkTheme
 import com.flowlynx.ui.theme.OutfitFontFamily
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -148,7 +150,10 @@ fun RestoringPageOverlay(
             },
     ) {
         val surfaceColor = MaterialTheme.colorScheme.surface
-        val primaryTint = MaterialTheme.colorScheme.primary
+        val resolvedAppDark = LocalFlowlynxDarkTheme.current ?: isSystemInDarkTheme()
+        val glowTint = remember(appIconVariant, resolvedAppDark) {
+            Color(AppIconPolicy.ringColorsArgbFor(appIconVariant, resolvedAppDark).first)
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -173,14 +178,14 @@ fun RestoringPageOverlay(
                         .graphicsLayer { alpha = 0.42f },
                 )
             }
-            // Frosted tonal scrim with a subtle centered ambient glow.
+            // Frosted tonal scrim with a subtle centered ambient glow harmonized to the active icon.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.radialGradient(
                             colors = listOf(
-                                primaryTint.copy(alpha = 0.14f),
+                                glowTint.copy(alpha = 0.16f),
                                 surfaceColor.copy(alpha = if (livePreview != null) 0.72f else 0.94f),
                             ),
                         ),
