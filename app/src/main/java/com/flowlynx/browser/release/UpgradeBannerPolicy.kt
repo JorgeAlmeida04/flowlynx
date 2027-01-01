@@ -57,9 +57,9 @@ object UpgradeBannerPolicy {
     ): BubblePillModel.UpgradeWhatsNew {
         val cleanVersion = versionName.trim().ifEmpty { ReleaseNotesPolicy.LATEST_VERSION_NAME }
         val subtitle = if (isPlayStoreInstall) {
-            "Background playback, hinge-aware foldable split & 19 QA fixes. Tap for What's new"
+            "Web Share, 4GB RAM tuning, adaptive icons & workspace drop tray. Tap for What's new"
         } else {
-            "Background playback, foldable split, 19 QA fixes & auto update checks on. Tap for details"
+            "Web Share, 4GB RAM tuning, adaptive icons & auto update checks on. Tap for details"
         }
         return BubblePillModel.UpgradeWhatsNew(
             versionName = cleanVersion,
