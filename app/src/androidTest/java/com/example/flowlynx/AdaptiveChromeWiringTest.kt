@@ -244,6 +244,12 @@ class AdaptiveChromeWiringTest {
             compose.onAllNodesWithTag(ChromeTestTags.URL_INPUT).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithTag(ChromeTestTags.URL_INPUT).performTextReplacement("unsent draft")
+        // First tap clears text while keeping editor expanded and keyboard ready.
+        compose.onNodeWithTag(ChromeTestTags.BTN_CLOSE_OMNIBOX).performClick()
+        compose.waitForIdle()
+        assertTrue(t.isUrlExpanded())
+        assertEquals("", t.currentDraftUrl())
+        // Second tap on an empty field closes the editor and restores the committed URL.
         compose.onNodeWithTag(ChromeTestTags.BTN_CLOSE_OMNIBOX).performClick()
         compose.waitForIdle()
         assertFalse(t.isUrlExpanded())

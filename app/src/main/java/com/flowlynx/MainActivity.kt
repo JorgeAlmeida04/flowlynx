@@ -4055,6 +4055,13 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                             )
                                         }
                                     }
+                                    Spacer(Modifier.height(18.dp))
+                                    com.flowlynx.browser.onboarding.FlowlynxAppIconBadge(
+                                        size = 64.dp,
+                                        iconVariant = composeAppIconVariant,
+                                        iconDark = composeAppIconDark,
+                                        cornerRadius = 20.dp,
+                                    )
                                     Spacer(Modifier.height(14.dp))
                                     Text(
                                         text = "Flowlynx",
@@ -4072,9 +4079,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                     Spacer(Modifier.height(22.dp))
                                 }
 
+                                val hasBottomSearchBar = startPageFloatingRailSide == null && !isWideLayout() && !isZenSidebarDocked()
                                 if (com.flowlynx.browser.toolbar.FullscreenPolicy.shouldShowStartPageSearchBar(
                                         emptyCanvasVisible = true,
                                         urlEditorExpanded = urlEditorExpanded || zenSidebarUrlExpanded,
+                                        hasBottomSearchBar = hasBottomSearchBar,
                                     )
                                 ) {
                                     Surface(

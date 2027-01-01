@@ -273,6 +273,20 @@ fun BoxWithConstraintsScope.AdaptiveChromeBar(
         }
     }
 
+    val handleEditorCloseOrClear: () -> Unit = {
+        when (UrlPill.resolveEditorCloseAction(editorValue.text)) {
+            UrlPill.EditorCloseAction.CLEAR_TEXT -> {
+                editorValue = TextFieldValue("")
+                callbacks.onDraftUrlChange("")
+                runCatching { editorFocus.requestFocus() }
+                keyboardController?.show()
+            }
+            UrlPill.EditorCloseAction.DISMISS_EDITOR -> {
+                callbacks.onUrlCancel()
+            }
+        }
+    }
+
     if (!state.wide) {
         PhoneNavigationPill(
             state = state,
@@ -283,6 +297,7 @@ fun BoxWithConstraintsScope.AdaptiveChromeBar(
                 editorValue = next
                 callbacks.onDraftUrlChange(next.text)
             },
+            onEditorCloseOrClear = handleEditorCloseOrClear,
             backFocus = backFocus,
             forwardFocus = forwardFocus,
             tabsFocus = tabsFocus,
@@ -301,6 +316,7 @@ fun BoxWithConstraintsScope.AdaptiveChromeBar(
                 editorValue = next
                 callbacks.onDraftUrlChange(next.text)
             },
+            onEditorCloseOrClear = handleEditorCloseOrClear,
             backFocus = backFocus,
             forwardFocus = forwardFocus,
             tabsFocus = tabsFocus,
@@ -320,6 +336,7 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
     interactive: Boolean,
     editorValue: TextFieldValue,
     onEditorValueChange: (TextFieldValue) -> Unit,
+    onEditorCloseOrClear: () -> Unit,
     backFocus: FocusRequester,
     forwardFocus: FocusRequester,
     tabsFocus: FocusRequester,
@@ -663,11 +680,15 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                         )
                     }
                 }
+                val isClearAction = UrlPill.resolveEditorCloseAction(editorValue.text) ==
+                    UrlPill.EditorCloseAction.CLEAR_TEXT
                 ChromeIconTarget(
                     tag = ChromeTestTags.BTN_CLOSE_OMNIBOX,
-                    contentDescription = stringResource(R.string.desc_close_url_editor),
+                    contentDescription = stringResource(
+                        if (isClearAction) R.string.desc_clear_url_editor else R.string.desc_close_url_editor,
+                    ),
                     enabled = actionsEnabled,
-                    onClick = callbacks.onUrlCancel,
+                    onClick = onEditorCloseOrClear,
                     modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
@@ -919,6 +940,7 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
     interactive: Boolean,
     editorValue: TextFieldValue,
     onEditorValueChange: (TextFieldValue) -> Unit,
+    onEditorCloseOrClear: () -> Unit,
     backFocus: FocusRequester,
     forwardFocus: FocusRequester,
     tabsFocus: FocusRequester,
@@ -954,6 +976,7 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
     val dockToLeftDesc = stringResource(R.string.rail_dock_to_left_desc)
     val dockToRightDesc = stringResource(R.string.rail_dock_to_right_desc)
     val copyUrlDesc = stringResource(R.string.action_copy_url)
+    val clearUrlDesc = stringResource(R.string.desc_clear_url_editor)
     val closeUrlDesc = stringResource(R.string.desc_close_url_editor)
 
     var draggingRail by remember { mutableStateOf(false) }
@@ -1499,7 +1522,9 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
                         )
                     }
                 }
-                // Close Popout button
+                // Clear text when non-empty (keeping keyboard open), or close popout when empty.
+                val wideIsClearAction = UrlPill.resolveEditorCloseAction(editorValue.text) ==
+                    UrlPill.EditorCloseAction.CLEAR_TEXT
                 Surface(
                     modifier = Modifier
                         .testTag(ChromeTestTags.BTN_CLOSE_OMNIBOX)
@@ -1507,9 +1532,9 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
                         .clickable(
                             enabled = actionsEnabled,
                             role = Role.Button,
-                            onClick = callbacks.onUrlCancel,
+                            onClick = onEditorCloseOrClear,
                         )
-                        .semantics { contentDescription = closeUrlDesc },
+                        .semantics { contentDescription = if (wideIsClearAction) clearUrlDesc else closeUrlDesc },
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     contentColor = MaterialTheme.colorScheme.onSurface,

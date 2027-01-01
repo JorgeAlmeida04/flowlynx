@@ -52,6 +52,21 @@ class FullscreenPolicyTest {
                 urlEditorExpanded = true,
             ),
         )
+        // Phones with an always-visible bottom search bar never duplicate the search bar.
+        assertFalse(
+            FullscreenPolicy.shouldShowStartPageSearchBar(
+                emptyCanvasVisible = true,
+                urlEditorExpanded = false,
+                hasBottomSearchBar = true,
+            ),
+        )
+        assertTrue(
+            FullscreenPolicy.shouldShowStartPageSearchBar(
+                emptyCanvasVisible = true,
+                urlEditorExpanded = false,
+                hasBottomSearchBar = false,
+            ),
+        )
     }
 
     @Test

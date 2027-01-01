@@ -14,6 +14,26 @@ class UrlPillTest {
     }
 
     @Test
+    fun editorCloseAction_clearsNonEmptyDraftAndDismissesWhenEmpty() {
+        assertEquals(
+            UrlPill.EditorCloseAction.CLEAR_TEXT,
+            UrlPill.resolveEditorCloseAction("https://duckduckgo.com/"),
+        )
+        assertEquals(
+            UrlPill.EditorCloseAction.CLEAR_TEXT,
+            UrlPill.resolveEditorCloseAction(" "),
+        )
+        assertEquals(
+            UrlPill.EditorCloseAction.DISMISS_EDITOR,
+            UrlPill.resolveEditorCloseAction(""),
+        )
+        assertEquals(
+            UrlPill.EditorCloseAction.DISMISS_EDITOR,
+            UrlPill.resolveEditorCloseAction(null),
+        )
+    }
+
+    @Test
     fun submit_validUrl_navigatesDirect() {
         val decision = UrlPill.classifySubmit("https://example.com/a")
         assertEquals(UrlPill.SubmitDecision.Navigate("https://example.com/a"), decision)
