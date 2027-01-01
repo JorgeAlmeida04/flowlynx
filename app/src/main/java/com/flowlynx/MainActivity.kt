@@ -7628,9 +7628,9 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 }
             }
 
-            // System back inside any Settings sub-page pops to the previous Settings screen
-            // instead of dismissing all of Settings (except deep-linked About which closes cleanly).
-            BackHandler(enabled = !SettingsNavigation.isDirectCloseOnBack(route)) {
+            // System back inside Settings pops to the previous Settings screen or returns to the
+            // parked 3-dot menu when Settings Root was launched from it (except deep-linked About).
+            BackHandler(enabled = SettingsNavigation.shouldInterceptSystemBack(route, returnToPageMenu)) {
                 navigateBack()
             }
 
@@ -7687,11 +7687,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                         SettingsPanel(
                             isPrivate = workspace.isPrivate,
                             appVersion = appVersion,
-                            onBack = {
-                                activeSettingsRouteState = null
-                                restoreSettingsRouteOnResume = null
-                                sheet.dismiss()
-                            },
+                            onBack = { navigateBack() },
                             onOpenAppearance = { route = SettingsRoute.Appearance },
                             onOpenNavigationControls = { route = SettingsRoute.NavigationControls },
                             onOpenSearchAndLinks = { route = SettingsRoute.SearchAndLinks },
@@ -7715,6 +7711,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             updateAvailableTag = if (isPlayStoreBuild) null else updateTag,
                             appIconVariant = composeAppIconVariant,
                             appIconDark = composeAppIconDark,
+                            backContentDescription = if (returnToPageMenu) "Back to menu" else "Close settings",
                         )
                     }
 

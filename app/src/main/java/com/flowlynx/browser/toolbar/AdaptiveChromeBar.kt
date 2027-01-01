@@ -2489,22 +2489,38 @@ private fun PillLoadingOverlay(
         modifier = Modifier.fillMaxSize(),
     ) {
         val primary = MaterialTheme.colorScheme.primary
+        val clampedProgress = animatedProgress.coerceIn(0f, 1f)
         Box(modifier = Modifier.fillMaxSize()) {
-            // Soft tonal fill sweep behind domain text
+            // Soft feathered tonal fill sweep behind domain text (no harsh vertical seam)
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .fillMaxWidth(animatedProgress.coerceIn(0f, 1f))
-                    .background(primary.copy(alpha = shimmerAlpha)),
+                    .fillMaxWidth(clampedProgress)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.horizontalGradient(
+                            colors = listOf(
+                                primary.copy(alpha = shimmerAlpha),
+                                primary.copy(alpha = shimmerAlpha * 0.65f),
+                                primary.copy(alpha = 0f),
+                            ),
+                        ),
+                    ),
             )
-            // Crisp M3 progress accent along the bottom inner edge of the pill
+            // Crisp M3 progress accent inset cleanly along the flat bottom inner segment
+            // so the capsule's 20dp semicircular corners never slice low-progress slivers.
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .fillMaxWidth(animatedProgress.coerceIn(0f, 1f))
-                    .height(2.5.dp)
-                    .background(primary, shape = CircleShape),
-            )
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(clampedProgress)
+                        .height(2.5.dp)
+                        .background(primary, shape = CircleShape),
+                )
+            }
         }
     }
 }

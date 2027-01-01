@@ -92,6 +92,7 @@ fun SettingsPanel(
     updateAvailableTag: String? = null,
     appIconVariant: String = AppIconPolicy.DEFAULT_ICON_VARIANT,
     appIconDark: Boolean = AppIconPolicy.DEFAULT_ICON_DARK,
+    backContentDescription: String = "Close settings",
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -105,7 +106,7 @@ fun SettingsPanel(
                 subtitle = stringResource(R.string.setting_hub_subtitle),
                 isPrivate = isPrivate,
                 onBack = onBack,
-                backContentDescription = "Close settings",
+                backContentDescription = backContentDescription,
                 backTestTag = "settings-back-button",
             )
 
