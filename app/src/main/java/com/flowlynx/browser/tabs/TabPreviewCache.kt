@@ -331,6 +331,26 @@ object TabPreviewCache {
         }
     }
 
+    /**
+     * Trim cached preview bitmaps to [fraction] of the configured budget under
+     * OS memory pressure (`0f` evicts all cached thumbnails while keeping
+     * capture enabled for future tab switches).
+     */
+    fun trimToFraction(fraction: Float) {
+        val cache = try {
+            store
+        } catch (_: Exception) {
+            null
+        } ?: return
+        val clamped = fraction.coerceIn(0f, 1f)
+        val targetBytes = (configuredBudgetBytes().toFloat() * clamped).toInt().coerceAtLeast(0)
+        try {
+            cache.trimToSize(targetBytes)
+            revision++
+        } catch (_: Exception) {
+        }
+    }
+
     /** Test/support escape hatch: drop cache references and invalidate all in-flight captures. */
     fun clear() {
         captureRequests.clear()

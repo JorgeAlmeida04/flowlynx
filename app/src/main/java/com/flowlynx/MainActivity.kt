@@ -184,6 +184,28 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     pullToRefreshHost?.setRefreshing(false)
                 }
             },
+            canFullscreenSwipeExit = { startYPx, viewportHeightPx ->
+                val tab = runCatching { coordinator.activeTabOrNull() }.getOrNull()
+                val hasMedia = tab != null && runCatching { coordinator.hasActiveMediaSessionForTab(tab.id) }.getOrDefault(false)
+                com.flowlynx.browser.toolbar.FullscreenPolicy.isFullscreenSwipeExitEligible(
+                    isContentFullscreen = contentFullscreen && tab?.isFullscreen == true,
+                    isInPictureInPicture = isInPictureInPictureMode,
+                    hasActiveMediaSession = hasMedia,
+                    currentUrl = tab?.currentUrl,
+                    startYPx = startYPx,
+                    viewportHeightPx = viewportHeightPx,
+                    density = resources.displayMetrics.density,
+                )
+            },
+            onFullscreenSwipeExit = {
+                if (browserActionsReady() && coordinator.isActiveTabFullscreen()) {
+                    try {
+                        coordinator.exitActiveFullscreen()
+                    } catch (_: Exception) {
+                        syncFullscreenPresentation(forceFullscreen = false)
+                    }
+                }
+            },
         )
         val darkUi = isResolvedDarkUi(composeThemeMode)
         val tokens = com.flowlynx.browser.workspaces.WorkspaceTheme.deriveTonalTokens(
@@ -1333,6 +1355,298 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 putExtra(Intent.EXTRA_TEXT, validated)
             }
             startActivity(Intent.createChooser(intent, getString(R.string.context_menu_share_chooser)))
+        }
+    }
+
+    private var activeWebPromptDialog: androidx.appcompat.app.AlertDialog? = null
+    private var activeWebPromptDismissAction: (() -> Unit)? = null
+
+    private fun dismissActiveWebPromptDialog() {
+        val dismissAction = activeWebPromptDismissAction
+        activeWebPromptDismissAction = null
+        val dialog = activeWebPromptDialog
+        activeWebPromptDialog = null
+        runCatching { dialog?.dismiss() }
+        runCatching { dismissAction?.invoke() }
+    }
+
+    private fun createWebPromptHost(): FlowlynxApp.WebPromptHost = object : FlowlynxApp.WebPromptHost {
+        override fun onSharePrompt(
+            prompt: GeckoSession.PromptDelegate.SharePrompt,
+        ): org.mozilla.geckoview.GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val result = org.mozilla.geckoview.GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+            val resolved = java.util.concurrent.atomic.AtomicBoolean(false)
+            fun finish(code: Int) {
+                if (resolved.compareAndSet(false, true)) {
+                    result.complete(prompt.confirm(code))
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || !::coordinator.isInitialized || !coordinator.ownsUi(this@MainActivity)) {
+                    finish(GeckoSession.PromptDelegate.SharePrompt.Result.ABORT)
+                    return@runOnUiThread
+                }
+                val payload = com.flowlynx.browser.prompts.WebPromptPolicy.buildSharePayload(
+                    rawTitle = prompt.title,
+                    rawText = prompt.text,
+                    rawUri = prompt.uri,
+                )
+                if (payload == null) {
+                    finish(GeckoSession.PromptDelegate.SharePrompt.Result.FAILURE)
+                    return@runOnUiThread
+                }
+                val launched = runCatching {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, payload.textBody)
+                        if (payload.subject != null) {
+                            putExtra(Intent.EXTRA_SUBJECT, payload.subject)
+                        }
+                    }
+                    startActivity(Intent.createChooser(intent, getString(R.string.context_menu_share_chooser)))
+                    true
+                }.getOrDefault(false)
+                finish(
+                    if (launched) GeckoSession.PromptDelegate.SharePrompt.Result.SUCCESS
+                    else GeckoSession.PromptDelegate.SharePrompt.Result.FAILURE,
+                )
+            }
+            return result
+        }
+
+        private fun showManagedPromptDialog(
+            prompt: GeckoSession.PromptDelegate.BasePrompt,
+            result: org.mozilla.geckoview.GeckoResult<GeckoSession.PromptDelegate.PromptResponse>,
+            resolved: java.util.concurrent.atomic.AtomicBoolean,
+            buildDialog: (completeOnce: (GeckoSession.PromptDelegate.PromptResponse) -> Unit) -> androidx.appcompat.app.AlertDialog,
+        ) {
+            fun completeOnce(response: GeckoSession.PromptDelegate.PromptResponse) {
+                if (resolved.compareAndSet(false, true)) {
+                    activeWebPromptDismissAction = null
+                    result.complete(response)
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || !::coordinator.isInitialized || !coordinator.ownsUi(this@MainActivity)) {
+                    completeOnce(prompt.dismiss())
+                    return@runOnUiThread
+                }
+                dismissActiveWebPromptDialog()
+                val dialog = buildDialog(::completeOnce)
+                dialog.setOnDismissListener {
+                    if (activeWebPromptDialog === dialog) {
+                        activeWebPromptDialog = null
+                    }
+                    completeOnce(prompt.dismiss())
+                }
+                activeWebPromptDialog = dialog
+                activeWebPromptDismissAction = { completeOnce(prompt.dismiss()) }
+                prompt.setDelegate(object : GeckoSession.PromptDelegate.PromptInstanceDelegate {
+                    override fun onPromptDismiss(p: GeckoSession.PromptDelegate.BasePrompt) {
+                        runOnUiThread {
+                            if (activeWebPromptDialog === dialog) {
+                                activeWebPromptDialog = null
+                            }
+                            runCatching { dialog.dismiss() }
+                            completeOnce(prompt.dismiss())
+                        }
+                    }
+                })
+                runCatching { dialog.show() }.onFailure {
+                    if (activeWebPromptDialog === dialog) activeWebPromptDialog = null
+                    completeOnce(prompt.dismiss())
+                }
+            }
+        }
+
+        override fun onAlertPrompt(
+            prompt: GeckoSession.PromptDelegate.AlertPrompt,
+        ): org.mozilla.geckoview.GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val result = org.mozilla.geckoview.GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+            val resolved = java.util.concurrent.atomic.AtomicBoolean(false)
+            showManagedPromptDialog(prompt, result, resolved) { completeOnce ->
+                val title = com.flowlynx.browser.prompts.WebPromptPolicy.sanitizeSingleLine(prompt.title)
+                    ?: getString(R.string.web_prompt_site_says)
+                val message = com.flowlynx.browser.prompts.WebPromptPolicy.sanitizeMultiline(prompt.message).orEmpty()
+                com.google.android.material.dialog.MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle(title)
+                    .setMessage(message)
+                    .setPositiveButton(R.string.web_prompt_ok) { _, _ ->
+                        completeOnce(prompt.dismiss())
+                    }
+                    .create()
+            }
+            return result
+        }
+
+        override fun onButtonPrompt(
+            prompt: GeckoSession.PromptDelegate.ButtonPrompt,
+        ): org.mozilla.geckoview.GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val result = org.mozilla.geckoview.GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+            val resolved = java.util.concurrent.atomic.AtomicBoolean(false)
+            showManagedPromptDialog(prompt, result, resolved) { completeOnce ->
+                val title = com.flowlynx.browser.prompts.WebPromptPolicy.sanitizeSingleLine(prompt.title)
+                    ?: getString(R.string.web_prompt_site_says)
+                val message = com.flowlynx.browser.prompts.WebPromptPolicy.sanitizeMultiline(prompt.message).orEmpty()
+                com.google.android.material.dialog.MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle(title)
+                    .setMessage(message)
+                    .setPositiveButton(R.string.web_prompt_ok) { _, _ ->
+                        completeOnce(prompt.confirm(GeckoSession.PromptDelegate.ButtonPrompt.Type.POSITIVE))
+                    }
+                    .setNegativeButton(R.string.web_prompt_cancel) { _, _ ->
+                        completeOnce(prompt.confirm(GeckoSession.PromptDelegate.ButtonPrompt.Type.NEGATIVE))
+                    }
+                    .create()
+            }
+            return result
+        }
+
+        override fun onTextPrompt(
+            prompt: GeckoSession.PromptDelegate.TextPrompt,
+        ): org.mozilla.geckoview.GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val result = org.mozilla.geckoview.GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+            val resolved = java.util.concurrent.atomic.AtomicBoolean(false)
+            showManagedPromptDialog(prompt, result, resolved) { completeOnce ->
+                val title = com.flowlynx.browser.prompts.WebPromptPolicy.sanitizeSingleLine(prompt.title)
+                    ?: getString(R.string.web_prompt_site_says)
+                val message = com.flowlynx.browser.prompts.WebPromptPolicy.sanitizeMultiline(prompt.message)
+                val density = resources.displayMetrics.density
+                val container = android.widget.FrameLayout(this@MainActivity).apply {
+                    val padH = (24f * density).toInt()
+                    val padV = (8f * density).toInt()
+                    setPadding(padH, padV, padH, padV)
+                }
+                val input = android.widget.EditText(this@MainActivity).apply {
+                    setText(prompt.defaultValue.orEmpty())
+                    setSelection(text.length)
+                    isSingleLine = true
+                }
+                container.addView(
+                    input,
+                    android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+                com.google.android.material.dialog.MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle(title)
+                    .apply { if (!message.isNullOrEmpty()) setMessage(message) }
+                    .setView(container)
+                    .setPositiveButton(R.string.web_prompt_ok) { _, _ ->
+                        completeOnce(prompt.confirm(input.text?.toString().orEmpty()))
+                    }
+                    .setNegativeButton(R.string.web_prompt_cancel) { _, _ ->
+                        completeOnce(prompt.dismiss())
+                    }
+                    .create()
+            }
+            return result
+        }
+
+        override fun onChoicePrompt(
+            prompt: GeckoSession.PromptDelegate.ChoicePrompt,
+        ): org.mozilla.geckoview.GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val result = org.mozilla.geckoview.GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+            val resolved = java.util.concurrent.atomic.AtomicBoolean(false)
+            fun toEntry(choice: GeckoSession.PromptDelegate.ChoicePrompt.Choice): com.flowlynx.browser.prompts.WebPromptPolicy.ChoiceEntry =
+                com.flowlynx.browser.prompts.WebPromptPolicy.ChoiceEntry(
+                    id = choice.id.orEmpty(),
+                    label = choice.label.orEmpty(),
+                    selected = choice.selected,
+                    disabled = choice.disabled,
+                    separator = choice.separator,
+                    isGroupHeader = !choice.items.isNullOrEmpty(),
+                    children = choice.items?.map(::toEntry).orEmpty(),
+                )
+            val flat = com.flowlynx.browser.prompts.WebPromptPolicy.flattenChoices(
+                prompt.choices?.map(::toEntry).orEmpty(),
+            )
+            if (flat.isEmpty()) {
+                result.complete(prompt.dismiss())
+                return result
+            }
+            showManagedPromptDialog(prompt, result, resolved) { completeOnce ->
+                val title = com.flowlynx.browser.prompts.WebPromptPolicy.sanitizeSingleLine(prompt.title)
+                    ?: com.flowlynx.browser.prompts.WebPromptPolicy.sanitizeSingleLine(prompt.message)
+                val labels = flat.map { it.label }.toTypedArray()
+                val builder = com.google.android.material.dialog.MaterialAlertDialogBuilder(this@MainActivity)
+                if (!title.isNullOrEmpty()) builder.setTitle(title)
+                if (prompt.type == GeckoSession.PromptDelegate.ChoicePrompt.Type.MULTIPLE) {
+                    val checked = BooleanArray(flat.size) { flat[it].selected }
+                    builder
+                        .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                            if (which in flat.indices && !flat[which].disabled) {
+                                checked[which] = isChecked
+                            }
+                        }
+                        .setPositiveButton(R.string.web_prompt_ok) { _, _ ->
+                            val selectedIds = flat.indices
+                                .filter { checked[it] && !flat[it].disabled }
+                                .map { flat[it].id }
+                                .toTypedArray()
+                            completeOnce(prompt.confirm(selectedIds))
+                        }
+                        .setNegativeButton(R.string.web_prompt_cancel) { _, _ ->
+                            completeOnce(prompt.dismiss())
+                        }
+                } else {
+                    val initialChecked = flat.indexOfFirst { it.selected }
+                    builder
+                        .setSingleChoiceItems(labels, initialChecked) { dialog, which ->
+                            val picked = flat.getOrNull(which)
+                            if (picked != null && !picked.disabled) {
+                                completeOnce(prompt.confirm(picked.id))
+                                dialog.dismiss()
+                            }
+                        }
+                        .setNegativeButton(R.string.web_prompt_cancel) { _, _ ->
+                            completeOnce(prompt.dismiss())
+                        }
+                }
+                builder.create()
+            }
+            return result
+        }
+
+        override fun onBeforeUnloadPrompt(
+            prompt: GeckoSession.PromptDelegate.BeforeUnloadPrompt,
+        ): org.mozilla.geckoview.GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val result = org.mozilla.geckoview.GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+            val resolved = java.util.concurrent.atomic.AtomicBoolean(false)
+            showManagedPromptDialog(prompt, result, resolved) { completeOnce ->
+                com.google.android.material.dialog.MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle(R.string.web_prompt_leave_title)
+                    .setMessage(R.string.web_prompt_leave_body)
+                    .setPositiveButton(R.string.web_prompt_leave_action) { _, _ ->
+                        completeOnce(prompt.confirm(org.mozilla.geckoview.AllowOrDeny.ALLOW))
+                    }
+                    .setNegativeButton(R.string.web_prompt_stay_action) { _, _ ->
+                        completeOnce(prompt.confirm(org.mozilla.geckoview.AllowOrDeny.DENY))
+                    }
+                    .create()
+            }
+            return result
+        }
+
+        override fun onRepostConfirmPrompt(
+            prompt: GeckoSession.PromptDelegate.RepostConfirmPrompt,
+        ): org.mozilla.geckoview.GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val result = org.mozilla.geckoview.GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+            val resolved = java.util.concurrent.atomic.AtomicBoolean(false)
+            showManagedPromptDialog(prompt, result, resolved) { completeOnce ->
+                com.google.android.material.dialog.MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle(R.string.web_prompt_repost_title)
+                    .setMessage(R.string.web_prompt_repost_body)
+                    .setPositiveButton(R.string.web_prompt_repost_action) { _, _ ->
+                        completeOnce(prompt.confirm(org.mozilla.geckoview.AllowOrDeny.ALLOW))
+                    }
+                    .setNegativeButton(R.string.web_prompt_cancel) { _, _ ->
+                        completeOnce(prompt.confirm(org.mozilla.geckoview.AllowOrDeny.DENY))
+                    }
+                    .create()
+            }
+            return result
         }
     }
 
@@ -3370,6 +3684,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         coordinator.permissionPrompter = { request, respond ->
             showSitePermissionPrompt(request, respond)
         }
+        coordinator.webPromptHost = createWebPromptHost()
         // Spec 4.3: install the bounded RAM-only preview budget before any
         // capture can run; capture stays disabled until this is configured.
         try {
@@ -4632,6 +4947,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         runCatching { permissionDialog?.dismiss() }
         permissionDialog = null
         permissionDialogRequest = null
+        dismissActiveWebPromptDialog()
         try {
             certDialog?.dismiss()
         } catch (_: Exception) {

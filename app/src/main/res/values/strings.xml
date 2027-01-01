@@ -394,4 +394,16 @@
     <string name="fast_setup_notifications_allow">Allow</string>
     <string name="fast_setup_notifications_allowed">Allowed</string>
     <string name="private_workspaces_closed_notice">Closed all private workspaces</string>
+
+    <!-- v1.5.4 Web prompts (Web Share API & core JS/HTML prompts) -->
+    <string name="web_prompt_ok">OK</string>
+    <string name="web_prompt_cancel">Cancel</string>
+    <string name="web_prompt_site_says">This page says</string>
+    <string name="web_prompt_leave_title">Leave this page?</string>
+    <string name="web_prompt_leave_body">Changes you made may not be saved.</string>
+    <string name="web_prompt_leave_action">Leave</string>
+    <string name="web_prompt_stay_action">Stay</string>
+    <string name="web_prompt_repost_title">Resend form data?</string>
+    <string name="web_prompt_repost_body">Reloading this page will resend information you previously submitted.</string>
+    <string name="web_prompt_repost_action">Resend</string>
 </resources>
