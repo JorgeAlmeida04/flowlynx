@@ -48,6 +48,8 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         val HANDLE_HEIGHT = floatPreferencesKey("compact_handle_height")
         val AUTO_MORPH_BUBBLE = booleanPreferencesKey("auto_morph_bubble")
         val BUBBLE_MAGNETIC_SNAP = booleanPreferencesKey("bubble_magnetic_snap")
+        val BUBBLE_SCROLL_UP_REVEAL = booleanPreferencesKey("bubble_scroll_up_reveal")
+        val BUBBLE_ALPHA = floatPreferencesKey("bubble_idle_alpha")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val EXTRA_EXPRESSIVE_RADII = booleanPreferencesKey("extra_expressive_radii")
         val WIDE_TAB_LAYOUT_MODE = stringPreferencesKey("wide_tab_layout_mode")
@@ -133,6 +135,10 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
         const val DEFAULT_AUTO_MORPH_BUBBLE = true
         const val DEFAULT_BUBBLE_MAGNETIC_SNAP = true
+        const val DEFAULT_BUBBLE_SCROLL_UP_REVEAL = false
+        const val DEFAULT_BUBBLE_ALPHA = 0.62f
+        const val MIN_BUBBLE_ALPHA = 0.30f
+        const val MAX_BUBBLE_ALPHA = 1.0f
         const val THEME_MODE_SYSTEM = "system"
         const val THEME_MODE_LIGHT = "light"
         const val THEME_MODE_DARK = "dark"
@@ -142,6 +148,15 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         fun sanitizeHandleHeight(value: Float): Float = if (value.isFinite()) value.coerceIn(0f, 1f) else 0.6f
         fun resolveAutoMorphBubble(stored: Boolean?): Boolean = stored ?: DEFAULT_AUTO_MORPH_BUBBLE
         fun resolveBubbleMagneticSnap(stored: Boolean?): Boolean = stored ?: DEFAULT_BUBBLE_MAGNETIC_SNAP
+        fun resolveBubbleScrollUpReveal(stored: Boolean?): Boolean = stored ?: DEFAULT_BUBBLE_SCROLL_UP_REVEAL
+        fun sanitizeBubbleAlpha(raw: Float?): Float {
+            if (raw == null || !raw.isFinite()) return DEFAULT_BUBBLE_ALPHA
+            val clamped = raw.coerceIn(MIN_BUBBLE_ALPHA, MAX_BUBBLE_ALPHA)
+            return kotlin.math.round(clamped * 100f) / 100f
+        }
+        fun resolveBubbleAlpha(stored: Float?): Float = sanitizeBubbleAlpha(stored)
+        fun formatBubbleAlphaPercent(alpha: Float): String =
+            "${kotlin.math.round(sanitizeBubbleAlpha(alpha) * 100f).toInt()}%"
 
         /** Sanitize theme mode token (`system`, `light`, `dark`); unknown/blank -> `system`. */
         fun sanitizeThemeMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
@@ -457,6 +472,12 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
     val bubbleMagneticSnap: Flow<Boolean> =
         dataStore.data.map { resolveBubbleMagneticSnap(it[BUBBLE_MAGNETIC_SNAP]) }
 
+    val bubbleScrollUpReveal: Flow<Boolean> =
+        dataStore.data.map { resolveBubbleScrollUpReveal(it[BUBBLE_SCROLL_UP_REVEAL]) }
+
+    val bubbleAlpha: Flow<Float> =
+        dataStore.data.map { resolveBubbleAlpha(it[BUBBLE_ALPHA]) }
+
     val themeMode: Flow<String> =
         dataStore.data.map { resolveThemeMode(it[THEME_MODE]) }
 
@@ -475,6 +496,8 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         val handleHeight: Float,
         val autoMorphBubble: Boolean,
         val bubbleMagneticSnap: Boolean,
+        val bubbleScrollUpReveal: Boolean,
+        val bubbleAlpha: Float,
         val themeMode: String,
         val extraExpressiveRadii: Boolean,
         val wideTabLayoutMode: String,
@@ -488,6 +511,8 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
             handleHeight = sanitizeHandleHeight(prefs[HANDLE_HEIGHT] ?: 0.6f),
             autoMorphBubble = resolveAutoMorphBubble(prefs[AUTO_MORPH_BUBBLE]),
             bubbleMagneticSnap = resolveBubbleMagneticSnap(prefs[BUBBLE_MAGNETIC_SNAP]),
+            bubbleScrollUpReveal = resolveBubbleScrollUpReveal(prefs[BUBBLE_SCROLL_UP_REVEAL]),
+            bubbleAlpha = resolveBubbleAlpha(prefs[BUBBLE_ALPHA]),
             themeMode = resolveThemeMode(prefs[THEME_MODE]),
             extraExpressiveRadii = resolveExtraExpressiveRadii(prefs[EXTRA_EXPRESSIVE_RADII]),
             wideTabLayoutMode = resolveWideTabLayoutMode(prefs[WIDE_TAB_LAYOUT_MODE]),
@@ -517,6 +542,14 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setBubbleMagneticSnap(enabled: Boolean) = editPreferences {
         it[BUBBLE_MAGNETIC_SNAP] = enabled
+    }
+
+    suspend fun setBubbleScrollUpReveal(enabled: Boolean) = editPreferences {
+        it[BUBBLE_SCROLL_UP_REVEAL] = enabled
+    }
+
+    suspend fun setBubbleAlpha(alpha: Float) = editPreferences {
+        it[BUBBLE_ALPHA] = sanitizeBubbleAlpha(alpha)
     }
 
     suspend fun setThemeMode(mode: String) = editPreferences {

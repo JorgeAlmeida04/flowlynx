@@ -95,6 +95,7 @@ class HistorySheet : BottomSheetDialogFragment() {
     var onEntrySelected: (Int) -> Unit = {}
     var onOpenGlobalUrl: (String, Boolean) -> Unit = { _, _ -> }
     var onDeleteGlobalEntry: (String) -> Unit = {}
+    var onBackClicked: (() -> Unit)? = null
     var onDismissed: () -> Unit = {}
     var onClearHistory: (() -> Unit)? = null
     var workspaceTheme: String = WorkspaceTheme.THEME_SYSTEM
@@ -250,13 +251,20 @@ class HistorySheet : BottomSheetDialogFragment() {
                     color = MaterialTheme.colorScheme.surface,
                 ) {
                     SafeChromeOverlay(preferRight = false, avoidIme = false) {
+                        androidx.activity.compose.BackHandler(enabled = onBackClicked != null) {
+                            onBackClicked?.invoke()
+                            dismissAllowingStateLoss()
+                        }
                         ExpressivePanelEntry(Modifier.fillMaxSize()) {
                             HistoryPanelContent(
                                 snapshot = snapshot,
                                 globalEntries = globalEntriesState,
                                 initialTab = if (isPrivateWorkspace) InitialTab.THIS_TAB else initialTab,
                                 isPrivate = isPrivateWorkspace,
-                                onBack = { dismissAllowingStateLoss() },
+                                onBack = {
+                                    onBackClicked?.invoke()
+                                    dismissAllowingStateLoss()
+                                },
                                 onSelectEntry = { index ->
                                     dismissAllowingStateLoss()
                                     try {

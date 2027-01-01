@@ -311,4 +311,51 @@ class CompactChromeTest {
         assertFalse(BubbleGeometry.isVerticalShortVideoUrl(null))
         assertTrue(BubbleGeometry.SHORTS_TUCK_WIDTH_DP < BubbleGeometry.BUBBLE_SIZE_DP / 2f)
     }
+
+    @Test fun scrollUpRevealIsOffByDefaultAndRevealsWhenEnabled() {
+        val state = CompactChromeState()
+        assertFalse(state.scrollUpRevealEnabled)
+        state.scroll(0, 2f, false)
+        state.scroll(120, 2f, false)
+        assertTrue(state.hidden)
+        // Default OFF: scrolling upward keeps bubble collapsed.
+        state.scroll(0, 2f, false)
+        assertTrue(state.hidden)
+
+        // Opt-in ON: scrolling upward past 36dp reveals the bar cleanly.
+        state.scrollUpRevealEnabled = true
+        state.scroll(200, 2f, false)
+        state.scroll(150, 2f, false) // 25dp upward -> still hidden
+        assertTrue(state.hidden)
+        state.scroll(120, 2f, false) // 40dp total upward -> revealed!
+        assertFalse(state.hidden)
+    }
+
+    @Test fun bubbleOpacitySanitizesWithinSafetyFloorAndPersists() = kotlinx.coroutines.runBlocking {
+        assertEquals(0.30f, com.flowlynx.browser.storage.AppPreferences.sanitizeBubbleAlpha(0f), 0.001f)
+        assertEquals(0.30f, com.flowlynx.browser.storage.AppPreferences.sanitizeBubbleAlpha(-0.5f), 0.001f)
+        assertEquals(1.0f, com.flowlynx.browser.storage.AppPreferences.sanitizeBubbleAlpha(1.8f), 0.001f)
+        assertEquals(0.62f, com.flowlynx.browser.storage.AppPreferences.sanitizeBubbleAlpha(Float.NaN), 0.001f)
+        assertEquals("75%", com.flowlynx.browser.storage.AppPreferences.formatBubbleAlphaPercent(0.75f))
+        assertEquals(1.0f, BubbleGeometry.resolvedBubbleContainerAlpha(1.0f), 0.001f)
+        assertEquals(BubbleGeometry.BUBBLE_CONTAINER_ALPHA, BubbleGeometry.resolvedBubbleContainerAlpha(0.62f), 0.001f)
+
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
+        val dir = java.nio.file.Files.createTempDirectory("bubble-opacity-prefs").toFile()
+        try {
+            val store = androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope = scope) {
+                java.io.File(dir, "test.preferences_pb")
+            }
+            val preferences = com.flowlynx.browser.storage.AppPreferences(store)
+            assertFalse(preferences.bubbleScrollUpReveal.first())
+            assertEquals(0.62f, preferences.bubbleAlpha.first(), 0.001f)
+            preferences.setBubbleScrollUpReveal(true)
+            preferences.setBubbleAlpha(0.85f)
+            assertTrue(preferences.bubbleScrollUpReveal.first())
+            assertEquals(0.85f, preferences.bubbleAlpha.first(), 0.001f)
+        } finally {
+            scope.cancel()
+            dir.deleteRecursively()
+        }
+    }
 }

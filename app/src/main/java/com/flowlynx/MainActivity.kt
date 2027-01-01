@@ -1051,6 +1051,32 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     private var pageMenuSidebarWidthDp by mutableFloatStateOf(AppPreferences.DEFAULT_ZEN_SIDEBAR_WIDTH_DP)
     private var pageMenuContentState by mutableStateOf<(@androidx.compose.runtime.Composable () -> Unit)?>(null)
     private var pageMenuOnDismissed: (() -> Unit)? = null
+    private var pageMenuParkedForSubpanel: Boolean = false
+    private var pageMenuRestoreAction: (() -> Unit)? = null
+
+    private fun parkPageMenuForSubpanel(restoreAction: () -> Unit) {
+        pageMenuParkedForSubpanel = true
+        pageMenuRestoreAction = restoreAction
+    }
+
+    private fun resolveParkedPageMenuOnSubpanelExit(returnToMenu: Boolean) {
+        val wasParked = pageMenuParkedForSubpanel
+        val restore = pageMenuRestoreAction
+        pageMenuParkedForSubpanel = false
+        pageMenuRestoreAction = null
+        if (!wasParked) return
+        if (returnToMenu && browserActionsReady() && !isFinishing && !isDestroyed) {
+            if (pageMenuVisible && pageMenuOverlayView?.visibility == View.VISIBLE) {
+                restore?.invoke()
+                pageMenuOverlayView?.bringToFront()
+                syncModalAccessibilityIsolation()
+            } else {
+                showOverflowMenu()
+            }
+        } else {
+            dismissPageMenuOverlayImmediate()
+        }
+    }
 
     private fun resolvePageMenuChromeContext(): com.flowlynx.browser.menu.ScopedMenus.PageMenuChromeContext = when {
         !isWideLayout() -> com.flowlynx.browser.menu.ScopedMenus.PageMenuChromeContext.COMPACT_BOTTOM_PILL
@@ -1136,6 +1162,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     }
 
     private fun dismissPageMenuOverlayImmediate(invokeDismissed: Boolean = true) {
+        pageMenuParkedForSubpanel = false
+        pageMenuRestoreAction = null
         val wasVisible = pageMenuVisible || pageMenuOverlayView?.visibility == View.VISIBLE
         val callback = pageMenuOnDismissed
         pageMenuOnDismissed = null
@@ -2735,7 +2763,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         downloadsPanelState = coordinator.getDownloadsPanelState(isPrivate)
     }
 
-    private fun showDownloadsSheet() {
+    private fun showDownloadsSheet(returnToPageMenu: Boolean = false) {
         if (!browserActionsReady()) return
         val workspace = runCatching { coordinator.activeWorkspace() }.getOrNull() ?: return
         val isPrivate = workspace.isPrivate
@@ -2747,22 +2775,33 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             }
         }
         coordinator.setDownloadsPanelVisible(true)
+        var returningToMenu = false
         val sheet = com.flowlynx.browser.menu.BrowserSurfaceSheet(
             theme = workspace.theme,
             private = isPrivate,
             onDismissed = {
                 if (::coordinator.isInitialized) coordinator.setDownloadsPanelVisible(false)
-                focusHistoryInvoker()
+                if (returnToPageMenu) {
+                    resolveParkedPageMenuOnSubpanelExit(returningToMenu)
+                }
+                if (!returningToMenu) focusHistoryInvoker()
             },
             fullHeight = true,
             scrollable = false,
             themeMode = composeThemeMode,
             extraExpressiveRadii = composeExtraExpressiveRadii,
         ) {
+            androidx.activity.compose.BackHandler(enabled = returnToPageMenu) {
+                returningToMenu = true
+                visibleSheet()?.dismissAllowingStateLoss()
+            }
             com.flowlynx.browser.downloads.DownloadsPanelContent(
                 state = downloadsPanelState,
                 isPrivate = isPrivate,
-                onBack = { visibleSheet()?.dismissAllowingStateLoss() },
+                onBack = {
+                    if (returnToPageMenu) returningToMenu = true
+                    visibleSheet()?.dismissAllowingStateLoss()
+                },
                 onOpen = { item -> openDownloadedItem(item) },
                 onShare = { item -> shareDownloadedItem(item) },
                 onCancel = { item ->
@@ -3618,28 +3657,41 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         return root
     }
 
-    private fun ensureRecoveryStatusView(): android.widget.TextView? {
-        recoveryStatus?.let { return it }
-        val mainCol = findViewById<android.widget.LinearLayout>(R.id.main_column) ?: return null
-        val density = resources.displayMetrics.density.coerceAtLeast(1f)
-        val pad = (8f * density).roundToInt()
-        val tv = android.widget.TextView(this).apply {
+    private var restoringOverlayView: ComposeView? = null
+    private var restoringOverlayVisible by mutableStateOf(false)
+    private var restoringOverlayText by mutableStateOf("")
+    private var restoringOverlayPreview by mutableStateOf<android.graphics.Bitmap?>(null)
+    private var composeAppIconVariant by mutableStateOf(com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_VARIANT)
+    private var composeAppIconDark by mutableStateOf(com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_DARK)
+
+    private fun ensureRestoringOverlayView(): ComposeView? {
+        restoringOverlayView?.let { return it }
+        val viewport = findViewById<android.widget.FrameLayout>(R.id.content_viewport) ?: return null
+        val overlay = ComposeView(this).apply {
             id = R.id.recovery_status
             visibility = View.GONE
-            setPadding(pad, pad, pad, pad)
-            textSize = 13f
-            contentDescription = runCatching { getString(R.string.recovery_restoring) }.getOrDefault("")
+            isSaveEnabled = false
+            isSaveFromParentEnabled = false
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setBrowserContent {
+                com.flowlynx.browser.recovery.RestoringPageOverlay(
+                    visible = restoringOverlayVisible,
+                    statusText = restoringOverlayText,
+                    previewBitmap = restoringOverlayPreview,
+                    appIconVariant = composeAppIconVariant,
+                    appIconDark = composeAppIconDark,
+                )
+            }
         }
-        mainCol.addView(
-            tv,
-            0,
-            android.widget.LinearLayout.LayoutParams(
+        viewport.addView(
+            overlay,
+            android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
-        recoveryStatus = tv
-        return tv
+        restoringOverlayView = overlay
+        return overlay
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -3846,6 +3898,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     }
                     toolbarFragment.configureAutoMorphBubble(snap.autoMorphBubble)
                     toolbarFragment.configureBubbleMagneticSnap(snap.bubbleMagneticSnap)
+                    toolbarFragment.configureBubbleScrollUpReveal(snap.bubbleScrollUpReveal)
+                    toolbarFragment.configureBubbleAlpha(snap.bubbleAlpha)
                     val appearanceChanged =
                         composeThemeMode != snap.themeMode ||
                             composeExtraExpressiveRadii != snap.extraExpressiveRadii
@@ -5235,7 +5289,11 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 val scaled = try { android.graphics.Bitmap.createScaledBitmap(pixels, w, h, true) }
                     catch (_: Throwable) { pixels.recycle(); return@result }
                 if (scaled !== pixels) pixels.recycle()
-                if (!TabPreviewCache.putOnDeactivate(tab.id, scaled, workspace.isPrivate || tab.isPrivate)) scaled.recycle()
+                if (!TabPreviewCache.putOnDeactivate(tab.id, scaled, workspace.isPrivate || tab.isPrivate)) {
+                    scaled.recycle()
+                } else {
+                    tabOverviewOverlay?.updateHeroBitmap(tab.id, scaled)
+                }
             } finally {
                 TabPreviewCache.captureRequests.complete(tab.id, request)
                 completed()
@@ -6218,12 +6276,28 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             if (!::coordinator.isInitialized || !coordinator.ownsUi(this)) return@runOnUiThread
             val text = coordinator.currentRecoveryLoadingText()
             if (text.isNullOrEmpty()) {
-                recoveryStatus?.visibility = android.view.View.GONE
+                restoringOverlayVisible = false
+                restoringOverlayPreview = null
+                restoringOverlayView?.postDelayed({
+                    if (!restoringOverlayVisible) {
+                        restoringOverlayView?.visibility = View.GONE
+                    }
+                }, 200L)
             } else {
-                val view = ensureRecoveryStatusView() ?: return@runOnUiThread
-                view.text = text
-                view.contentDescription = text
-                view.visibility = android.view.View.VISIBLE
+                val overlay = ensureRestoringOverlayView() ?: return@runOnUiThread
+                val activeTab = runCatching { coordinator.activeTabOrNull() }.getOrNull()
+                val wsPrivate = runCatching { coordinator.activeWorkspace().isPrivate }.getOrDefault(false)
+                val preview = if (activeTab != null && !activeTab.isPrivate && !wsPrivate) {
+                    TabPreviewCache.get(activeTab.id)?.takeUnless { it.isRecycled }
+                } else {
+                    null
+                }
+                restoringOverlayText = text
+                restoringOverlayPreview = preview
+                restoringOverlayVisible = true
+                overlay.contentDescription = text
+                overlay.visibility = View.VISIBLE
+                overlay.bringToFront()
             }
         }
     }
@@ -6526,7 +6600,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
      * to Ask; Block/Reset revocation stops active access via
      * [FlowlynxApp.setSitePermission]. Cancel changes nothing.
      */
-    private fun showSiteSettings() {
+    private fun showSiteSettings(returnToPageMenu: Boolean = false) {
         if (siteSettingsDialogShown) return
         var requestEpoch = supersedeSheetRequests()
         val tab = try {
@@ -6589,16 +6663,24 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             }
             val pending = initial.toMutableMap()
             lateinit var sheet: BrowserSurfaceSheet
+            var returningToMenu = false
             fun sheetActive(): Boolean = ownsSite() && visibleSheet() === sheet && sheet.dialog?.isShowing == true
             sheet = createSurfaceSheet(
                 theme = workspace.theme,
                 isPrivate = isPrivate,
                 onDismissed = {
                     siteSettingsDialogShown = false
-                    focusHistoryInvoker()
+                    if (returnToPageMenu) {
+                        resolveParkedPageMenuOnSubpanelExit(returningToMenu)
+                    }
+                    if (!returningToMenu) focusHistoryInvoker()
                 },
                 fullHeight = false,
             ) {
+                androidx.activity.compose.BackHandler(enabled = returnToPageMenu) {
+                    returningToMenu = true
+                    sheet.dismiss()
+                }
                 var states by androidx.compose.runtime.remember {
                     androidx.compose.runtime.mutableStateOf<Map<SitePermissions.Capability, SitePermissions.Decision?>>(pending.toMap())
                 }
@@ -6610,7 +6692,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                         ExpressivePanelHeader(
                             title = getString(R.string.site_settings_title),
                             isPrivate = isPrivate,
-                            onBack = { sheet.dismiss() },
+                            onBack = {
+                                if (returnToPageMenu) returningToMenu = true
+                                sheet.dismiss()
+                            },
                             backContentDescription = "Back",
                         )
                         SiteSettingsRow(
@@ -6642,10 +6727,14 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 showSingleSheet(
                     sheet,
                     "BrowserSurfaceSheet",
-                    onAbandoned = { siteSettingsDialogShown = false },
+                    onAbandoned = {
+                        siteSettingsDialogShown = false
+                        if (returnToPageMenu) resolveParkedPageMenuOnSubpanelExit(returnToMenu = false)
+                    },
                 )
             } else {
                 siteSettingsDialogShown = false
+                if (returnToPageMenu) resolveParkedPageMenuOnSubpanelExit(returnToMenu = false)
             }
         }
     }
@@ -6703,7 +6792,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         showHistorySheet(com.flowlynx.browser.toolbar.ChromeFocusTarget.FORWARD)
     }
 
-    private fun showHistorySheet(invoker: com.flowlynx.browser.toolbar.ChromeFocusTarget) {
+    private fun showHistorySheet(
+        invoker: com.flowlynx.browser.toolbar.ChromeFocusTarget,
+        returnToPageMenu: Boolean = false,
+    ) {
         // Record the invoker before anything fallible: every exit path below
         // must return focus to the control that opened the sheet.
         historyInvoker = invoker
@@ -6734,6 +6826,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 invoker == com.flowlynx.browser.toolbar.ChromeFocusTarget.FORWARD -> HistorySheet.InitialTab.THIS_TAB
             else -> HistorySheet.InitialTab.ALL_HISTORY
         }
+        var returningToMenu = false
         val sheet = HistorySheet.newInstance(
             snapshot = snapshot,
             workspaceTheme = workspace?.theme ?: com.flowlynx.browser.workspaces.WorkspaceTheme.THEME_SYSTEM,
@@ -6742,7 +6835,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             extraExpressiveRadii = composeExtraExpressiveRadii,
             initialTab = initialTab,
         ).apply {
+            onBackClicked = {
+                if (returnToPageMenu) returningToMenu = true
+            }
             onClearHistory = {
+                returningToMenu = false
+                if (returnToPageMenu) resolveParkedPageMenuOnSubpanelExit(returnToMenu = false)
                 if (browserActionsReady()) showClearBrowsingDataSettings()
             }
             onEntrySelected = entry@{ index ->
@@ -6789,7 +6887,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             onDeleteGlobalEntry = { id ->
                 coordinator.deleteGlobalHistoryEntry(id)
             }
-            onDismissed = { focusHistoryInvoker() }
+            onDismissed = {
+                if (returnToPageMenu) {
+                    resolveParkedPageMenuOnSubpanelExit(returningToMenu)
+                }
+                if (!returningToMenu) focusHistoryInvoker()
+            }
         }
         if (!isPrivate) {
             lifecycleScope.launch {
@@ -7262,6 +7365,15 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             action()
         }
         lateinit var update: () -> Unit
+        fun openSubpanel(action: () -> Unit) {
+            if (!current()) return
+            parkPageMenuForSubpanel {
+                activeNavigationToken = token
+                refreshDrawerNavigation = update
+                update()
+            }
+            action()
+        }
         activeNavigationToken = token
         syncPageMenuAnchorState()
         showInWindowPageMenu(
@@ -7341,12 +7453,12 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     }
                 },
                 onNewPrivateTab = { command { openNewPrivateTabFromMenu() } },
-                onOpenHistory = { command { showHistorySheet(com.flowlynx.browser.toolbar.ChromeFocusTarget.MENU) } },
-                onOpenDownloads = { command { showDownloadsSheet() } },
-                onOpenExtensions = { command { showExtensionsDialog() } },
+                onOpenHistory = { openSubpanel { showHistorySheet(com.flowlynx.browser.toolbar.ChromeFocusTarget.MENU, returnToPageMenu = true) } },
+                onOpenDownloads = { openSubpanel { showDownloadsSheet(returnToPageMenu = true) } },
+                onOpenExtensions = { openSubpanel { showExtensionsDialog(returnToPageMenu = true) } },
                 onMoveTab = { command { showMoveForActiveTab() } },
-                onOpenSiteSettings = { command { showSiteSettings() } },
-                onOpenSettings = { command { showBrowserSettings() } },
+                onOpenSiteSettings = { openSubpanel { showSiteSettings(returnToPageMenu = true) } },
+                onOpenSettings = { openSubpanel { showBrowserSettings(returnToPageMenu = true) } },
                 onToggleDesktopSite = { next ->
                     if (current() && ownerTabId != null) {
                         if (coordinator.setTabDesktopSiteById(ownerTabId, next)) {
@@ -7389,7 +7501,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         refreshDrawerNavigation = update
     }
 
-    private fun showBrowserSettings(initialRoute: SettingsRoute = SettingsRoute.Root) {
+    private fun showBrowserSettings(
+        initialRoute: SettingsRoute = SettingsRoute.Root,
+        returnToPageMenu: Boolean = false,
+    ) {
         if (!browserActionsReady()) return
         if (toolbarFragment.isExpanded()) toolbarFragment.cancelExpandedInput()
         val workspace = coordinator.activeWorkspace()
@@ -7425,12 +7540,16 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             action()
         }
 
+        var returningToMenu = false
         sheet = createSurfaceSheet(workspace.theme, workspace.isPrivate, onDismissed = {
             if (activeNavigationToken === token) activeNavigationToken = null
             if (!savingTransientState && restoreSettingsRouteOnResume == null) {
                 activeSettingsRouteState = null
             }
-            focusHistoryInvoker()
+            if (returnToPageMenu) {
+                resolveParkedPageMenuOnSubpanelExit(returningToMenu)
+            }
+            if (!returningToMenu) focusHistoryInvoker()
         }) {
             val prefs = coordinator.appPreferences
             val motionEnabled = rememberOverviewMotionEnabled()
@@ -7442,6 +7561,10 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 .collectAsState(initial = AppPreferences.DEFAULT_AUTO_MORPH_BUBBLE)
             val magneticSnap by (prefs?.bubbleMagneticSnap ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_BUBBLE_MAGNETIC_SNAP))
                 .collectAsState(initial = AppPreferences.DEFAULT_BUBBLE_MAGNETIC_SNAP)
+            val scrollUpReveal by (prefs?.bubbleScrollUpReveal ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_BUBBLE_SCROLL_UP_REVEAL))
+                .collectAsState(initial = AppPreferences.DEFAULT_BUBBLE_SCROLL_UP_REVEAL)
+            val bubbleAlpha by (prefs?.bubbleAlpha ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_BUBBLE_ALPHA))
+                .collectAsState(initial = AppPreferences.DEFAULT_BUBBLE_ALPHA)
             val storedSearchTemplate by (prefs?.defaultSearchEngineUrl ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_SEARCH_ENGINE_URL_VALUE))
                 .collectAsState(initial = AppPreferences.DEFAULT_SEARCH_ENGINE_URL_VALUE)
             val storedDesktopDefault by (prefs?.desktopSiteDefault ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_DESKTOP_SITE))
@@ -7483,6 +7606,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 if (parent != null) {
                     route = parent
                 } else {
+                    if (returnToPageMenu) returningToMenu = true
                     activeSettingsRouteState = null
                     restoreSettingsRouteOnResume = null
                     sheet.dismiss()
@@ -7852,6 +7976,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             prefsAvailable = prefs != null,
                             autoMorphBubble = autoMorph,
                             bubbleMagneticSnap = magneticSnap,
+                            bubbleScrollUpReveal = scrollUpReveal,
+                            bubbleAlpha = bubbleAlpha,
                             hapticFeedbackEnabled = storedHapticFeedback,
                             sideRailSummary = sideRailSummary,
                             handleSummary = handleSummary,
@@ -7871,6 +7997,29 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                 lifecycleScope.launch {
                                     try {
                                         prefs?.setBubbleMagneticSnap(checked)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                            onBubbleScrollUpRevealChange = { checked ->
+                                toolbarFragment.configureBubbleScrollUpReveal(checked)
+                                lifecycleScope.launch {
+                                    try {
+                                        prefs?.setBubbleScrollUpReveal(checked)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                            onBubbleAlphaChange = { alpha ->
+                                val safe = AppPreferences.sanitizeBubbleAlpha(alpha)
+                                toolbarFragment.configureBubbleAlpha(safe)
+                                lifecycleScope.launch {
+                                    try {
+                                        prefs?.setBubbleAlpha(safe)
                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                         throw e
                                     } catch (_: Exception) {
@@ -9239,7 +9388,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
      * Hosted in `BrowserSurfaceSheet` via `showSingleSheet` (never stacked;
      * `FLAG_SECURE` + Obsidian-Violet in Private Mode).
      */
-    private fun showExtensionsDialog() {
+    private fun showExtensionsDialog(returnToPageMenu: Boolean = false) {
         supersedeSheetRequests()
         if (extensionDialogShown) return
         val workspace = try {
@@ -9283,6 +9432,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             }
             loadInstalledIcons(installedExts)
             lateinit var sheet: BrowserSurfaceSheet
+            var returningToMenu = false
             fun isCurrentSheet(): Boolean =
                 browserActionsReady() && !isFinishing && !isDestroyed && !savingTransientState &&
                     !supportFragmentManager.isStateSaved && activeNavigationToken === token &&
@@ -9470,15 +9620,25 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                     extensionDialogShown = false
                     refreshExtensionPanel = null
                     if (activeNavigationToken === token) activeNavigationToken = null
-                    focusHistoryInvoker()
+                    if (returnToPageMenu) {
+                        resolveParkedPageMenuOnSubpanelExit(returningToMenu)
+                    }
+                    if (!returningToMenu) focusHistoryInvoker()
                 },
             ) {
+                androidx.activity.compose.BackHandler(enabled = returnToPageMenu) {
+                    returningToMenu = true
+                    sheet.dismiss()
+                }
                 ExtensionsPanel(
                     state = panelState,
                     isPrivate = workspace.isPrivate,
                     installActive = extensionInstallActive,
                     installedIcons = installedIcons,
-                    onBack = { sheet.dismiss() },
+                    onBack = {
+                        if (returnToPageMenu) returningToMenu = true
+                        sheet.dismiss()
+                    },
                     onToggleEnabled = { extId, targetEnabled ->
                         if (isCurrentSheet()) handleToggle(extId, targetEnabled)
                     },
@@ -9552,6 +9712,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 onAbandoned = {
                     extensionDialogShown = false
                     refreshExtensionPanel = null
+                    if (returnToPageMenu) resolveParkedPageMenuOnSubpanelExit(returnToMenu = false)
                 },
             )
         }
@@ -10927,10 +11088,23 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         lifecycleScope.launch {
             if (isFinishing || isDestroyed || supportFragmentManager.isStateSaved) return@launch
             val existingOverlay = tabOverviewOverlay
+            var freshCaptured = false
             if (existingOverlay?.isVisible != true) {
                 val entryRequest = invalidatePendingSheetRequests()
                 val session = geckoView.session
                 val entryWorkspace = coordinator.activeWorkspace().id
+                // Wait briefly (<=80ms) for a fresh GPU frame of the live tab before
+                // opening the overview so Frame 0 never flashes a stale cached preview.
+                if (session != null && ::geckoView.isInitialized && geckoView.session === session) {
+                    val done = kotlinx.coroutines.withTimeoutOrNull(80L) {
+                        kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { cont ->
+                            capturePreviewForSession(session) {
+                                if (cont.isActive) cont.resumeWith(Result.success(true))
+                            }
+                        }
+                    }
+                    freshCaptured = done == true
+                }
                 if (entryRequest != sheetRequestEpoch || !browserActionsReady() ||
                     supportFragmentManager.isStateSaved || coordinator.activeWorkspace().id != entryWorkspace ||
                     geckoView.session !== session
@@ -10943,6 +11117,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                 initialScrubProgress = null,
                 preserveScrub = false,
                 openSearch = openSearch,
+                skipLiveCapture = freshCaptured,
             )
         }
     }
@@ -10953,6 +11128,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         initialScrubProgress: Float? = null,
         preserveScrub: Boolean = false,
         openSearch: Boolean = false,
+        skipLiveCapture: Boolean = false,
     ) {
         if (!browserActionsReady() || isFinishing || isDestroyed) return
         val secureEnforced = try {
@@ -10975,8 +11151,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             runCatching { sheet.dismissNow() }
         }
         // Capture a fresh RAM-only preview of the live foreground tab right as the
-        // Tab Manager opens so active pages (e.g., YouTube) populate their card immediately.
-        if (::geckoView.isInitialized) {
+        // Tab Manager opens (unless openTabsOverview already captured it just now).
+        if (!skipLiveCapture && ::geckoView.isInitialized) {
             geckoView.session?.let { liveSession ->
                 capturePreviewForSession(liveSession)
             }
@@ -10988,9 +11164,16 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         overviewWarmRefreshJob?.cancel()
         overviewWarmRefreshJob = null
         val overlay = ensureTabOverviewOverlay()
+        val freshHeroBitmap = if (skipLiveCapture) {
+            coordinator.activeTabOrNull()?.id?.let { id ->
+                if (!workspace.isPrivate || secureEnforced) TabPreviewCache.get(id)?.takeUnless { it.isRecycled } else null
+            }
+        } else {
+            null
+        }
         overlay.show(
             next = presentation,
-            heroBitmap = null,
+            heroBitmap = freshHeroBitmap,
             initialScrubProgress = initialScrubProgress,
             openSearch = openSearch,
         )

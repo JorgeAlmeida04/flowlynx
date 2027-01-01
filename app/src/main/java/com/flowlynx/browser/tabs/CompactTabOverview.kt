@@ -2,10 +2,13 @@ package com.flowlynx.browser.tabs
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -157,6 +160,8 @@ fun CompactTabOverview(
     var dragProxyTab by remember { mutableStateOf<Tab?>(null) }
     var dragProxyLabel by remember { mutableStateOf("") }
     var dragProxyPointerInOverview by remember { mutableStateOf(Offset.Zero) }
+    var dragProxyHorizontalDeltaPx by remember { mutableFloatStateOf(0f) }
+    val dropTrayBounds = remember { mutableStateMapOf<String, Rect>() }
     val searchFocus = remember { FocusRequester() }
 
     fun resetLocalTransient() {
@@ -170,6 +175,8 @@ fun CompactTabOverview(
         activeDragTabId = null
         hoveredDropWorkspaceId = null
         dragProxyTab = null
+        dragProxyHorizontalDeltaPx = 0f
+        dropTrayBounds.clear()
         focus.clearFocus(force = true)
     }
 
@@ -967,6 +974,8 @@ fun CompactTabOverview(
                             activeDragTabId = null
                             hoveredDropWorkspaceId = null
                             dragProxyTab = null
+                            dragProxyHorizontalDeltaPx = 0f
+                            dropTrayBounds.clear()
                         }
                     }
                     LazyRow(
@@ -1096,13 +1105,20 @@ fun CompactTabOverview(
                                                         if (totalDy > 0f) {
                                                             val pointerRoot = cardRootOrigin + change.position
                                                             dragProxyPointerInOverview = pointerRoot - overviewOrigin
+                                                            dragProxyHorizontalDeltaPx = delta.x
                                                             dragProxyTab = tab
                                                             dragProxyLabel = label
-                                                            val visibleKeys = selectorState.layoutInfo.visibleItemsInfo
-                                                                .mapNotNull { (it.key as? UUID)?.toString() }
-                                                                .toSet()
+                                                            val useTray = dropTrayBounds.isNotEmpty()
+                                                            val targetKeys = if (useTray) {
+                                                                currentVisibleWorkspaces.map { it.id.toString() }.toSet()
+                                                            } else {
+                                                                selectorState.layoutInfo.visibleItemsInfo
+                                                                    .mapNotNull { (it.key as? UUID)?.toString() }
+                                                                    .toSet()
+                                                            }
+                                                            val activeBounds = if (useTray) dropTrayBounds else pillBounds
                                                             val targets = currentVisibleWorkspaces.mapNotNull { ws ->
-                                                                val r = pillBounds[ws.id.toString()] ?: return@mapNotNull null
+                                                                val r = activeBounds[ws.id.toString()] ?: return@mapNotNull null
                                                                 TabCardMotion.DropTarget(
                                                                     workspaceId = ws.id.toString(),
                                                                     isPrivate = ws.isPrivate,
@@ -1112,17 +1128,24 @@ fun CompactTabOverview(
                                                             val hit = TabCardMotion.hitTestDropTarget(
                                                                 pointerXPx = pointerRoot.x,
                                                                 pointerYPx = pointerRoot.y,
-                                                                visibleWorkspaceKeys = visibleKeys,
+                                                                visibleWorkspaceKeys = targetKeys,
                                                                 targets = targets,
                                                                 sourceWorkspaceId = currentWorkspaceId?.toString().orEmpty(),
                                                                 sourceIsPrivate = currentIsPrivate || tab.isPrivate,
                                                                 hasSafeUrl = SafeNavigationUrl.produce(tab.currentUrl) != null,
                                                                 slopPx = dropSlopPx,
                                                             )
-                                                            hoveredDropWorkspaceId = hit?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+                                                            val nextHover = hit?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+                                                            if (nextHover != null && nextHover != hoveredDropWorkspaceId) {
+                                                                haptics.tick()
+                                                            }
+                                                            hoveredDropWorkspaceId = nextHover
                                                         } else {
                                                             hoveredDropWorkspaceId = null
-                                                            if (dragProxyTab?.id == tab.id) dragProxyTab = null
+                                                            if (dragProxyTab?.id == tab.id) {
+                                                                dragProxyTab = null
+                                                                dragProxyHorizontalDeltaPx = 0f
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1132,7 +1155,11 @@ fun CompactTabOverview(
                                                 if (ownsDrag) {
                                                     activeDragTabId = null
                                                     hoveredDropWorkspaceId = null
-                                                    if (dragProxyTab?.id == tab.id) dragProxyTab = null
+                                                    if (dragProxyTab?.id == tab.id) {
+                                                        dragProxyTab = null
+                                                        dragProxyHorizontalDeltaPx = 0f
+                                                    }
+                                                    dropTrayBounds.clear()
                                                 }
                                                 isDraggingVertical = false
                                                 if (lockedVertical) {
@@ -1964,15 +1991,227 @@ fun CompactTabOverview(
                 .testTag("workspace-dock-wash"),
         )
 
-        // Compact floating drag-to-workspace pill centered directly under the user's pointer.
+        // Sleek spring-expanded wrapped workspace drop tray while dragging a tab downward:
+        // makes every workspace reachable one-handed with zero horizontal scrolling.
+        val dropTrayVisible = dragProxyTab != null && visibleWorkspaces.isNotEmpty()
+        val dropScrimAlpha by animateFloatAsState(
+            targetValue = if (dropTrayVisible) 0.28f else 0f,
+            animationSpec = if (motionEnabled) tween(160) else snap(),
+            label = "workspace-drop-scrim-alpha",
+        )
+        if (dropScrimAlpha > 0.005f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = dropScrimAlpha)),
+            )
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = dropTrayVisible,
+            enter = if (motionEnabled) {
+                androidx.compose.animation.fadeIn(tween(150)) +
+                    androidx.compose.animation.slideInVertically(
+                        animationSpec = spring(
+                            dampingRatio = 0.78f,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        initialOffsetY = { it / 3 },
+                    ) +
+                    androidx.compose.animation.scaleIn(
+                        animationSpec = spring(
+                            dampingRatio = 0.78f,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        initialScale = 0.94f,
+                    )
+            } else {
+                androidx.compose.animation.fadeIn(tween(0))
+            },
+            exit = if (motionEnabled) {
+                androidx.compose.animation.fadeOut(tween(110)) +
+                    androidx.compose.animation.slideOutVertically(
+                        animationSpec = tween(120),
+                        targetOffsetY = { it / 3 },
+                    )
+            } else {
+                androidx.compose.animation.fadeOut(tween(0))
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(start = 12.dp, end = 12.dp, bottom = 74.dp)
+                .testTag("workspace-drop-tray"),
+        ) {
+            val draggedTab = dragProxyTab
+            val sourceIsPriv = isPrivate || draggedTab?.isPrivate == true
+            val hasSafeDragUrl = draggedTab != null && SafeNavigationUrl.produce(draggedTab.currentUrl) != null
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(26.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
+                shadowElevation = 10.dp,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = if (hoveredDropWorkspaceId != null) {
+                            val targetName = visibleWorkspaces.firstOrNull { it.id == hoveredDropWorkspaceId }?.name.orEmpty()
+                            "Drop to move to $targetName"
+                        } else {
+                            "Drop on a workspace to move"
+                        },
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = OutfitFontFamily,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = if (hoveredDropWorkspaceId != null) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                    androidx.compose.foundation.layout.FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        visibleWorkspaces.forEach { ws ->
+                            val isCurrent = ws.id == workspaceId
+                            val isHovered = hoveredDropWorkspaceId == ws.id
+                            val eligible = com.flowlynx.browser.workspaces.WorkspaceManager.moveBlockReason(
+                                sameWorkspace = isCurrent,
+                                sourceIsPrivate = sourceIsPriv,
+                                destIsPrivate = ws.isPrivate,
+                                hasSafeUrl = hasSafeDragUrl,
+                            ) == null
+                            val chipScale by animateFloatAsState(
+                                targetValue = if (isHovered) 1.08f else 1f,
+                                animationSpec = if (motionEnabled) {
+                                    spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium)
+                                } else {
+                                    snap()
+                                },
+                                label = "drop-tray-chip-scale-${ws.id}",
+                            )
+                            Surface(
+                                modifier = Modifier
+                                    .testTag("workspace-drop-chip-${ws.id}")
+                                    .graphicsLayer {
+                                        scaleX = chipScale
+                                        scaleY = chipScale
+                                        alpha = if (eligible) 1f else 0.45f
+                                    }
+                                    .onGloballyPositioned { coords ->
+                                        dropTrayBounds[ws.id.toString()] = coords.boundsInRoot()
+                                    },
+                                shape = CircleShape,
+                                color = when {
+                                    isHovered -> MaterialTheme.colorScheme.primaryContainer
+                                    isCurrent -> MaterialTheme.colorScheme.surfaceContainerHighest
+                                    else -> MaterialTheme.colorScheme.surfaceContainer
+                                },
+                                contentColor = when {
+                                    isHovered -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                },
+                                border = when {
+                                    isHovered -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                                    else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                },
+                                shadowElevation = if (isHovered) 6.dp else 0.dp,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .height(42.dp)
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    com.flowlynx.ui.theme.WorkspaceGlyph(
+                                        token = ws.emoji,
+                                        isPrivate = ws.isPrivate,
+                                        size = 16.dp,
+                                    )
+                                    Text(
+                                        text = ws.name,
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = if (isHovered) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (isHovered) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHighest
+                                        },
+                                    ) {
+                                        Text(
+                                            text = ws.visibleCount().toString(),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = if (isHovered) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Expressive miniature portrait tab card following the user's pointer smoothly.
         dragProxyTab?.let { proxyTab ->
             val proxyBitmap = if (!proxyTab.isPrivate || secure) TabPreviewCache.get(proxyTab.id) else null
-            val edgeMarginPx = with(density) { 8.dp.toPx() }
+            val edgeMarginPx = with(density) { 10.dp.toPx() }
+            val hoveringTarget = hoveredDropWorkspaceId != null
+            val hoveredTargetName = visibleWorkspaces.firstOrNull { it.id == hoveredDropWorkspaceId }?.name
+            val miniCardScale = remember(proxyTab.id) { Animatable(if (motionEnabled) 0.72f else 1f) }
+            LaunchedEffect(proxyTab.id, hoveringTarget, motionEnabled) {
+                val targetScale = if (hoveringTarget) 0.88f else 1f
+                if (motionEnabled) {
+                    miniCardScale.animateTo(
+                        targetValue = targetScale,
+                        animationSpec = spring(
+                            dampingRatio = 0.72f,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                    )
+                } else {
+                    miniCardScale.snapTo(targetScale)
+                }
+            }
+            val targetTilt = if (motionEnabled) {
+                (dragProxyHorizontalDeltaPx * 0.22f).coerceIn(-6f, 6f)
+            } else {
+                0f
+            }
+            val animatedTilt by animateFloatAsState(
+                targetValue = targetTilt,
+                animationSpec = if (motionEnabled) {
+                    spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow)
+                } else {
+                    snap()
+                },
+                label = "mini-card-drag-tilt",
+            )
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .widthIn(min = 168.dp, max = 232.dp)
-                    .height(52.dp)
+                    .size(width = 116.dp, height = 152.dp)
                     .graphicsLayer {
                         val (tx, ty) = TabCardMotion.dragProxyTopLeft(
                             pointerXPx = dragProxyPointerInOverview.x,
@@ -1985,28 +2224,76 @@ fun CompactTabOverview(
                         )
                         translationX = tx
                         translationY = ty
-                        shadowElevation = 10.dp.toPx()
+                        scaleX = miniCardScale.value
+                        scaleY = miniCardScale.value
+                        rotationZ = animatedTilt
+                        shadowElevation = if (hoveringTarget) 14.dp.toPx() else 10.dp.toPx()
                     }
                     .testTag("tab-drag-proxy-${proxyTab.id}"),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+                border = BorderStroke(
+                    width = if (hoveringTarget) 2.dp else 1.25.dp,
+                    color = if (hoveringTarget) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    },
+                ),
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Surface(
-                        modifier = Modifier.size(34.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    // Miniature card header bar matching full Flowlynx tab cards
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Surface(
+                            modifier = Modifier.size(18.dp),
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    painterResource(R.drawable.ic_site),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(11.dp),
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                        }
+                        Text(
+                            text = dragProxyLabel.ifBlank { "Moving tab" },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = OutfitFontFamily,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    // Miniature live preview body
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             if (proxyBitmap != null && !proxyBitmap.isRecycled) {
                                 Image(
                                     bitmap = proxyBitmap.asImageBitmap(),
@@ -2019,19 +2306,30 @@ fun CompactTabOverview(
                                 Icon(
                                     painterResource(R.drawable.ic_site),
                                     contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(28.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                                 )
+                            }
+                            if (!hoveredTargetName.isNullOrBlank()) {
+                                Surface(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(6.dp),
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                ) {
+                                    Text(
+                                        text = "\u2192 $hoveredTargetName",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
                             }
                         }
                     }
-                    Text(
-                        text = dragProxyLabel.ifBlank { "Moving tab" },
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
                 }
             }
         }

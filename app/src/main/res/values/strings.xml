@@ -406,4 +406,10 @@
     <string name="web_prompt_repost_title">Resend form data?</string>
     <string name="web_prompt_repost_body">Reloading this page will resend information you previously submitted.</string>
     <string name="web_prompt_repost_action">Resend</string>
+
+    <!-- v1.5.4 Bubble scroll-up reveal & opacity controls -->
+    <string name="setting_scroll_up_reveal_title">Scroll up to reveal bar</string>
+    <string name="setting_scroll_up_reveal_summary">Automatically expand the navigation bar back from the bubble when scrolling upward</string>
+    <string name="setting_bubble_opacity_title">Bubble opacity</string>
+    <string name="setting_bubble_opacity_summary">Adjust how visible the floating navigation bubble looks while browsing</string>
 </resources>

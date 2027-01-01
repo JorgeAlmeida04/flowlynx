@@ -31,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -67,6 +68,7 @@ import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.toolbar.CompactHandle
 import com.flowlynx.browser.toolbar.ZenSidebarPolicy
 import com.flowlynx.ui.theme.FlowlynxIcons
+import com.flowlynx.ui.theme.OutfitFontFamily
 import kotlin.math.roundToInt
 
 /**
@@ -1429,18 +1431,25 @@ fun NavigationControlsSettingsPage(
     prefsAvailable: Boolean,
     autoMorphBubble: Boolean,
     bubbleMagneticSnap: Boolean,
+    bubbleScrollUpReveal: Boolean = AppPreferences.DEFAULT_BUBBLE_SCROLL_UP_REVEAL,
+    bubbleAlpha: Float = AppPreferences.DEFAULT_BUBBLE_ALPHA,
     hapticFeedbackEnabled: Boolean = AppPreferences.DEFAULT_HAPTIC_FEEDBACK_ENABLED,
     sideRailSummary: String,
     handleSummary: String,
     onBack: () -> Unit,
     onAutoMorphBubbleChange: (Boolean) -> Unit,
     onBubbleMagneticSnapChange: (Boolean) -> Unit,
+    onBubbleScrollUpRevealChange: (Boolean) -> Unit = {},
+    onBubbleAlphaChange: (Float) -> Unit = {},
     onHapticFeedbackChange: (Boolean) -> Unit = {},
     onOpenSideRailPosition: () -> Unit,
     onOpenHandlePosition: () -> Unit,
     showSidebarPosition: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    val sanitizedAlpha = AppPreferences.sanitizeBubbleAlpha(bubbleAlpha)
+    var sliderAlpha by remember(sanitizedAlpha) { mutableFloatStateOf(sanitizedAlpha) }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -1477,6 +1486,16 @@ fun NavigationControlsSettingsPage(
             )
             ExpressiveCardDivider()
             ExpressiveSwitchRow(
+                title = stringResource(R.string.setting_scroll_up_reveal_title),
+                summary = stringResource(R.string.setting_scroll_up_reveal_summary),
+                checked = bubbleScrollUpReveal,
+                enabled = prefsAvailable,
+                onCheckedChange = onBubbleScrollUpRevealChange,
+                badge = if (bubbleScrollUpReveal) "ON" else "OFF",
+                modifier = Modifier.testTag("settings-scroll-up-reveal-row"),
+            )
+            ExpressiveCardDivider()
+            ExpressiveSwitchRow(
                 title = stringResource(R.string.setting_magnetic_snap_title),
                 summary = stringResource(R.string.setting_magnetic_snap_summary),
                 checked = bubbleMagneticSnap,
@@ -1484,6 +1503,82 @@ fun NavigationControlsSettingsPage(
                 onCheckedChange = onBubbleMagneticSnapChange,
                 modifier = Modifier.testTag("settings-magnetic-snap-row"),
             )
+            ExpressiveCardDivider()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                    .testTag("settings-bubble-opacity-row"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.setting_bubble_opacity_title),
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = OutfitFontFamily,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = stringResource(R.string.setting_bubble_opacity_summary),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    // Live bubble opacity preview pill
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(
+                            alpha = com.flowlynx.browser.toolbar.BubbleGeometry.resolvedBubbleContainerAlpha(sliderAlpha) * sliderAlpha,
+                        ),
+                        border = BorderStroke(
+                            1.5.dp,
+                            MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f * sliderAlpha),
+                        ),
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = FlowlynxIcons.ArrowUpward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = sliderAlpha),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ) {
+                        Text(
+                            text = AppPreferences.formatBubbleAlphaPercent(sliderAlpha),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Slider(
+                    value = sliderAlpha,
+                    onValueChange = { next ->
+                        val safe = AppPreferences.sanitizeBubbleAlpha(next)
+                        sliderAlpha = safe
+                        onBubbleAlphaChange(safe)
+                    },
+                    valueRange = AppPreferences.MIN_BUBBLE_ALPHA..AppPreferences.MAX_BUBBLE_ALPHA,
+                    enabled = prefsAvailable,
+                    modifier = Modifier.testTag("settings-bubble-opacity-slider"),
+                )
+            }
             if (showSidebarPosition) {
                 ExpressiveCardDivider()
                 ExpressiveActionRow(

@@ -49,12 +49,14 @@ import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
 fun FlowlynxAnimatedCrest(
     size: Dp = 76.dp,
     spinningFast: Boolean = false,
+    iconVariant: String = AppIconPolicy.DEFAULT_ICON_VARIANT,
+    iconDark: Boolean = AppIconPolicy.DEFAULT_ICON_DARK,
     modifier: Modifier = Modifier,
 ) {
     val motionEnabled = rememberOverviewMotionEnabled()
-    val defaultIconSpec = remember { AppIconPolicy.specFor(AppIconPolicy.ICON_DEFAULT) }
-    val dark = isSystemInDarkTheme()
-    val gradColors = (if (dark) defaultIconSpec.darkGradientArgb else defaultIconSpec.standardGradientArgb)
+    val iconSpec = remember(iconVariant) { AppIconPolicy.specFor(iconVariant) }
+    val dark = iconDark || isSystemInDarkTheme()
+    val gradColors = (if (dark) iconSpec.darkGradientArgb else iconSpec.standardGradientArgb)
         .map { Color(it) }
     val ringColor = MaterialTheme.colorScheme.primary
     val secondaryRing = MaterialTheme.colorScheme.tertiary
@@ -155,7 +157,7 @@ fun FlowlynxAnimatedCrest(
             contentAlignment = Alignment.Center,
         ) {
             Image(
-                painter = painterResource(defaultIconSpec.foregroundRes),
+                painter = painterResource(iconSpec.foregroundRes),
                 contentDescription = "Flowlynx",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.requiredSize(imageSize),

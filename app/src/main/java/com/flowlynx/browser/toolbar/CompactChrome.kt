@@ -50,42 +50,63 @@ import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-/** Page coordinates are Gecko screen pixels. Only fresh downward travel hides chrome. */
+/** Page coordinates are Gecko screen pixels. Downward travel hides chrome; optional upward travel reveals it. */
 class CompactChromeState {
     var hidden by mutableStateOf(false)
         private set
     var autoMorphEnabled by mutableStateOf(AppPreferences.DEFAULT_AUTO_MORPH_BUBBLE)
+    var scrollUpRevealEnabled by mutableStateOf(AppPreferences.DEFAULT_BUBBLE_SCROLL_UP_REVEAL)
     private var previousY: Int? = null
     private var downward = 0f
+    private var upward = 0f
 
     fun resetScroll() {
         previousY = null
         downward = 0f
+        upward = 0f
     }
 
     fun reveal() {
         hidden = false
         downward = 0f
+        upward = 0f
     }
 
     fun scroll(y: Int, density: Float, protected: Boolean) {
         val delta = previousY?.let { y.toLong() - it.toLong() } ?: 0L
         previousY = y
-        if (protected || !autoMorphEnabled) {
+        if (protected) {
+            downward = 0f
+            upward = 0f
+            return
+        }
+        val safeDensity = density.coerceAtLeast(0.1f)
+        if (delta < 0) {
+            downward = 0f
+            if (hidden && scrollUpRevealEnabled) {
+                upward += (-delta).toFloat() / safeDensity
+                if (upward >= SCROLL_UP_REVEAL_THRESHOLD_DP) {
+                    reveal()
+                }
+            } else {
+                upward = 0f
+            }
+            return
+        }
+        if (delta == 0L) return
+        upward = 0f
+        if (!autoMorphEnabled) {
             downward = 0f
             return
         }
-        if (delta <= 0) {
-            downward = 0f
-            return
-        }
-        downward += delta.toFloat() / density.coerceAtLeast(0.1f)
+        downward += delta.toFloat() / safeDensity
         if (downward >= 48f) hidden = true
     }
 
     /** Auto-morph after navigating from an empty/home surface when enabled and unprotected. */
     fun collapseForNavigation(protected: Boolean = false) {
         downward = 0f
+        upward = 0f
         if (!autoMorphEnabled || protected) return
         hidden = true
     }
@@ -93,9 +114,14 @@ class CompactChromeState {
     /** Manual user collapse into the floating bubble (works even if auto-morph is disabled). */
     fun collapseManually(protected: Boolean = false): Boolean {
         downward = 0f
+        upward = 0f
         if (protected) return false
         hidden = true
         return true
+    }
+
+    companion object {
+        const val SCROLL_UP_REVEAL_THRESHOLD_DP = 36f
     }
 }
 
@@ -136,12 +162,20 @@ object BubbleGeometry {
     const val MAX_EXCLUSION_HEIGHT_DP = 200f
     const val BUBBLE_INITIAL_SCALE = 0.55f
     const val BUBBLE_DRAG_SCALE = 1.08f
-    const val BUBBLE_IDLE_ALPHA = 0.62f
+    const val BUBBLE_IDLE_ALPHA = AppPreferences.DEFAULT_BUBBLE_ALPHA
+    const val BUBBLE_MIN_ALPHA = AppPreferences.MIN_BUBBLE_ALPHA
     const val BUBBLE_DRAG_ALPHA = 0.94f
     const val BUBBLE_CONTAINER_ALPHA = 0.72f
     const val SHORTS_TUCK_WIDTH_DP = 16f
     const val SHORTS_TUCK_HEIGHT_DP = 52f
     const val SHORTS_TUCK_ALPHA = 0.46f
+
+    /** Resolve container fill alpha so sliding opacity to 100% renders solidly while default preserves frosted tint. */
+    fun resolvedBubbleContainerAlpha(idleAlpha: Float): Float {
+        val clamped = AppPreferences.sanitizeBubbleAlpha(idleAlpha)
+        val t = ((clamped - BUBBLE_IDLE_ALPHA) / (1f - BUBBLE_IDLE_ALPHA)).coerceIn(0f, 1f)
+        return lerp(BUBBLE_CONTAINER_ALPHA, 1f, t)
+    }
 
     /**
      * Detect vertical short-form video pages (YouTube Shorts, Reels, TikTok)
@@ -913,6 +947,7 @@ fun CompactChrome(
     handleSide: String,
     handleHeight: Float,
     magneticSnap: Boolean = true,
+    bubbleIdleAlpha: Float = BubbleGeometry.BUBBLE_IDLE_ALPHA,
     handlePositionRevision: Int = 0,
     onHandlePosition: (String, Float) -> Unit,
     onRailSideChanged: (String) -> Unit = {},
@@ -1169,6 +1204,7 @@ fun CompactChrome(
                 paneHeightPx = paneHeightPx,
                 edgeInsetPx = edgeInsetPx,
                 dragging = draggingBubble,
+                bubbleIdleAlpha = bubbleIdleAlpha,
                 isLoading = pageLoading,
                 loadProgress = pageLoadProgress,
                 tuckedForVerticalVideo = BubbleGeometry.isVerticalShortVideoUrl(currentUrl),

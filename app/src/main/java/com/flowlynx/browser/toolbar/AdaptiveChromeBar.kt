@@ -679,30 +679,14 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                 }
             }
         } else {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp, bottom = 7.dp, start = 8.dp, end = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .padding(horizontal = 8.dp, vertical = 10.dp)
+                    .then(if (narrowPane) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                // Top drag handle bar
-                Box(
-                    modifier = Modifier
-                        .testTag(ChromeTestTags.DRAG_BAR)
-                        .padding(bottom = 5.dp)
-                        .size(width = 36.dp, height = 4.dp)
-                        .background(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                            shape = CircleShape,
-                        ),
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(if (narrowPane) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
                     // 1. Back
                     HistoryNavButton(
                         tag = ChromeTestTags.BTN_BACK,
@@ -923,7 +907,6 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                     }
                 }
             }
-        }
         }
     }
 }
@@ -1566,6 +1549,7 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
     paneHeightPx: Float,
     edgeInsetPx: Float,
     dragging: Boolean,
+    bubbleIdleAlpha: Float = BubbleGeometry.BUBBLE_IDLE_ALPHA,
     isLoading: Boolean = false,
     loadProgress: Int = 0,
     tuckedForVerticalVideo: Boolean = false,
@@ -1626,11 +1610,14 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
         animationSpec = spatialSpring,
         label = "bubble-drag-scale",
     )
+    val resolvedIdleAlpha = AppPreferences.sanitizeBubbleAlpha(bubbleIdleAlpha)
+    val resolvedDragAlpha = maxOf(BubbleGeometry.BUBBLE_DRAG_ALPHA, resolvedIdleAlpha)
+    val resolvedTuckAlpha = minOf(BubbleGeometry.SHORTS_TUCK_ALPHA, resolvedIdleAlpha)
     val animatedSurfaceAlpha by animateFloatAsState(
         targetValue = when {
-            dragging -> BubbleGeometry.BUBBLE_DRAG_ALPHA
-            isTuckedEdgeHandle -> BubbleGeometry.SHORTS_TUCK_ALPHA
-            else -> BubbleGeometry.BUBBLE_IDLE_ALPHA
+            dragging -> resolvedDragAlpha
+            isTuckedEdgeHandle -> resolvedTuckAlpha
+            else -> resolvedIdleAlpha
         },
         animationSpec = spatialSpring,
         label = "bubble-surface-alpha",
@@ -1639,9 +1626,9 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
     val surfaceAlpha = if (motionEnabled) {
         animatedSurfaceAlpha
     } else when {
-        dragging -> BubbleGeometry.BUBBLE_DRAG_ALPHA
-        isTuckedEdgeHandle -> BubbleGeometry.SHORTS_TUCK_ALPHA
-        else -> BubbleGeometry.BUBBLE_IDLE_ALPHA
+        dragging -> resolvedDragAlpha
+        isTuckedEdgeHandle -> resolvedTuckAlpha
+        else -> resolvedIdleAlpha
     }
     val morphScale = lerp(BubbleGeometry.BUBBLE_INITIAL_SCALE, 1f, morphProgress).coerceAtLeast(0.05f)
     val inv = 1f - morphProgress
@@ -1758,7 +1745,9 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
         } else {
             RoundedCornerShape(radii.bubble)
         },
-        color = MaterialTheme.colorScheme.primary.copy(alpha = BubbleGeometry.BUBBLE_CONTAINER_ALPHA),
+        color = MaterialTheme.colorScheme.primary.copy(
+            alpha = BubbleGeometry.resolvedBubbleContainerAlpha(resolvedIdleAlpha),
+        ),
         contentColor = MaterialTheme.colorScheme.onPrimary,
         border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f)),
         shadowElevation = 0.dp,
