@@ -82,4 +82,33 @@ class SettingsNavigationTest {
         assertTrue(SettingsNavigation.isDirectCloseOnBack(SettingsRoute.Root))
         assertNull(SettingsNavigation.pop(SettingsRoute.Root))
     }
+
+    @Test
+    fun systemBackInterception_returnsToParkedPageMenuFromSettingsRoot() {
+        assertTrue(
+            SettingsNavigation.shouldInterceptSystemBack(
+                route = SettingsRoute.Root,
+                returnToPageMenu = true,
+            ),
+        )
+        assertFalse(
+            SettingsNavigation.shouldInterceptSystemBack(
+                route = SettingsRoute.Root,
+                returnToPageMenu = false,
+            ),
+        )
+        assertTrue(
+            SettingsNavigation.shouldInterceptSystemBack(
+                route = SettingsRoute.Appearance,
+                returnToPageMenu = false,
+            ),
+        )
+        // Deep-linked About from upgrade pill always closes straight to the page.
+        assertFalse(
+            SettingsNavigation.shouldInterceptSystemBack(
+                route = SettingsRoute.About(expandWhatsNew = true, openedFromUpgradePill = true),
+                returnToPageMenu = true,
+            ),
+        )
+    }
 }

@@ -52,6 +52,21 @@ class FullscreenPolicyTest {
                 urlEditorExpanded = true,
             ),
         )
+        // Phones with an always-visible bottom search bar never duplicate the search bar.
+        assertFalse(
+            FullscreenPolicy.shouldShowStartPageSearchBar(
+                emptyCanvasVisible = true,
+                urlEditorExpanded = false,
+                hasBottomSearchBar = true,
+            ),
+        )
+        assertTrue(
+            FullscreenPolicy.shouldShowStartPageSearchBar(
+                emptyCanvasVisible = true,
+                urlEditorExpanded = false,
+                hasBottomSearchBar = false,
+            ),
+        )
     }
 
     @Test
@@ -266,6 +281,144 @@ class FullscreenPolicyTest {
         assertEquals(
             FullscreenPolicy.ACTIVITY_INFO_SENSOR_PORTRAIT,
             FullscreenPolicy.resolveFullscreenEntryOrientation(FullscreenPolicy.ORIENTATION_STAY_PORTRAIT),
+        )
+    }
+
+    @Test
+    fun fullscreenSwipeExit_eligibilityRequiresFullscreenMediaAndMidScreenBand() {
+        val density = 2f
+        val heightPx = 800f * density
+        // Mid-screen touch on fullscreen YouTube video is eligible.
+        assertTrue(
+            FullscreenPolicy.isFullscreenSwipeExitEligible(
+                isContentFullscreen = true,
+                isInPictureInPicture = false,
+                hasActiveMediaSession = false,
+                currentUrl = "https://m.youtube.com/watch?v=abc123",
+                startYPx = 400f * density,
+                viewportHeightPx = heightPx,
+                density = density,
+            ),
+        )
+        // Active media session on any host is eligible.
+        assertTrue(
+            FullscreenPolicy.isFullscreenSwipeExitEligible(
+                isContentFullscreen = true,
+                isInPictureInPicture = false,
+                hasActiveMediaSession = true,
+                currentUrl = "https://example.org/player",
+                startYPx = 300f * density,
+                viewportHeightPx = heightPx,
+                density = density,
+            ),
+        )
+        // Non-media fullscreen web game is NOT eligible.
+        assertFalse(
+            FullscreenPolicy.isFullscreenSwipeExitEligible(
+                isContentFullscreen = true,
+                isInPictureInPicture = false,
+                hasActiveMediaSession = false,
+                currentUrl = "https://example.org/canvas-game",
+                startYPx = 400f * density,
+                viewportHeightPx = heightPx,
+                density = density,
+            ),
+        )
+        // Top and bottom 48dp system gesture zones are excluded.
+        assertFalse(
+            FullscreenPolicy.isFullscreenSwipeExitEligible(
+                isContentFullscreen = true,
+                isInPictureInPicture = false,
+                hasActiveMediaSession = true,
+                currentUrl = "https://m.youtube.com/watch?v=abc123",
+                startYPx = 20f * density,
+                viewportHeightPx = heightPx,
+                density = density,
+            ),
+        )
+        assertFalse(
+            FullscreenPolicy.isFullscreenSwipeExitEligible(
+                isContentFullscreen = true,
+                isInPictureInPicture = false,
+                hasActiveMediaSession = true,
+                currentUrl = "https://m.youtube.com/watch?v=abc123",
+                startYPx = 770f * density,
+                viewportHeightPx = heightPx,
+                density = density,
+            ),
+        )
+        // PiP or non-fullscreen is never eligible.
+        assertFalse(
+            FullscreenPolicy.isFullscreenSwipeExitEligible(
+                isContentFullscreen = true,
+                isInPictureInPicture = true,
+                hasActiveMediaSession = true,
+                currentUrl = "https://m.youtube.com/watch?v=abc123",
+                startYPx = 400f * density,
+                viewportHeightPx = heightPx,
+                density = density,
+            ),
+        )
+        assertFalse(
+            FullscreenPolicy.isFullscreenSwipeExitEligible(
+                isContentFullscreen = false,
+                isInPictureInPicture = false,
+                hasActiveMediaSession = true,
+                currentUrl = "https://m.youtube.com/watch?v=abc123",
+                startYPx = 400f * density,
+                viewportHeightPx = heightPx,
+                density = density,
+            ),
+        )
+    }
+
+    @Test
+    fun fullscreenSwipeExit_supportsBothUpAndDownWhileIgnoringHorizontalScrubs() {
+        val density = 2f
+        // Decisive swipe-up exits fullscreen.
+        assertTrue(
+            FullscreenPolicy.shouldExitFullscreenForVerticalSwipe(
+                dxPx = 10f * density,
+                dyPx = -96f * density,
+                velocityYPxPerSec = -200f * density,
+                density = density,
+            ),
+        )
+        // Decisive swipe-down also exits fullscreen.
+        assertTrue(
+            FullscreenPolicy.shouldExitFullscreenForVerticalSwipe(
+                dxPx = -12f * density,
+                dyPx = 96f * density,
+                velocityYPxPerSec = 150f * density,
+                density = density,
+            ),
+        )
+        // Quick vertical flick (>=48dp and >=520dp/s) exits in either direction.
+        assertTrue(
+            FullscreenPolicy.shouldExitFullscreenForVerticalSwipe(
+                dxPx = 5f * density,
+                dyPx = -54f * density,
+                velocityYPxPerSec = -650f * density,
+                density = density,
+            ),
+        )
+        // Horizontal timeline scrub never triggers exit.
+        assertFalse(
+            FullscreenPolicy.shouldExitFullscreenForVerticalSwipe(
+                dxPx = 120f * density,
+                dyPx = -100f * density,
+                velocityYPxPerSec = -800f * density,
+                density = density,
+            ),
+        )
+        // Small accidental vertical nudge never triggers exit.
+        assertFalse(
+            FullscreenPolicy.shouldExitFullscreenForVerticalSwipe(
+                dxPx = 2f * density,
+                dyPx = -30f * density,
+                velocityYPxPerSec = -100f * density,
+                density = density,
+            ),
         )
     }
 }

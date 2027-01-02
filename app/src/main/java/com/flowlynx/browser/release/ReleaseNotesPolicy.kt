@@ -7,8 +7,8 @@ package com.flowlynx.browser.release
  */
 object ReleaseNotesPolicy {
 
-    const val LATEST_VERSION_NAME = "1.5.3"
-    const val LATEST_VERSION_CODE = 9
+    const val LATEST_VERSION_NAME = "1.5.4"
+    const val LATEST_VERSION_CODE = 10
 
     data class ReleaseEntry(
         val versionName: String,
@@ -20,6 +20,25 @@ object ReleaseNotesPolicy {
     )
 
     fun entries(isPlayStoreInstall: Boolean): List<ReleaseEntry> = listOf(
+        ReleaseEntry(
+            versionName = "1.5.4",
+            versionCode = 10,
+            headline = "Web Share, 4GB RAM Tuning, Adaptive Icons & Motion Polish",
+            highlights = buildList {
+                add("Wired GeckoView web prompts so YouTube Share and native navigator.share buttons open the Android Share Sheet alongside web alerts, confirms, and select pickers")
+                add("Improved 4GB RAM stability by demoting background tabs from high process priority, trimming preview caches early under memory pressure, and evicting inactive-workspace tabs first")
+                add("Added mid-video vertical swipe (up or down) to exit fullscreen video on YouTube and HTML5 players without affecting horizontal scrubbing or fullscreen web games")
+                add("Redesigned Tab-to-Workspace drag with a miniature live tab card and a spring-expanded wrapped workspace drop tray so every workspace is reachable one-handed")
+                add("Replaced the bare restoring text screen with a blurred preview, breathing Flowlynx crest, and tap-reactive lynx Easter egg")
+                add("Synced your chosen custom Flowlynx app icon live across About Flowlynx, Settings, Start Page, Fast Setup, and the restoring overlay, adapting automatically to Light, Dark, and Private modes")
+                add("Removed the phone navigation bar drag handle while keeping swipe-up-for-tabs, added a Bubble Opacity slider and opt-in Scroll up to reveal bar toggle, removed the duplicate Start Page search bar on phones, made the address bar X clear text before closing, and parked the 3-dot menu behind sub-panels for zero-flash Back navigation")
+                if (!isPlayStoreInstall) {
+                    add("Automatic GitHub update checks stay optional in About (toggle off anytime)")
+                }
+            },
+            hasMediaSettingsShortcut = false,
+            hasNotificationOptInShortcut = false,
+        ),
         ReleaseEntry(
             versionName = "1.5.3",
             versionCode = 9,

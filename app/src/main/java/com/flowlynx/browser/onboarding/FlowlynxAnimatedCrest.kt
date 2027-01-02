@@ -39,6 +39,46 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.flowlynx.browser.settings.AppIconPolicy
 import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
+import com.flowlynx.ui.theme.LocalFlowlynxDarkTheme
+
+/**
+ * Shared single-source-of-truth Flowlynx crest badge used across About Flowlynx,
+ * the Settings hub row, the App Icon picker, Fast Setup, and the page-restoring overlay.
+ *
+ * Honors both the selected [iconVariant] and the **Auto** / **Dark** mode toggle:
+ * when set to Auto (`iconDark = false`), adapts to Flowlynx's active resolved theme
+ * ([LocalFlowlynxDarkTheme], falling back to system dark theme outside `Flowlynx_Theme`);
+ * when set to Dark (`iconDark = true`), locks to the obsidian dark gradient.
+ */
+@Composable
+fun FlowlynxAppIconBadge(
+    size: Dp,
+    iconVariant: String = AppIconPolicy.DEFAULT_ICON_VARIANT,
+    iconDark: Boolean = AppIconPolicy.DEFAULT_ICON_DARK,
+    resolvedAppDark: Boolean = LocalFlowlynxDarkTheme.current ?: isSystemInDarkTheme(),
+    cornerRadius: Dp = size * 0.30f,
+    contentDescription: String? = "Flowlynx",
+    modifier: Modifier = Modifier,
+) {
+    val iconSpec = remember(iconVariant) { AppIconPolicy.specFor(iconVariant) }
+    val gradColors = remember(iconVariant, iconDark, resolvedAppDark) {
+        AppIconPolicy.gradientArgbFor(iconVariant, iconDark, resolvedAppDark).map { Color(it) }
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(Brush.linearGradient(gradColors)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = painterResource(iconSpec.foregroundRes),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.requiredSize(size * 1.40f),
+        )
+    }
+}
 
 /**
  * Native Compose Flowlynx crest with spring scale-in entrance and gentle
@@ -49,15 +89,21 @@ import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
 fun FlowlynxAnimatedCrest(
     size: Dp = 76.dp,
     spinningFast: Boolean = false,
+    iconVariant: String = AppIconPolicy.DEFAULT_ICON_VARIANT,
+    iconDark: Boolean = AppIconPolicy.DEFAULT_ICON_DARK,
+    resolvedAppDark: Boolean = LocalFlowlynxDarkTheme.current ?: isSystemInDarkTheme(),
+    harmonizeRingWithIcon: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val motionEnabled = rememberOverviewMotionEnabled()
-    val defaultIconSpec = remember { AppIconPolicy.specFor(AppIconPolicy.ICON_DEFAULT) }
-    val dark = isSystemInDarkTheme()
-    val gradColors = (if (dark) defaultIconSpec.darkGradientArgb else defaultIconSpec.standardGradientArgb)
-        .map { Color(it) }
-    val ringColor = MaterialTheme.colorScheme.primary
-    val secondaryRing = MaterialTheme.colorScheme.tertiary
+    val (ringColor, secondaryRing) = if (harmonizeRingWithIcon) {
+        val (primaryArgb, secondaryArgb) = remember(iconVariant, resolvedAppDark) {
+            AppIconPolicy.ringColorsArgbFor(iconVariant, resolvedAppDark)
+        }
+        Color(primaryArgb) to Color(secondaryArgb)
+    } else {
+        MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.tertiary
+    }
 
     val entranceScale = remember { Animatable(if (motionEnabled) 0.78f else 1f) }
     LaunchedEffect(motionEnabled) {
@@ -107,7 +153,6 @@ fun FlowlynxAnimatedCrest(
     }
 
     val badgeSize = size * 0.64f
-    val imageSize = badgeSize * 1.40f
 
     Box(
         modifier = modifier
@@ -146,20 +191,12 @@ fun FlowlynxAnimatedCrest(
                 style = Stroke(width = strokePx, cap = StrokeCap.Round),
             )
         }
-        Box(
-            modifier = Modifier
-                .size(badgeSize)
-                .scale(breathScale)
-                .clip(RoundedCornerShape(badgeSize * 0.30f))
-                .background(Brush.linearGradient(gradColors)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Image(
-                painter = painterResource(defaultIconSpec.foregroundRes),
-                contentDescription = "Flowlynx",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.requiredSize(imageSize),
-            )
-        }
+        FlowlynxAppIconBadge(
+            size = badgeSize,
+            iconVariant = iconVariant,
+            iconDark = iconDark,
+            resolvedAppDark = resolvedAppDark,
+            modifier = Modifier.scale(breathScale),
+        )
     }
 }

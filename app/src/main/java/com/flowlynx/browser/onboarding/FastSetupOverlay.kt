@@ -66,6 +66,7 @@ import com.flowlynx.browser.panels.ExpressiveCardDivider
 import com.flowlynx.browser.panels.ExpressiveSwitchRow
 import com.flowlynx.browser.panels.ExpressiveTonalCard
 import com.flowlynx.browser.panels.expressiveSharedAxisXTransition
+import com.flowlynx.browser.settings.AppIconPolicy
 import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.tabs.rememberOverviewMotionEnabled
 import com.flowlynx.browser.toolbar.ZenSidebarPolicy
@@ -94,6 +95,8 @@ fun FastSetupOverlay(
     isSettingUp: Boolean,
     onSkip: () -> Unit,
     onFinish: (FastSetupPolicy.SetupSelections) -> Unit,
+    appIconVariant: String = AppIconPolicy.DEFAULT_ICON_VARIANT,
+    appIconDark: Boolean = AppIconPolicy.DEFAULT_ICON_DARK,
     notificationsGranted: Boolean = false,
     onRequestNotifications: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -220,6 +223,8 @@ fun FastSetupOverlay(
                                         selectedTheme = selections.workspaceTheme,
                                         darkTheme = darkTheme,
                                         enabled = !isSettingUp,
+                                        appIconVariant = appIconVariant,
+                                        appIconDark = appIconDark,
                                         onSelectTheme = { nextTheme ->
                                             selections = selections.copy(workspaceTheme = nextTheme)
                                         },
@@ -337,6 +342,8 @@ fun FastSetupOverlay(
                             FlowlynxAnimatedCrest(
                                 size = 96.dp,
                                 spinningFast = true,
+                                iconVariant = appIconVariant,
+                                iconDark = appIconDark,
                             )
                             Text(
                                 text = stringResource(R.string.fast_setup_setting_up),
@@ -357,6 +364,8 @@ private fun WelcomeStepContent(
     selectedTheme: String,
     darkTheme: Boolean,
     enabled: Boolean,
+    appIconVariant: String = AppIconPolicy.DEFAULT_ICON_VARIANT,
+    appIconDark: Boolean = AppIconPolicy.DEFAULT_ICON_DARK,
     onSelectTheme: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -374,6 +383,8 @@ private fun WelcomeStepContent(
         FlowlynxAnimatedCrest(
             size = 72.dp,
             spinningFast = false,
+            iconVariant = appIconVariant,
+            iconDark = appIconDark,
             modifier = Modifier.testTag("fast-setup-animated-crest"),
         )
         Column(

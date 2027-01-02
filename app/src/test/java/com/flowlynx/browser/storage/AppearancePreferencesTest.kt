@@ -124,4 +124,30 @@ class AppearancePreferencesTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun chromeUiPrefs_persistsAndStreamsAppIconVariantAndDarkMode() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val file = File(tempFolder.root, "app_icon_chrome_ui.preferences_pb")
+            val store = PreferenceDataStoreFactory.create(scope = scope) { file }
+            val prefs = AppPreferences(store)
+
+            val initial = prefs.chromeUiPrefs.first()
+            assertEquals(com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_VARIANT, initial.appIconVariant)
+            assertEquals(com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_DARK, initial.appIconDark)
+
+            prefs.setAppIcon("PURPLE", dark = true)
+            val updated = prefs.chromeUiPrefs.first()
+            assertEquals(com.flowlynx.browser.settings.AppIconPolicy.ICON_PURPLE, updated.appIconVariant)
+            assertTrue(updated.appIconDark)
+
+            prefs.setAppIcon("invalid-icon", dark = false)
+            val fallback = prefs.chromeUiPrefs.first()
+            assertEquals(com.flowlynx.browser.settings.AppIconPolicy.ICON_DEFAULT, fallback.appIconVariant)
+            assertFalse(fallback.appIconDark)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

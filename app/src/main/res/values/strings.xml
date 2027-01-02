@@ -187,6 +187,7 @@
     <string name="handle_position_move_down">Move down</string>
     <string name="handle_position_summary">%1$s, %2$d%%</string>
     <string name="side_rail_position_default">Default</string>
+    <string name="desc_clear_url_editor">Clear address</string>
     <string name="desc_close_url_editor">Close address bar</string>
     <string name="action_copy_url">Copy URL</string>
     <string name="rail_dock_left">Left</string>
@@ -394,4 +395,22 @@
     <string name="fast_setup_notifications_allow">Allow</string>
     <string name="fast_setup_notifications_allowed">Allowed</string>
     <string name="private_workspaces_closed_notice">Closed all private workspaces</string>
+
+    <!-- v1.5.4 Web prompts (Web Share API & core JS/HTML prompts) -->
+    <string name="web_prompt_ok">OK</string>
+    <string name="web_prompt_cancel">Cancel</string>
+    <string name="web_prompt_site_says">This page says</string>
+    <string name="web_prompt_leave_title">Leave this page?</string>
+    <string name="web_prompt_leave_body">Changes you made may not be saved.</string>
+    <string name="web_prompt_leave_action">Leave</string>
+    <string name="web_prompt_stay_action">Stay</string>
+    <string name="web_prompt_repost_title">Resend form data?</string>
+    <string name="web_prompt_repost_body">Reloading this page will resend information you previously submitted.</string>
+    <string name="web_prompt_repost_action">Resend</string>
+
+    <!-- v1.5.4 Bubble scroll-up reveal & opacity controls -->
+    <string name="setting_scroll_up_reveal_title">Scroll up to reveal bar</string>
+    <string name="setting_scroll_up_reveal_summary">Automatically expand the navigation bar back from the bubble when scrolling upward</string>
+    <string name="setting_bubble_opacity_title">Bubble opacity</string>
+    <string name="setting_bubble_opacity_summary">Adjust how visible the floating navigation bubble looks while browsing</string>
 </resources>

@@ -187,4 +187,101 @@ class ResidentPoolPolicyTest {
         )
         assertEquals(pausedYoutube.id, fallbackPick?.id)
     }
+
+    @Test
+    fun priorityHint_onlyForegroundOrActivelyPlayingAudioGetsHighPriority() {
+        assertTrue(
+            ResidentPoolPolicy.shouldUseHighPriority(
+                isForegroundVisible = true,
+                isAudioPinned = false,
+                isActivelyPlayingMedia = false,
+            ),
+        )
+        assertTrue(
+            ResidentPoolPolicy.shouldUseHighPriority(
+                isForegroundVisible = false,
+                isAudioPinned = true,
+                isActivelyPlayingMedia = true,
+            ),
+        )
+        // Background paused media or idle background tabs drop back to PRIORITY_DEFAULT.
+        assertFalse(
+            ResidentPoolPolicy.shouldUseHighPriority(
+                isForegroundVisible = false,
+                isAudioPinned = true,
+                isActivelyPlayingMedia = false,
+            ),
+        )
+        assertFalse(
+            ResidentPoolPolicy.shouldUseHighPriority(
+                isForegroundVisible = false,
+                isAudioPinned = false,
+                isActivelyPlayingMedia = false,
+            ),
+        )
+    }
+
+    @Test
+    fun previewCacheTrimFraction_shedsDisposableBitmapsProgressively() {
+        assertNull(ResidentPoolPolicy.previewCacheTrimFraction(5)) // RUNNING_MODERATE
+        assertNull(ResidentPoolPolicy.previewCacheTrimFraction(20)) // UI_HIDDEN
+        assertEquals(0.5f, ResidentPoolPolicy.previewCacheTrimFraction(10)) // RUNNING_LOW
+        assertEquals(0.5f, ResidentPoolPolicy.previewCacheTrimFraction(40)) // BACKGROUND
+        assertEquals(0f, ResidentPoolPolicy.previewCacheTrimFraction(15)) // RUNNING_CRITICAL
+        assertEquals(0f, ResidentPoolPolicy.previewCacheTrimFraction(60)) // MODERATE
+        assertEquals(0f, ResidentPoolPolicy.previewCacheTrimFraction(80)) // COMPLETE
+    }
+
+    @Test
+    fun workspaceAndMediaSelection_evictsInactiveWorkspaceBeforeActiveWorkspace() {
+        val active = UUID.randomUUID()
+        val sameWsTab = ResidentPoolPolicy.PoolEntry(UUID.randomUUID(), 5L, true, false)
+        val sameWsPausedYt = ResidentPoolPolicy.PoolEntry(UUID.randomUUID(), 3L, true, false)
+        val otherWsTab = ResidentPoolPolicy.PoolEntry(UUID.randomUUID(), 25L, true, false)
+        val otherWsPausedYt = ResidentPoolPolicy.PoolEntry(UUID.randomUUID(), 2L, true, false)
+        val live = ResidentPoolPolicy.PoolEntry(active, 30L, true, false)
+        val activeWsIds = setOf(active, sameWsTab.id, sameWsPausedYt.id)
+        val softMedia = setOf(sameWsPausedYt.id, otherWsPausedYt.id)
+
+        // 1. Inactive-workspace non-media tab is evicted first even if newer than active-workspace tabs.
+        assertEquals(
+            otherWsTab.id,
+            ResidentPoolPolicy.selectVictimWithWorkspaceAndMediaPreference(
+                tabs = listOf(sameWsTab, sameWsPausedYt, otherWsTab, otherWsPausedYt, live),
+                activeId = active,
+                activeWorkspaceTabIds = activeWsIds,
+                softMediaIds = softMedia,
+            )?.id,
+        )
+        // 2. Next: active-workspace non-media tab before any paused media tab.
+        assertEquals(
+            sameWsTab.id,
+            ResidentPoolPolicy.selectVictimWithWorkspaceAndMediaPreference(
+                tabs = listOf(sameWsTab, sameWsPausedYt, otherWsPausedYt, live),
+                activeId = active,
+                activeWorkspaceTabIds = activeWsIds,
+                softMediaIds = softMedia,
+            )?.id,
+        )
+        // 3. Next: inactive-workspace paused media before active-workspace paused media.
+        assertEquals(
+            otherWsPausedYt.id,
+            ResidentPoolPolicy.selectVictimWithWorkspaceAndMediaPreference(
+                tabs = listOf(sameWsPausedYt, otherWsPausedYt, live),
+                activeId = active,
+                activeWorkspaceTabIds = activeWsIds,
+                softMediaIds = softMedia,
+            )?.id,
+        )
+        // 4. Finally: active-workspace paused media as last resort.
+        assertEquals(
+            sameWsPausedYt.id,
+            ResidentPoolPolicy.selectVictimWithWorkspaceAndMediaPreference(
+                tabs = listOf(sameWsPausedYt, live),
+                activeId = active,
+                activeWorkspaceTabIds = activeWsIds,
+                softMediaIds = softMedia,
+            )?.id,
+        )
+    }
 }

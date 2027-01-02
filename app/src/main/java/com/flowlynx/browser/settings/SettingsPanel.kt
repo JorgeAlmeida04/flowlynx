@@ -2,7 +2,6 @@ package com.flowlynx.browser.settings
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,11 +14,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,12 +36,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -54,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.flowlynx.R
 import com.flowlynx.browser.input.rememberFlowlynxHaptics
+import com.flowlynx.browser.onboarding.FlowlynxAppIconBadge
 import com.flowlynx.browser.panels.ExpressiveActionRow
 import com.flowlynx.browser.panels.ExpressiveCardDivider
 import com.flowlynx.browser.panels.ExpressiveMonoBadge
@@ -67,6 +63,8 @@ import com.flowlynx.browser.storage.AppPreferences
 import com.flowlynx.browser.toolbar.CompactHandle
 import com.flowlynx.browser.toolbar.ZenSidebarPolicy
 import com.flowlynx.ui.theme.FlowlynxIcons
+import com.flowlynx.ui.theme.LocalFlowlynxDarkTheme
+import com.flowlynx.ui.theme.OutfitFontFamily
 import kotlin.math.roundToInt
 
 /**
@@ -92,6 +90,9 @@ fun SettingsPanel(
     onOpenClearBrowsingData: () -> Unit,
     onOpenAbout: () -> Unit,
     updateAvailableTag: String? = null,
+    appIconVariant: String = AppIconPolicy.DEFAULT_ICON_VARIANT,
+    appIconDark: Boolean = AppIconPolicy.DEFAULT_ICON_DARK,
+    backContentDescription: String = "Close settings",
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -105,7 +106,7 @@ fun SettingsPanel(
                 subtitle = stringResource(R.string.setting_hub_subtitle),
                 isPrivate = isPrivate,
                 onBack = onBack,
-                backContentDescription = "Close settings",
+                backContentDescription = backContentDescription,
                 backTestTag = "settings-back-button",
             )
 
@@ -196,6 +197,15 @@ fun SettingsPanel(
                         stringResource(R.string.setting_hub_about_summary, appVersion.ifBlank { "1.0" })
                     },
                     onClick = onOpenAbout,
+                    leadingContent = {
+                        FlowlynxAppIconBadge(
+                            size = 40.dp,
+                            iconVariant = appIconVariant,
+                            iconDark = appIconDark,
+                            cornerRadius = 13.dp,
+                            contentDescription = null,
+                        )
+                    },
                     modifier = Modifier.testTag("settings-hub-about"),
                 )
             }
@@ -652,6 +662,8 @@ fun AboutFlowlynxSettingsPage(
     directUpdaterEnabled: Boolean = false,
     notificationsEnabled: Boolean = false,
     onEnableNotifications: () -> Unit = {},
+    appIconVariant: String = AppIconPolicy.DEFAULT_ICON_VARIANT,
+    appIconDark: Boolean = AppIconPolicy.DEFAULT_ICON_DARK,
     modifier: Modifier = Modifier,
 ) {
     var whatsNewExpanded by remember(initialWhatsNewExpanded) {
@@ -660,10 +672,6 @@ fun AboutFlowlynxSettingsPage(
     val releaseEntries = remember(showNonPlayUpdates) {
         ReleaseNotesPolicy.entries(isPlayStoreInstall = !showNonPlayUpdates)
     }
-    val defaultIconSpec = remember { AppIconPolicy.specFor(AppIconPolicy.ICON_DEFAULT) }
-    val previewDark = isSystemInDarkTheme()
-    val crestGrad = (if (previewDark) defaultIconSpec.darkGradientArgb else defaultIconSpec.standardGradientArgb)
-        .map { Color(it) }
 
     Column(
         modifier = modifier
@@ -693,20 +701,13 @@ fun AboutFlowlynxSettingsPage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(58.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Brush.linearGradient(crestGrad)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = painterResource(defaultIconSpec.foregroundRes),
-                        contentDescription = "Flowlynx",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.requiredSize(82.dp),
-                    )
-                }
+                FlowlynxAppIconBadge(
+                    size = 58.dp,
+                    iconVariant = appIconVariant,
+                    iconDark = appIconDark,
+                    cornerRadius = 18.dp,
+                    modifier = Modifier.testTag("settings-about-hero-crest"),
+                )
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1084,6 +1085,7 @@ private fun SettingsHubCategoryRow(
     modifier: Modifier = Modifier,
     iconContainerColor: Color = MaterialTheme.colorScheme.primaryContainer,
     iconContentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
+    leadingContent: (@Composable () -> Unit)? = null,
 ) {
     val haptics = rememberFlowlynxHaptics()
     Row(
@@ -1098,18 +1100,22 @@ private fun SettingsHubCategoryRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Surface(
-            modifier = Modifier.size(40.dp),
-            shape = RoundedCornerShape(13.dp),
-            color = iconContainerColor,
-            contentColor = iconContentColor,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp).clearAndSetSemantics {},
-                )
+        if (leadingContent != null) {
+            leadingContent()
+        } else {
+            Surface(
+                modifier = Modifier.size(40.dp),
+                shape = RoundedCornerShape(13.dp),
+                color = iconContainerColor,
+                contentColor = iconContentColor,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp).clearAndSetSemantics {},
+                    )
+                }
             }
         }
         Column(
@@ -1429,18 +1435,25 @@ fun NavigationControlsSettingsPage(
     prefsAvailable: Boolean,
     autoMorphBubble: Boolean,
     bubbleMagneticSnap: Boolean,
+    bubbleScrollUpReveal: Boolean = AppPreferences.DEFAULT_BUBBLE_SCROLL_UP_REVEAL,
+    bubbleAlpha: Float = AppPreferences.DEFAULT_BUBBLE_ALPHA,
     hapticFeedbackEnabled: Boolean = AppPreferences.DEFAULT_HAPTIC_FEEDBACK_ENABLED,
     sideRailSummary: String,
     handleSummary: String,
     onBack: () -> Unit,
     onAutoMorphBubbleChange: (Boolean) -> Unit,
     onBubbleMagneticSnapChange: (Boolean) -> Unit,
+    onBubbleScrollUpRevealChange: (Boolean) -> Unit = {},
+    onBubbleAlphaChange: (Float) -> Unit = {},
     onHapticFeedbackChange: (Boolean) -> Unit = {},
     onOpenSideRailPosition: () -> Unit,
     onOpenHandlePosition: () -> Unit,
     showSidebarPosition: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    val sanitizedAlpha = AppPreferences.sanitizeBubbleAlpha(bubbleAlpha)
+    var sliderAlpha by remember(sanitizedAlpha) { mutableFloatStateOf(sanitizedAlpha) }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -1477,6 +1490,16 @@ fun NavigationControlsSettingsPage(
             )
             ExpressiveCardDivider()
             ExpressiveSwitchRow(
+                title = stringResource(R.string.setting_scroll_up_reveal_title),
+                summary = stringResource(R.string.setting_scroll_up_reveal_summary),
+                checked = bubbleScrollUpReveal,
+                enabled = prefsAvailable,
+                onCheckedChange = onBubbleScrollUpRevealChange,
+                badge = if (bubbleScrollUpReveal) "ON" else "OFF",
+                modifier = Modifier.testTag("settings-scroll-up-reveal-row"),
+            )
+            ExpressiveCardDivider()
+            ExpressiveSwitchRow(
                 title = stringResource(R.string.setting_magnetic_snap_title),
                 summary = stringResource(R.string.setting_magnetic_snap_summary),
                 checked = bubbleMagneticSnap,
@@ -1484,6 +1507,82 @@ fun NavigationControlsSettingsPage(
                 onCheckedChange = onBubbleMagneticSnapChange,
                 modifier = Modifier.testTag("settings-magnetic-snap-row"),
             )
+            ExpressiveCardDivider()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                    .testTag("settings-bubble-opacity-row"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.setting_bubble_opacity_title),
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = OutfitFontFamily,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = stringResource(R.string.setting_bubble_opacity_summary),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    // Live bubble opacity preview pill
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(
+                            alpha = com.flowlynx.browser.toolbar.BubbleGeometry.resolvedBubbleContainerAlpha(sliderAlpha) * sliderAlpha,
+                        ),
+                        border = BorderStroke(
+                            1.5.dp,
+                            MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f * sliderAlpha),
+                        ),
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = FlowlynxIcons.ArrowUpward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = sliderAlpha),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ) {
+                        Text(
+                            text = AppPreferences.formatBubbleAlphaPercent(sliderAlpha),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Slider(
+                    value = sliderAlpha,
+                    onValueChange = { next ->
+                        val safe = AppPreferences.sanitizeBubbleAlpha(next)
+                        sliderAlpha = safe
+                        onBubbleAlphaChange(safe)
+                    },
+                    valueRange = AppPreferences.MIN_BUBBLE_ALPHA..AppPreferences.MAX_BUBBLE_ALPHA,
+                    enabled = prefsAvailable,
+                    modifier = Modifier.testTag("settings-bubble-opacity-slider"),
+                )
+            }
             if (showSidebarPosition) {
                 ExpressiveCardDivider()
                 ExpressiveActionRow(
@@ -1784,8 +1883,7 @@ private fun AppIconPickerSection(
     enabled: Boolean,
     onSelect: (variant: String, dark: Boolean) -> Unit,
 ) {
-    val systemDark = isSystemInDarkTheme()
-    val previewDark = darkMode || systemDark
+    val resolvedAppDark = LocalFlowlynxDarkTheme.current ?: isSystemInDarkTheme()
     val modeOptions = listOf(
         AppIconPolicy.MODE_AUTO to stringResource(R.string.setting_app_icon_mode_auto),
         AppIconPolicy.MODE_DARK to stringResource(R.string.setting_app_icon_mode_dark),
@@ -1828,8 +1926,6 @@ private fun AppIconPickerSection(
                 ) {
                     rowIcons.forEach { spec ->
                         val isSelected = spec.id == selectedVariant
-                        val gradColors = (if (previewDark) spec.darkGradientArgb else spec.standardGradientArgb)
-                            .map { Color(it) }
                         val shape = RoundedCornerShape(18.dp)
                         val label = stringResource(spec.labelRes)
                         Column(
@@ -1866,20 +1962,14 @@ private fun AppIconPickerSection(
                                     .padding(3.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(RoundedCornerShape(15.dp))
-                                        .background(Brush.linearGradient(gradColors)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Image(
-                                        painter = painterResource(spec.foregroundRes),
-                                        contentDescription = label,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.requiredSize(88.dp),
-                                    )
-                                }
+                                FlowlynxAppIconBadge(
+                                    size = 58.dp,
+                                    iconVariant = spec.id,
+                                    iconDark = darkMode,
+                                    resolvedAppDark = resolvedAppDark,
+                                    cornerRadius = 15.dp,
+                                    contentDescription = label,
+                                )
                                 if (isSelected) {
                                     Box(
                                         modifier = Modifier

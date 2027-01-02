@@ -54,4 +54,58 @@ class AppIconPolicyTest {
             }
         }
     }
+
+    @Test
+    fun resolveIconDarkSurface_autoFollowsResolvedAppThemeAndDarkLocksObsidian() {
+        assertFalse(AppIconPolicy.resolveIconDarkSurface(iconDark = false, resolvedAppDark = false))
+        assertTrue(AppIconPolicy.resolveIconDarkSurface(iconDark = false, resolvedAppDark = true))
+        assertTrue(AppIconPolicy.resolveIconDarkSurface(iconDark = true, resolvedAppDark = false))
+        assertTrue(AppIconPolicy.resolveIconDarkSurface(iconDark = true, resolvedAppDark = true))
+    }
+
+    @Test
+    fun gradientArgbFor_adaptsToVariantModeAndResolvedAppTheme() {
+        for (spec in AppIconPolicy.catalog) {
+            assertEquals(
+                spec.standardGradientArgb,
+                AppIconPolicy.gradientArgbFor(spec.id, iconDark = false, resolvedAppDark = false),
+            )
+            assertEquals(
+                spec.darkGradientArgb,
+                AppIconPolicy.gradientArgbFor(spec.id, iconDark = false, resolvedAppDark = true),
+            )
+            assertEquals(
+                spec.darkGradientArgb,
+                AppIconPolicy.gradientArgbFor(spec.id, iconDark = true, resolvedAppDark = false),
+            )
+            assertEquals(
+                spec.darkGradientArgb,
+                AppIconPolicy.gradientArgbFor(spec.id, iconDark = true, resolvedAppDark = true),
+            )
+        }
+        val defaultSpec = AppIconPolicy.specFor(AppIconPolicy.ICON_DEFAULT)
+        assertEquals(
+            defaultSpec.standardGradientArgb,
+            AppIconPolicy.gradientArgbFor("unknown-variant", iconDark = false, resolvedAppDark = false),
+        )
+    }
+
+    @Test
+    fun ringColorsArgbFor_providesDistinctOpaqueLightAndDarkAccentsPerVariant() {
+        val lightRings = AppIconPolicy.catalog.map {
+            AppIconPolicy.ringColorsArgbFor(it.id, resolvedAppDark = false)
+        }
+        val darkRings = AppIconPolicy.catalog.map {
+            AppIconPolicy.ringColorsArgbFor(it.id, resolvedAppDark = true)
+        }
+        assertEquals(AppIconPolicy.catalog.size, lightRings.toSet().size)
+        assertEquals(AppIconPolicy.catalog.size, darkRings.toSet().size)
+        for ((light, dark) in lightRings.zip(darkRings)) {
+            assertTrue((light.first ushr 24) == 0xFFL)
+            assertTrue((light.second ushr 24) == 0xFFL)
+            assertTrue((dark.first ushr 24) == 0xFFL)
+            assertTrue((dark.second ushr 24) == 0xFFL)
+            assertTrue(light.first != dark.first)
+        }
+    }
 }

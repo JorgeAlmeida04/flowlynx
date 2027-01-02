@@ -449,6 +449,11 @@ fun ZenSidebar(
                                     },
                                 )
                             }
+                            val zenIsClearAction = UrlPill.resolveEditorCloseAction(editorValue.text) ==
+                                UrlPill.EditorCloseAction.CLEAR_TEXT
+                            val zenClearOrCloseDesc = stringResource(
+                                if (zenIsClearAction) R.string.desc_clear_url_editor else R.string.desc_close_url_editor,
+                            )
                             Box(
                                 modifier = Modifier
                                     .testTag(ZenSidebarTestTags.BTN_URL_CLOSE)
@@ -457,10 +462,21 @@ fun ZenSidebar(
                                     .clickable(
                                         enabled = actionsEnabled,
                                         role = Role.Button,
-                                        onClick = { callbacks.onUrlEditorExpandedChanged(false) },
+                                        onClick = {
+                                            when (UrlPill.resolveEditorCloseAction(editorValue.text)) {
+                                                UrlPill.EditorCloseAction.CLEAR_TEXT -> {
+                                                    editorValue = TextFieldValue("")
+                                                    runCatching { editorFocus.requestFocus() }
+                                                    keyboardController?.show()
+                                                }
+                                                UrlPill.EditorCloseAction.DISMISS_EDITOR -> {
+                                                    callbacks.onUrlEditorExpandedChanged(false)
+                                                }
+                                            }
+                                        },
                                     )
                                     .semantics {
-                                        contentDescription = "Close address editor"
+                                        contentDescription = zenClearOrCloseDesc
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {

@@ -116,6 +116,8 @@ internal class PullToRefreshHost(
     context: Context,
     private val canPull: () -> Boolean,
     private val onTriggerReload: () -> Unit,
+    private val canFullscreenSwipeExit: (startYPx: Float, viewportHeightPx: Float) -> Boolean = { _, _ -> false },
+    private val onFullscreenSwipeExit: () -> Unit = {},
 ) : FrameLayout(context) {
 
     private val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
@@ -131,6 +133,21 @@ internal class PullToRefreshHost(
     private var crossedThreshold = false
     private var refreshing = false
     private var lastRawDy = 0f
+
+    private var fullscreenSwipeCandidate = false
+    private var fullscreenSwipeActive = false
+    private var fullscreenLastDx = 0f
+    private var fullscreenLastDy = 0f
+    private var fullscreenVelocityTracker: android.view.VelocityTracker? = null
+
+    private fun resetFullscreenSwipe() {
+        fullscreenSwipeCandidate = false
+        fullscreenSwipeActive = false
+        fullscreenLastDx = 0f
+        fullscreenLastDy = 0f
+        fullscreenVelocityTracker?.recycle()
+        fullscreenVelocityTracker = null
+    }
 
     private val indicatorView = ReloadPillIndicatorView(context).apply {
         visibility = View.GONE
@@ -171,43 +188,64 @@ internal class PullToRefreshHost(
     fun cancelActiveDrag() {
         dragging = false
         crossedThreshold = false
-        activePointerId = MotionEvent.INVALID_POINTER_ID
+        if (!fullscreenSwipeCandidate && !fullscreenSwipeActive) {
+            activePointerId = MotionEvent.INVALID_POINTER_ID
+        }
         lastRawDy = 0f
         if (!refreshing) settleHidden()
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        if (refreshing) {
-            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
-                activePointerId = MotionEvent.INVALID_POINTER_ID
-                dragging = false
-            }
-            return false
-        }
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                resetFullscreenSwipe()
                 activePointerId = ev.getPointerId(0)
                 downX = ev.x
                 downY = ev.y
                 dragging = false
                 crossedThreshold = false
                 lastRawDy = 0f
+                if (canFullscreenSwipeExit(ev.y, height.toFloat())) {
+                    fullscreenSwipeCandidate = true
+                    fullscreenVelocityTracker = android.view.VelocityTracker.obtain().apply {
+                        addMovement(ev)
+                    }
+                }
                 return false
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 // Never intercept multi-touch (e.g., pinch zoom).
+                resetFullscreenSwipe()
                 cancelActiveDrag()
                 return false
             }
             MotionEvent.ACTION_MOVE -> {
-                if (ev.pointerCount > 1 || !canPull()) {
-                    if (dragging) cancelActiveDrag()
+                if (ev.pointerCount > 1) {
+                    resetFullscreenSwipe()
+                    cancelActiveDrag()
                     return false
                 }
                 val idx = ev.findPointerIndex(activePointerId)
                 if (idx < 0) return false
                 val dx = ev.getX(idx) - downX
                 val dy = ev.getY(idx) - downY
+                if (fullscreenSwipeCandidate) {
+                    fullscreenVelocityTracker?.addMovement(ev)
+                    fullscreenLastDx = dx
+                    fullscreenLastDy = dy
+                    if (!fullscreenSwipeActive &&
+                        FullscreenPolicy.shouldInterceptFullscreenVerticalSwipe(dx, dy, density)
+                    ) {
+                        fullscreenSwipeActive = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        return true
+                    }
+                    return fullscreenSwipeActive
+                }
+                if (refreshing || !canPull()) {
+                    if (dragging) cancelActiveDrag()
+                    return false
+                }
                 if (!dragging && dy > touchSlop * 1.5f && dy > abs(dx) * 1.5f && canPull()) {
                     dragging = true
                     lastRawDy = dy
@@ -226,6 +264,7 @@ internal class PullToRefreshHost(
             -> {
                 activePointerId = MotionEvent.INVALID_POINTER_ID
                 dragging = false
+                resetFullscreenSwipe()
                 return false
             }
         }
@@ -233,6 +272,51 @@ internal class PullToRefreshHost(
     }
 
     override fun onTouchEvent(ev: MotionEvent): Boolean {
+        if (fullscreenSwipeActive) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    resetFullscreenSwipe()
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val idx = ev.findPointerIndex(activePointerId)
+                    if (idx < 0) return true
+                    fullscreenVelocityTracker?.addMovement(ev)
+                    fullscreenLastDx = ev.getX(idx) - downX
+                    fullscreenLastDy = ev.getY(idx) - downY
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val idx = ev.findPointerIndex(activePointerId)
+                    if (idx >= 0) {
+                        fullscreenVelocityTracker?.addMovement(ev)
+                        fullscreenLastDx = ev.getX(idx) - downX
+                        fullscreenLastDy = ev.getY(idx) - downY
+                    }
+                    fullscreenVelocityTracker?.computeCurrentVelocity(1000)
+                    val vy = fullscreenVelocityTracker?.yVelocity ?: 0f
+                    val shouldExit = FullscreenPolicy.shouldExitFullscreenForVerticalSwipe(
+                        dxPx = fullscreenLastDx,
+                        dyPx = fullscreenLastDy,
+                        velocityYPxPerSec = vy,
+                        density = density,
+                    )
+                    resetFullscreenSwipe()
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    if (shouldExit) {
+                        com.flowlynx.browser.input.FlowlynxHaptics.tick(this)
+                        onFullscreenSwipeExit()
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    resetFullscreenSwipe()
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    return true
+                }
+            }
+            return true
+        }
         if (!dragging) return super.onTouchEvent(ev)
         when (ev.actionMasked) {
             MotionEvent.ACTION_MOVE -> {

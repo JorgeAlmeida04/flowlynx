@@ -348,10 +348,48 @@ class FlowlynxApp : Application() {
         if (pendingExternalDeliveries.peekFirst() === delivery) pendingExternalDeliveries.removeFirst()
     }
     fun ownsUi(callbacks: UiCallbacks): Boolean = uiCallbacks === callbacks
+    /**
+     * Main-confined web prompt host (Web Share API, JS alert/confirm/prompt,
+     * `<select>` choices, before-unload, repost confirmation), owned by
+     * `MainActivity`. Null dismisses/aborts safely so Gecko never hangs.
+     */
+    interface WebPromptHost {
+        fun onSharePrompt(
+            prompt: GeckoSession.PromptDelegate.SharePrompt,
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>
+
+        fun onAlertPrompt(
+            prompt: GeckoSession.PromptDelegate.AlertPrompt,
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>
+
+        fun onButtonPrompt(
+            prompt: GeckoSession.PromptDelegate.ButtonPrompt,
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>
+
+        fun onTextPrompt(
+            prompt: GeckoSession.PromptDelegate.TextPrompt,
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>
+
+        fun onChoicePrompt(
+            prompt: GeckoSession.PromptDelegate.ChoicePrompt,
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>
+
+        fun onBeforeUnloadPrompt(
+            prompt: GeckoSession.PromptDelegate.BeforeUnloadPrompt,
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>
+
+        fun onRepostConfirmPrompt(
+            prompt: GeckoSession.PromptDelegate.RepostConfirmPrompt,
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>
+    }
+
+    var webPromptHost: WebPromptHost? = null
+
     fun releaseUi(callbacks: UiCallbacks): Boolean {
         if (!ownsUi(callbacks)) return false
         uiCallbacks = null
         permissionPrompter = null
+        webPromptHost = null
         return true
     }
 
@@ -1274,6 +1312,9 @@ class FlowlynxApp : Application() {
                 isChangingConfigurations = isChangingConfigurations,
             )
         ) {
+            // Even when Background Play stays on, demote non-playing tabs so Android's
+            // LMK on 4GB devices does not treat idle tabs as foreground-critical.
+            syncSessionPriorityHints(appInBackground = !isInPictureInPicture && !isChangingConfigurations)
             return
         }
         val targets = buildSet {
@@ -1290,6 +1331,7 @@ class FlowlynxApp : Application() {
         // Deactivate the foreground session so Gecko natively marks the document
         // hidden and halts any media when Background Play is OFF.
         runCatching { activeTabOrNull()?.session?.setActive(false) }
+        syncSessionPriorityHints(appInBackground = true)
         syncWebExtensionActiveTab(null)
     }
 
@@ -1603,6 +1645,12 @@ class FlowlynxApp : Application() {
         }
     }
 
+    fun hasActiveMediaSessionForTab(tabId: UUID?): Boolean {
+        if (tabId == null) return false
+        if (activeMediaSnapshot?.tabId == tabId || audioPinTabId == tabId) return true
+        return synchronized(audioMediaSessions) { audioMediaSessions.containsKey(tabId) }
+    }
+
     fun shouldKeepSessionActiveInBackground(tab: Tab?): Boolean {
         if (tab == null || tab.pendingDelete || tab.pendingDismiss) return false
         return MediaPlaybackPolicy.shouldKeepBackgroundSessionActive(
@@ -1626,6 +1674,38 @@ class FlowlynxApp : Application() {
     }
 
     /**
+     * Synchronize GeckoView process priority hints across all resident sessions.
+     * Only visible foreground tab(s) and an actively playing background audio-pinned
+     * tab keep `PRIORITY_HIGH`; all other background tabs demote to `PRIORITY_DEFAULT`
+     * so 4GB devices avoid pinning multiple content processes at high OOM priority.
+     */
+    fun syncSessionPriorityHints(
+        appInBackground: Boolean = !isActivityForeground && !isActivityInPictureInPicture,
+    ) {
+        if (Looper.myLooper() != Looper.getMainLooper()) return
+        val activeId = runCatching { activeTabOrNull()?.id }.getOrNull()
+        val pinnedId = audioPinTabId
+        val playingId = activeMediaSnapshot
+            ?.takeIf { it.state == MediaPlaybackPolicy.PlaybackState.PLAYING }
+            ?.tabId
+        val splitVisible = visibleSplitPaneTabIds
+        for (tab in allResidentTabs()) {
+            val session = tab.session ?: continue
+            val isForegroundVisible = !appInBackground && (tab.id == activeId || tab.id in splitVisible)
+            val high = ResidentPoolPolicy.shouldUseHighPriority(
+                isForegroundVisible = isForegroundVisible,
+                isAudioPinned = tab.id == pinnedId,
+                isActivelyPlayingMedia = tab.id == playingId,
+            )
+            runCatching {
+                session.setPriorityHint(
+                    if (high) GeckoSession.PRIORITY_HIGH else GeckoSession.PRIORITY_DEFAULT,
+                )
+            }
+        }
+    }
+
+    /**
      * Keep a backgrounded session `setActive(true)` strictly while Background
      * Play is enabled and verified media playback is actively `PLAYING` on
      * that tab; drop back to `setActive(false)` as soon as playback pauses,
@@ -1637,8 +1717,10 @@ class FlowlynxApp : Application() {
             try {
                 if (shouldKeepSessionActiveInBackground(tab)) {
                     tab.session?.setActive(true)
+                    tab.session?.setPriorityHint(GeckoSession.PRIORITY_HIGH)
                 } else {
                     tab.session?.setActive(false)
+                    tab.session?.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
                 }
             } catch (_: Exception) {
             }
@@ -1691,6 +1773,32 @@ class FlowlynxApp : Application() {
             getSharedPreferences("flowlynx_ui_cache", MODE_PRIVATE).edit()
                 .putString("theme_mode", AppPreferences.sanitizeThemeMode(themeMode))
                 .putBoolean("extra_expressive_radii", extraExpressiveRadii)
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Fast non-sensitive cache for the selected app icon variant + Auto/Dark mode so
+     * cold-start crests (restoring overlay, About, Fast Setup) render the user's chosen
+     * Flowlynx icon from Frame 0 without blocking on DataStore disk I/O.
+     */
+    fun readCachedAppIcon(): Pair<String, Boolean> {
+        return try {
+            val sp = getSharedPreferences("flowlynx_ui_cache", MODE_PRIVATE)
+            AppPreferences.sanitizeAppIconVariant(sp.getString("app_icon_variant", null)) to
+                sp.getBoolean("app_icon_dark", com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_DARK)
+        } catch (_: Exception) {
+            com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_VARIANT to
+                com.flowlynx.browser.settings.AppIconPolicy.DEFAULT_ICON_DARK
+        }
+    }
+
+    fun cacheAppIcon(variant: String, dark: Boolean) {
+        try {
+            getSharedPreferences("flowlynx_ui_cache", MODE_PRIVATE).edit()
+                .putString("app_icon_variant", AppPreferences.sanitizeAppIconVariant(variant))
+                .putBoolean("app_icon_dark", dark)
                 .apply()
         } catch (_: Exception) {
         }
@@ -1757,6 +1865,12 @@ class FlowlynxApp : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        // Shed disposable preview bitmap RAM progressively before Android escalates
+        // to LMKD killing live tabs on 4GB devices.
+        ResidentPoolPolicy.previewCacheTrimFraction(level)?.let { fraction ->
+            runCatching { TabPreviewCache.trimToFraction(fraction) }
+        }
+        runCatching { syncSessionPriorityHints() }
         // Lighter, media-friendly memory pressure handling: normal app backgrounding
         // (TRIM_MEMORY_UI_HIDDEN) checkpoints state without aggressively suspending
         // open tabs down to 3. Only genuine critical OS memory signals latch pressure.
@@ -1803,6 +1917,8 @@ class FlowlynxApp : Application() {
 
     override fun onLowMemory() {
         super.onLowMemory()
+        runCatching { TabPreviewCache.trimToFraction(0f) }
+        runCatching { syncSessionPriorityHints() }
         try {
             if (tabCoordinator.shouldLatchPressure(residentSessionCount())) {
                 pressureLatched = true
@@ -1856,9 +1972,12 @@ class FlowlynxApp : Application() {
             addAll(visibleSplitPaneTabIds)
         }
         val softMedia = synchronized(audioMediaSessions) { audioMediaSessions.keys.toSet() }
-        val pick = ResidentPoolPolicy.selectVictimWithMediaPreference(
+        val activeWorkspaceTabIds = runCatching { activeWorkspace().tabs.map { it.id }.toSet() }
+            .getOrDefault(emptySet())
+        val pick = ResidentPoolPolicy.selectVictimWithWorkspaceAndMediaPreference(
             tabs = entries,
             activeId = activeId,
+            activeWorkspaceTabIds = activeWorkspaceTabIds,
             hardProtectedIds = protected,
             softMediaIds = softMedia,
         ) ?: return null
@@ -3461,6 +3580,84 @@ class FlowlynxApp : Application() {
                 handleAudioPlaybackEnded(id, creationGeneration)
             }
         }
+        // v1.5.4 Web prompts: Web Share API (`navigator.share` on YouTube and across
+        // the web) plus core JS alert/confirm/prompt, `<select>` choice pickers,
+        // before-unload, and form-repost prompts. Owner, generation, and foreground
+        // fencing guarantees stale/background sessions never hijack the active UI.
+        newSession.promptDelegate = object : GeckoSession.PromptDelegate {
+            private fun activePromptHost(sess: GeckoSession): WebPromptHost? {
+                val (workspace, index) = findTab(sess)
+                if (workspace == null || index == -1) return null
+                if (tabCoordinator.isWorkspaceFenced(workspace.id.toString()) || workspace.id in purgingWorkspaceIds) return null
+                val tab = workspace.tabs[index]
+                if (tab.session !== sess || tab.pendingDelete || tab.pendingDismiss) return null
+                if (ownerId != null && tab.id != ownerId) return null
+                if (tab.generation != creationGeneration) return null
+                val isVisible = activeWorkspace().id == workspace.id &&
+                    (activeTabOrNull() === tab || tab.id in visibleSplitPaneTabIds)
+                if (!isVisible) return null
+                return webPromptHost
+            }
+
+            override fun onSharePrompt(
+                sess: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.SharePrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val host = activePromptHost(sess)
+                    ?: return GeckoResult.fromValue(
+                        prompt.confirm(GeckoSession.PromptDelegate.SharePrompt.Result.ABORT),
+                    )
+                return host.onSharePrompt(prompt)
+            }
+
+            override fun onAlertPrompt(
+                sess: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AlertPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val host = activePromptHost(sess) ?: return GeckoResult.fromValue(prompt.dismiss())
+                return host.onAlertPrompt(prompt)
+            }
+
+            override fun onButtonPrompt(
+                sess: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ButtonPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val host = activePromptHost(sess) ?: return GeckoResult.fromValue(prompt.dismiss())
+                return host.onButtonPrompt(prompt)
+            }
+
+            override fun onTextPrompt(
+                sess: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.TextPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val host = activePromptHost(sess) ?: return GeckoResult.fromValue(prompt.dismiss())
+                return host.onTextPrompt(prompt)
+            }
+
+            override fun onChoicePrompt(
+                sess: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ChoicePrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val host = activePromptHost(sess) ?: return GeckoResult.fromValue(prompt.dismiss())
+                return host.onChoicePrompt(prompt)
+            }
+
+            override fun onBeforeUnloadPrompt(
+                sess: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.BeforeUnloadPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val host = activePromptHost(sess) ?: return GeckoResult.fromValue(prompt.dismiss())
+                return host.onBeforeUnloadPrompt(prompt)
+            }
+
+            override fun onRepostConfirmPrompt(
+                sess: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.RepostConfirmPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val host = activePromptHost(sess) ?: return GeckoResult.fromValue(prompt.dismiss())
+                return host.onRepostConfirmPrompt(prompt)
+            }
+        }
         // Spec 6.3 workspace-scoped origin permissions: camera, microphone,
         // geolocation, and push requests gate on one native prompt (origin +
         // capability) with workspace/privacy-scoped overrides. Owner and
@@ -4117,8 +4314,10 @@ class FlowlynxApp : Application() {
             val isOpen = runCatching { session.isOpen }.getOrDefault(false)
             if (!isOpen) {
                 handleContentKill(session, tab.id, tab.generation)
+                syncSessionPriorityHints(appInBackground = false)
                 return tab.session != null
             }
+            syncSessionPriorityHints(appInBackground = false)
             return false
         }
         // Also recover a foreground tab that was evicted while backgrounded.
@@ -4131,9 +4330,11 @@ class FlowlynxApp : Application() {
             admitSuspendedForegroundTab(workspace, tab)
             if (tab.session != null) {
                 activateForeground()
+                syncSessionPriorityHints(appInBackground = false)
                 return true
             }
         }
+        syncSessionPriorityHints(appInBackground = false)
         return false
     }
 
@@ -4718,12 +4919,16 @@ class FlowlynxApp : Application() {
                 )
             }
             val softMedia = synchronized(audioMediaSessions) { audioMediaSessions.keys.toSet() }
+            val activeWorkspaceTabIds = runCatching { activeWorkspace().tabs.map { it.id }.toSet() }
+                .getOrDefault(emptySet())
             // Pending-dismiss holds count toward the bound and may suspend
-            // within the same 1500 ms budget (no extra slot); ordinary non-media
+            // within the same 1500 ms budget (no extra slot); inactive-workspace
+            // tabs suspend before active-workspace tabs, and ordinary non-media
             // tabs suspend before paused media tabs (e.g., YouTube).
-            val pick = ResidentPoolPolicy.selectVictimWithMediaPreference(
+            val pick = ResidentPoolPolicy.selectVictimWithWorkspaceAndMediaPreference(
                 tabs = entries,
                 activeId = activeId,
+                activeWorkspaceTabIds = activeWorkspaceTabIds,
                 hardProtectedIds = protected,
                 softMediaIds = softMedia,
             ) ?: return null
@@ -4978,10 +5183,7 @@ class FlowlynxApp : Application() {
             restoreFailed = tab.restoreFailed,
             loadFailed = tab.loadFailed,
         )
-        try {
-            session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
-        } catch (_: Exception) {
-        }
+        syncSessionPriorityHints(appInBackground = false)
         tab.session?.setActive(true)
         try {
             permissionDocumentChanged(session)

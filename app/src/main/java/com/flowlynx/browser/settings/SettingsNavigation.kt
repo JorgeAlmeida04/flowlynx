@@ -78,6 +78,17 @@ object SettingsNavigation {
             (route is SettingsRoute.About && route.openedFromUpgradePill)
 
     /**
+     * True when Compose `BackHandler` should intercept system Back to step up
+     * one level — either to a parent Settings route OR back to the parked 3-dot
+     * menu when Settings Root was launched from it (never when deep-linked from
+     * the upgrade pill).
+     */
+    fun shouldInterceptSystemBack(
+        route: SettingsRoute,
+        returnToPageMenu: Boolean,
+    ): Boolean = !isDirectCloseOnBack(route) || (returnToPageMenu && route is SettingsRoute.Root)
+
+    /**
      * Resolve the parent route when pressing the in-sheet Back arrow or system Back.
      * Returns null when Settings itself should close cleanly back to the page.
      */

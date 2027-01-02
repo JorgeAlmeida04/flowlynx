@@ -273,6 +273,20 @@ fun BoxWithConstraintsScope.AdaptiveChromeBar(
         }
     }
 
+    val handleEditorCloseOrClear: () -> Unit = {
+        when (UrlPill.resolveEditorCloseAction(editorValue.text)) {
+            UrlPill.EditorCloseAction.CLEAR_TEXT -> {
+                editorValue = TextFieldValue("")
+                callbacks.onDraftUrlChange("")
+                runCatching { editorFocus.requestFocus() }
+                keyboardController?.show()
+            }
+            UrlPill.EditorCloseAction.DISMISS_EDITOR -> {
+                callbacks.onUrlCancel()
+            }
+        }
+    }
+
     if (!state.wide) {
         PhoneNavigationPill(
             state = state,
@@ -283,6 +297,7 @@ fun BoxWithConstraintsScope.AdaptiveChromeBar(
                 editorValue = next
                 callbacks.onDraftUrlChange(next.text)
             },
+            onEditorCloseOrClear = handleEditorCloseOrClear,
             backFocus = backFocus,
             forwardFocus = forwardFocus,
             tabsFocus = tabsFocus,
@@ -301,6 +316,7 @@ fun BoxWithConstraintsScope.AdaptiveChromeBar(
                 editorValue = next
                 callbacks.onDraftUrlChange(next.text)
             },
+            onEditorCloseOrClear = handleEditorCloseOrClear,
             backFocus = backFocus,
             forwardFocus = forwardFocus,
             tabsFocus = tabsFocus,
@@ -320,6 +336,7 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
     interactive: Boolean,
     editorValue: TextFieldValue,
     onEditorValueChange: (TextFieldValue) -> Unit,
+    onEditorCloseOrClear: () -> Unit,
     backFocus: FocusRequester,
     forwardFocus: FocusRequester,
     tabsFocus: FocusRequester,
@@ -663,11 +680,15 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                         )
                     }
                 }
+                val isClearAction = UrlPill.resolveEditorCloseAction(editorValue.text) ==
+                    UrlPill.EditorCloseAction.CLEAR_TEXT
                 ChromeIconTarget(
                     tag = ChromeTestTags.BTN_CLOSE_OMNIBOX,
-                    contentDescription = stringResource(R.string.desc_close_url_editor),
+                    contentDescription = stringResource(
+                        if (isClearAction) R.string.desc_clear_url_editor else R.string.desc_close_url_editor,
+                    ),
                     enabled = actionsEnabled,
-                    onClick = callbacks.onUrlCancel,
+                    onClick = onEditorCloseOrClear,
                     modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
@@ -679,30 +700,14 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                 }
             }
         } else {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp, bottom = 7.dp, start = 8.dp, end = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .padding(horizontal = 8.dp, vertical = 10.dp)
+                    .then(if (narrowPane) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                // Top drag handle bar
-                Box(
-                    modifier = Modifier
-                        .testTag(ChromeTestTags.DRAG_BAR)
-                        .padding(bottom = 5.dp)
-                        .size(width = 36.dp, height = 4.dp)
-                        .background(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                            shape = CircleShape,
-                        ),
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(if (narrowPane) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
                     // 1. Back
                     HistoryNavButton(
                         tag = ChromeTestTags.BTN_BACK,
@@ -924,7 +929,6 @@ private fun BoxWithConstraintsScope.PhoneNavigationPill(
                 }
             }
         }
-        }
     }
 }
 
@@ -936,6 +940,7 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
     interactive: Boolean,
     editorValue: TextFieldValue,
     onEditorValueChange: (TextFieldValue) -> Unit,
+    onEditorCloseOrClear: () -> Unit,
     backFocus: FocusRequester,
     forwardFocus: FocusRequester,
     tabsFocus: FocusRequester,
@@ -971,6 +976,7 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
     val dockToLeftDesc = stringResource(R.string.rail_dock_to_left_desc)
     val dockToRightDesc = stringResource(R.string.rail_dock_to_right_desc)
     val copyUrlDesc = stringResource(R.string.action_copy_url)
+    val clearUrlDesc = stringResource(R.string.desc_clear_url_editor)
     val closeUrlDesc = stringResource(R.string.desc_close_url_editor)
 
     var draggingRail by remember { mutableStateOf(false) }
@@ -1516,7 +1522,9 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
                         )
                     }
                 }
-                // Close Popout button
+                // Clear text when non-empty (keeping keyboard open), or close popout when empty.
+                val wideIsClearAction = UrlPill.resolveEditorCloseAction(editorValue.text) ==
+                    UrlPill.EditorCloseAction.CLEAR_TEXT
                 Surface(
                     modifier = Modifier
                         .testTag(ChromeTestTags.BTN_CLOSE_OMNIBOX)
@@ -1524,9 +1532,9 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
                         .clickable(
                             enabled = actionsEnabled,
                             role = Role.Button,
-                            onClick = callbacks.onUrlCancel,
+                            onClick = onEditorCloseOrClear,
                         )
-                        .semantics { contentDescription = closeUrlDesc },
+                        .semantics { contentDescription = if (wideIsClearAction) clearUrlDesc else closeUrlDesc },
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     contentColor = MaterialTheme.colorScheme.onSurface,
@@ -1566,6 +1574,7 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
     paneHeightPx: Float,
     edgeInsetPx: Float,
     dragging: Boolean,
+    bubbleIdleAlpha: Float = BubbleGeometry.BUBBLE_IDLE_ALPHA,
     isLoading: Boolean = false,
     loadProgress: Int = 0,
     tuckedForVerticalVideo: Boolean = false,
@@ -1626,11 +1635,14 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
         animationSpec = spatialSpring,
         label = "bubble-drag-scale",
     )
+    val resolvedIdleAlpha = AppPreferences.sanitizeBubbleAlpha(bubbleIdleAlpha)
+    val resolvedDragAlpha = maxOf(BubbleGeometry.BUBBLE_DRAG_ALPHA, resolvedIdleAlpha)
+    val resolvedTuckAlpha = minOf(BubbleGeometry.SHORTS_TUCK_ALPHA, resolvedIdleAlpha)
     val animatedSurfaceAlpha by animateFloatAsState(
         targetValue = when {
-            dragging -> BubbleGeometry.BUBBLE_DRAG_ALPHA
-            isTuckedEdgeHandle -> BubbleGeometry.SHORTS_TUCK_ALPHA
-            else -> BubbleGeometry.BUBBLE_IDLE_ALPHA
+            dragging -> resolvedDragAlpha
+            isTuckedEdgeHandle -> resolvedTuckAlpha
+            else -> resolvedIdleAlpha
         },
         animationSpec = spatialSpring,
         label = "bubble-surface-alpha",
@@ -1639,9 +1651,9 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
     val surfaceAlpha = if (motionEnabled) {
         animatedSurfaceAlpha
     } else when {
-        dragging -> BubbleGeometry.BUBBLE_DRAG_ALPHA
-        isTuckedEdgeHandle -> BubbleGeometry.SHORTS_TUCK_ALPHA
-        else -> BubbleGeometry.BUBBLE_IDLE_ALPHA
+        dragging -> resolvedDragAlpha
+        isTuckedEdgeHandle -> resolvedTuckAlpha
+        else -> resolvedIdleAlpha
     }
     val morphScale = lerp(BubbleGeometry.BUBBLE_INITIAL_SCALE, 1f, morphProgress).coerceAtLeast(0.05f)
     val inv = 1f - morphProgress
@@ -1758,7 +1770,9 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
         } else {
             RoundedCornerShape(radii.bubble)
         },
-        color = MaterialTheme.colorScheme.primary.copy(alpha = BubbleGeometry.BUBBLE_CONTAINER_ALPHA),
+        color = MaterialTheme.colorScheme.primary.copy(
+            alpha = BubbleGeometry.resolvedBubbleContainerAlpha(resolvedIdleAlpha),
+        ),
         contentColor = MaterialTheme.colorScheme.onPrimary,
         border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f)),
         shadowElevation = 0.dp,
@@ -2475,22 +2489,38 @@ private fun PillLoadingOverlay(
         modifier = Modifier.fillMaxSize(),
     ) {
         val primary = MaterialTheme.colorScheme.primary
+        val clampedProgress = animatedProgress.coerceIn(0f, 1f)
         Box(modifier = Modifier.fillMaxSize()) {
-            // Soft tonal fill sweep behind domain text
+            // Soft feathered tonal fill sweep behind domain text (no harsh vertical seam)
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .fillMaxWidth(animatedProgress.coerceIn(0f, 1f))
-                    .background(primary.copy(alpha = shimmerAlpha)),
+                    .fillMaxWidth(clampedProgress)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.horizontalGradient(
+                            colors = listOf(
+                                primary.copy(alpha = shimmerAlpha),
+                                primary.copy(alpha = shimmerAlpha * 0.65f),
+                                primary.copy(alpha = 0f),
+                            ),
+                        ),
+                    ),
             )
-            // Crisp M3 progress accent along the bottom inner edge of the pill
+            // Crisp M3 progress accent inset cleanly along the flat bottom inner segment
+            // so the capsule's 20dp semicircular corners never slice low-progress slivers.
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .fillMaxWidth(animatedProgress.coerceIn(0f, 1f))
-                    .height(2.5.dp)
-                    .background(primary, shape = CircleShape),
-            )
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(clampedProgress)
+                        .height(2.5.dp)
+                        .background(primary, shape = CircleShape),
+                )
+            }
         }
     }
 }

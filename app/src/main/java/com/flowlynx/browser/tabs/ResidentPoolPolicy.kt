@@ -88,6 +88,32 @@ object ResidentPoolPolicy {
         trimLevel == 15 /* TRIM_MEMORY_RUNNING_CRITICAL */ ||
             trimLevel >= 60 /* TRIM_MEMORY_MODERATE / TRIM_MEMORY_COMPLETE */
 
+    /**
+     * Progressive disposable preview-cache trim fraction for `onTrimMemory`.
+     * Sheds thumbnail bitmap RAM early on `RUNNING_LOW` (10) / `BACKGROUND` (40)
+     * so Android's LMKD on 4GB devices does not escalate to killing live tabs.
+     * Returns `null` when no trim is needed.
+     */
+    fun previewCacheTrimFraction(trimLevel: Int): Float? = when {
+        trimLevel == 15 || trimLevel >= 60 -> 0f
+        trimLevel == 10 || trimLevel == 40 -> 0.5f
+        else -> null
+    }
+
+    /**
+     * Process priority hint policy for GeckoSessions.
+     *
+     * Only the visible foreground tab(s) and an actively playing background
+     * audio-pinned tab should hold `PRIORITY_HIGH`. Demoting all other
+     * background tabs to `PRIORITY_DEFAULT` prevents 4GB devices from pinning
+     * multiple content processes at high importance until `lmkd` kills them.
+     */
+    fun shouldUseHighPriority(
+        isForegroundVisible: Boolean,
+        isAudioPinned: Boolean,
+        isActivelyPlayingMedia: Boolean,
+    ): Boolean = isForegroundVisible || (isAudioPinned && isActivelyPlayingMedia)
+
     data class PoolEntry(
         val id: UUID,
         val lastActiveSeq: Long,
@@ -125,6 +151,31 @@ object ResidentPoolPolicy {
         }
         return selectVictim(tabs, activeId, hardProtectedIds + softMediaIds)
             ?: selectVictim(tabs, activeId, hardProtectedIds)
+    }
+
+    /**
+     * Workspace- and media-aware LRU victim selection for multi-workspace RAM
+     * efficiency (especially on 4GB devices):
+     * 1. Non-media tabs in inactive workspaces (LRU)
+     * 2. Non-media tabs in the active workspace (LRU)
+     * 3. Paused media tabs in inactive workspaces (LRU)
+     * 4. Paused media tabs in the active workspace (LRU)
+     *
+     * Hard-protected tabs (visible foreground tab, visible split panes,
+     * actively playing audio pin, moving tabs) are never evicted.
+     */
+    fun selectVictimWithWorkspaceAndMediaPreference(
+        tabs: List<PoolEntry>,
+        activeId: UUID?,
+        activeWorkspaceTabIds: Set<UUID>,
+        hardProtectedIds: Set<UUID> = emptySet(),
+        softMediaIds: Set<UUID> = emptySet(),
+    ): PoolEntry? {
+        val otherWorkspaceTabs = tabs.filter { it.id !in activeWorkspaceTabIds }
+        selectVictim(otherWorkspaceTabs, activeId, hardProtectedIds + softMediaIds)?.let { return it }
+        selectVictim(tabs, activeId, hardProtectedIds + softMediaIds)?.let { return it }
+        selectVictim(otherWorkspaceTabs, activeId, hardProtectedIds)?.let { return it }
+        return selectVictim(tabs, activeId, hardProtectedIds)
     }
 
     fun needsEviction(residentCount: Int, bound: Int, targetHasSession: Boolean): Boolean =

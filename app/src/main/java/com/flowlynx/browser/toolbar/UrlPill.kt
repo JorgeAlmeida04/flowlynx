@@ -18,6 +18,18 @@ object UrlPill {
 
     enum class LockState { NONE, SECURE, NOT_SECURE }
 
+    /**
+     * Action taken when tapping the trailing `X` button in the expanded URL editor:
+     * - [CLEAR_TEXT]: when the field has any text, clear it while keeping editor focus
+     *   and the soft keyboard open so the user can immediately type a new URL/search.
+     * - [DISMISS_EDITOR]: when the field is already empty, close the URL editor and
+     *   dismiss the keyboard.
+     */
+    enum class EditorCloseAction { CLEAR_TEXT, DISMISS_EDITOR }
+
+    fun resolveEditorCloseAction(currentDraft: String?): EditorCloseAction =
+        if (!currentDraft.isNullOrEmpty()) EditorCloseAction.CLEAR_TEXT else EditorCloseAction.DISMISS_EDITOR
+
     sealed interface SubmitDecision {
         /** Empty/whitespace: silent collapse, no navigation, no session. */
         data object NoopCollapse : SubmitDecision

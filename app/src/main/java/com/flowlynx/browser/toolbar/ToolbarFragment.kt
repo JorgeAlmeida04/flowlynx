@@ -51,6 +51,7 @@ class ToolbarFragment : Fragment() {
     private var handleSide by mutableStateOf(AppPreferences.SIDE_RAIL_RIGHT)
     private var handleHeight by mutableFloatStateOf(0.6f)
     private var bubbleMagneticSnap by mutableStateOf(AppPreferences.DEFAULT_BUBBLE_MAGNETIC_SNAP)
+    private var bubbleIdleAlpha by mutableFloatStateOf(AppPreferences.DEFAULT_BUBBLE_ALPHA)
     private var chromeTheme by mutableStateOf(WorkspaceTheme.THEME_SYSTEM)
     private var chromePrivate by mutableStateOf(false)
     private var chromeThemeMode by mutableStateOf(AppPreferences.DEFAULT_THEME_MODE)
@@ -148,6 +149,7 @@ class ToolbarFragment : Fragment() {
                         handleSide = handleSide,
                         handleHeight = handleHeight,
                         magneticSnap = bubbleMagneticSnap,
+                        bubbleIdleAlpha = bubbleIdleAlpha,
                         handlePositionRevision = handlePositionRevision,
                         onHandlePosition = { side, height ->
                             wideBubbleUserPositioned = true
@@ -327,9 +329,16 @@ class ToolbarFragment : Fragment() {
         onHandlePosition(handleSide, handleHeight)
     }
 
-    fun configureBubbleSettings(autoMorph: Boolean, magneticSnap: Boolean) {
+    fun configureBubbleSettings(
+        autoMorph: Boolean,
+        magneticSnap: Boolean,
+        scrollUpReveal: Boolean = chrome.scrollUpRevealEnabled,
+        idleAlpha: Float = bubbleIdleAlpha,
+    ) {
         chrome.autoMorphEnabled = autoMorph
         bubbleMagneticSnap = magneticSnap
+        chrome.scrollUpRevealEnabled = scrollUpReveal
+        bubbleIdleAlpha = AppPreferences.sanitizeBubbleAlpha(idleAlpha)
     }
 
     fun configureAutoMorphBubble(enabled: Boolean) {
@@ -338,6 +347,14 @@ class ToolbarFragment : Fragment() {
 
     fun configureBubbleMagneticSnap(enabled: Boolean) {
         bubbleMagneticSnap = enabled
+    }
+
+    fun configureBubbleScrollUpReveal(enabled: Boolean) {
+        chrome.scrollUpRevealEnabled = enabled
+    }
+
+    fun configureBubbleAlpha(alpha: Float) {
+        bubbleIdleAlpha = AppPreferences.sanitizeBubbleAlpha(alpha)
     }
 
     fun setEmptySurfaceVisible(visible: Boolean) {

@@ -292,6 +292,18 @@ internal class TabOverviewOverlay(
         scrubControlled = false
     }
 
+    /**
+     * Seamlessly promote a freshly captured live bitmap into an active hero
+     * transition so an interactive scrub or rapid tab-overview open never
+     * flashes an outdated preview frame.
+     */
+    fun updateHeroBitmap(tabId: UUID, bitmap: Bitmap) {
+        if (!open || closing || bitmap.isRecycled) return
+        if (motionTabId == tabId) {
+            motionBitmap = bitmap
+        }
+    }
+
     fun refreshOwnedState() {
         coordinatorRevision++
     }
