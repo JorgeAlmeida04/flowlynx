@@ -84,8 +84,8 @@ android {
         applicationId = "com.flowlynx.browser"
         minSdk = 30
         targetSdk = 36
-        versionCode = 10
-        versionName = "1.5.4"
+        versionCode = 11
+        versionName = "1.5.5"
 
         buildConfigField("boolean", "ENABLE_DIRECT_APK_UPDATER", enableDirectApkUpdater.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -7,8 +7,8 @@ package com.flowlynx.browser.release
  */
 object ReleaseNotesPolicy {
 
-    const val LATEST_VERSION_NAME = "1.5.4"
-    const val LATEST_VERSION_CODE = 10
+    const val LATEST_VERSION_NAME = "1.5.5"
+    const val LATEST_VERSION_CODE = 11
 
     data class ReleaseEntry(
         val versionName: String,
@@ -20,6 +20,22 @@ object ReleaseNotesPolicy {
     )
 
     fun entries(isPlayStoreInstall: Boolean): List<ReleaseEntry> = listOf(
+        ReleaseEntry(
+            versionName = "1.5.5",
+            versionCode = 11,
+            headline = "Dual-Contrast Anchored Bubble, Zen Centered Search & Start Page Parity",
+            highlights = buildList {
+                add("Shrank the navigation bubble to a sleeker 46dp visual footprint (keeping a full 48dp touch target) with a dual-contrast outer dark hairline, light inner rim, and opposing-luminance arrow halo so it stays legible over solid white and black pages down to 20% glass opacity")
+                add("Added an opt-in Anchor bubble switch in Navigation & Controls that locks the bubble to its default starting spot without dragging, hides drag-only settings while anchored, and preserves vertical-video edge tuck on Shorts, Reels, and TikTok")
+                add("Upgraded docked Zen Sidebar search on tablets and foldables into a centered writable command bar across both the Start Page and live webpages, while removing the duplicate Start Page search capsule when Zen Sidebar is docked")
+                add("Cleaned up the Private Spaces Start Page to mirror the frameless standard Start Page across phones and big screens")
+                if (!isPlayStoreInstall) {
+                    add("Automatic GitHub update checks stay optional in About (toggle off anytime)")
+                }
+            },
+            hasMediaSettingsShortcut = false,
+            hasNotificationOptInShortcut = false,
+        ),
         ReleaseEntry(
             versionName = "1.5.4",
             versionCode = 10,
