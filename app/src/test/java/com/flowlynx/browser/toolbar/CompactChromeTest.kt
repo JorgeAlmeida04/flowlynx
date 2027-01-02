@@ -239,7 +239,8 @@ class CompactChromeTest {
         )
         assertEquals(62f, BubbleGeometry.PHONE_PILL_HEIGHT_DP, 0.001f)
         assertEquals(72f, BubbleGeometry.WIDE_RAIL_WIDTH_DP, 0.001f)
-        assertEquals(56f, BubbleGeometry.BUBBLE_SIZE_DP, 0.001f)
+        assertEquals(46f, BubbleGeometry.BUBBLE_SIZE_DP, 0.001f)
+        assertEquals(48f, BubbleGeometry.BUBBLE_TOUCH_TARGET_DP, 0.001f)
         assertEquals(0.78f, BubbleGeometry.SPATIAL_SPRING_DAMPING, 0.001f)
         assertEquals(31f, com.flowlynx.ui.theme.FlowlynxRadii.Default.phonePill.value, 0.001f)
         assertEquals(36f, com.flowlynx.ui.theme.FlowlynxRadii.Default.wideRail.value, 0.001f)
@@ -332,13 +333,22 @@ class CompactChromeTest {
     }
 
     @Test fun bubbleOpacitySanitizesWithinSafetyFloorAndPersists() = kotlinx.coroutines.runBlocking {
-        assertEquals(0.30f, com.flowlynx.browser.storage.AppPreferences.sanitizeBubbleAlpha(0f), 0.001f)
-        assertEquals(0.30f, com.flowlynx.browser.storage.AppPreferences.sanitizeBubbleAlpha(-0.5f), 0.001f)
+        assertEquals(0.20f, com.flowlynx.browser.storage.AppPreferences.sanitizeBubbleAlpha(0f), 0.001f)
+        assertEquals(0.20f, com.flowlynx.browser.storage.AppPreferences.sanitizeBubbleAlpha(-0.5f), 0.001f)
         assertEquals(1.0f, com.flowlynx.browser.storage.AppPreferences.sanitizeBubbleAlpha(1.8f), 0.001f)
         assertEquals(0.62f, com.flowlynx.browser.storage.AppPreferences.sanitizeBubbleAlpha(Float.NaN), 0.001f)
         assertEquals("75%", com.flowlynx.browser.storage.AppPreferences.formatBubbleAlphaPercent(0.75f))
         assertEquals(1.0f, BubbleGeometry.resolvedBubbleContainerAlpha(1.0f), 0.001f)
         assertEquals(BubbleGeometry.BUBBLE_CONTAINER_ALPHA, BubbleGeometry.resolvedBubbleContainerAlpha(0.62f), 0.001f)
+        assertEquals(BubbleGeometry.BUBBLE_MIN_CONTAINER_ALPHA, BubbleGeometry.resolvedBubbleContainerAlpha(0.20f), 0.001f)
+
+        // Dual-contrast rim and glyph floors stay legible even at minimum 20% glass fill.
+        assertTrue(BubbleGeometry.resolvedBubbleOuterHaloAlpha(0.20f) >= 0.40f)
+        assertTrue(BubbleGeometry.resolvedBubbleInnerStrokeAlpha(0.20f) >= 0.55f)
+        assertTrue(BubbleGeometry.resolvedBubbleGlyphAlpha(0.20f) >= 0.70f)
+        assertTrue(BubbleGeometry.resolvedBubbleOuterHaloAlpha(1.0f) >= BubbleGeometry.resolvedBubbleOuterHaloAlpha(0.20f))
+        assertTrue(BubbleGeometry.resolvedBubbleInnerStrokeAlpha(1.0f) >= BubbleGeometry.resolvedBubbleInnerStrokeAlpha(0.20f))
+        assertTrue(BubbleGeometry.resolvedBubbleGlyphAlpha(1.0f) >= BubbleGeometry.resolvedBubbleGlyphAlpha(0.20f))
 
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
         val dir = java.nio.file.Files.createTempDirectory("bubble-opacity-prefs").toFile()
@@ -348,14 +358,58 @@ class CompactChromeTest {
             }
             val preferences = com.flowlynx.browser.storage.AppPreferences(store)
             assertFalse(preferences.bubbleScrollUpReveal.first())
+            assertFalse(preferences.bubbleAnchored.first())
             assertEquals(0.62f, preferences.bubbleAlpha.first(), 0.001f)
             preferences.setBubbleScrollUpReveal(true)
+            preferences.setBubbleAnchored(true)
             preferences.setBubbleAlpha(0.85f)
             assertTrue(preferences.bubbleScrollUpReveal.first())
+            assertTrue(preferences.bubbleAnchored.first())
             assertEquals(0.85f, preferences.bubbleAlpha.first(), 0.001f)
         } finally {
             scope.cancel()
             dir.deleteRecursively()
         }
+    }
+
+    @Test fun anchoredBubbleLocksToFactoryDefaultStartPositionIgnoringPriorDrag() {
+        val phoneAnchored = BubbleGeometry.anchoredRestingPosition(
+            wide = false,
+            railRight = false,
+            bubbleSizePx = 46f,
+            paneWidthPx = 400f,
+            paneHeightPx = 800f,
+            insetPx = 12f,
+        )
+        val factoryDefault = BubbleGeometry.restingPosition(
+            handleSide = com.flowlynx.browser.storage.AppPreferences.DEFAULT_HANDLE_SIDE,
+            handleHeight = com.flowlynx.browser.storage.AppPreferences.DEFAULT_HANDLE_HEIGHT,
+            bubbleSizePx = 46f,
+            paneWidthPx = 400f,
+            paneHeightPx = 800f,
+            insetPx = 12f,
+        )
+        assertEquals(factoryDefault, phoneAnchored)
+
+        val wideLeftAnchored = BubbleGeometry.anchoredRestingPosition(
+            wide = true,
+            railRight = false,
+            bubbleSizePx = 46f,
+            paneWidthPx = 900f,
+            paneHeightPx = 700f,
+            insetPx = 12f,
+        )
+        assertEquals(12f, wideLeftAnchored.xPx, 0.001f)
+        assertEquals(
+            BubbleGeometry.restingPosition(
+                handleSide = com.flowlynx.browser.storage.AppPreferences.SIDE_RAIL_LEFT,
+                handleHeight = com.flowlynx.browser.storage.AppPreferences.DEFAULT_HANDLE_HEIGHT,
+                bubbleSizePx = 46f,
+                paneWidthPx = 900f,
+                paneHeightPx = 700f,
+                insetPx = 12f,
+            ),
+            wideLeftAnchored,
+        )
     }
 }

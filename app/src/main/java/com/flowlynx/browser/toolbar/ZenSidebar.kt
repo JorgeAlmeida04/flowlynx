@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,13 +26,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -61,7 +65,13 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
@@ -103,6 +113,7 @@ object ZenSidebarTestTags {
     const val BTN_RELOAD = "zen-btn-reload"
     const val BTN_MENU = "zen-btn-menu"
     const val URL_CAPSULE = "zen-url-capsule"
+    const val CENTERED_SEARCH_OVERLAY = "zen-centered-search-overlay"
     const val URL_INPUT = "zen-url-input"
     const val BTN_URL_CLOSE = "zen-btn-url-close"
     const val BTN_URL_COPY = "zen-btn-url-copy"
@@ -215,48 +226,11 @@ fun ZenSidebar(
 ) {
     val radii = LocalFlowlynxRadii.current
     val density = LocalDensity.current
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-    val editorFocus = remember { FocusRequester() }
 
     val actionsEnabled = state.startupReady
     val domainText = UrlPill.domainLabelFor(state.url).ifEmpty { stringResource(R.string.url_hint) }
     val lockState = UrlPill.lockStateFor(state.url, state.engineSecure)
     val hasSafeUrl = SafeNavigationUrl.produce(state.url) != null
-
-    // Strictly RAM-only volatile draft (never rememberSaveable).
-    var editorValue by remember { mutableStateOf(TextFieldValue(state.url)) }
-    LaunchedEffect(state.url, state.urlEditorExpanded) {
-        if (!state.urlEditorExpanded) {
-            editorValue = TextFieldValue(state.url, TextRange(state.url.length))
-        }
-    }
-    LaunchedEffect(state.urlEditorExpanded, state.urlFocusNonce) {
-        if (state.urlEditorExpanded) {
-            editorValue = TextFieldValue(state.url, TextRange(0, state.url.length))
-            runCatching { editorFocus.requestFocus() }
-            keyboardController?.show()
-        } else {
-            keyboardController?.hide()
-            runCatching { focusManager.clearFocus(force = true) }
-        }
-    }
-
-    fun submitDraft() {
-        val raw = editorValue.text
-        when (UrlPill.classifySubmit(raw)) {
-            is UrlPill.SubmitDecision.NoopCollapse -> {
-                callbacks.onUrlEditorExpandedChanged(false)
-            }
-            is UrlPill.SubmitDecision.Navigate -> {
-                callbacks.onUrlSubmit(raw)
-                callbacks.onUrlEditorExpandedChanged(false)
-            }
-            is UrlPill.SubmitDecision.RouterError -> {
-                callbacks.onUrlSubmit(raw)
-            }
-        }
-    }
 
     val safeEdges = WindowInsets.systemBars.union(WindowInsets.displayCutout).only(
         WindowInsetsSides.Top + WindowInsetsSides.Bottom +
@@ -374,7 +348,7 @@ fun ZenSidebar(
                     }
                 }
 
-                // 2. Editable URL Capsule right beneath the top strip
+                // 2. URL Trigger Capsule — tapping opens the centered Zen command search bar
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -395,112 +369,18 @@ fun ZenSidebar(
                         },
                     ),
                 ) {
-                    if (state.urlEditorExpanded) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (state.isPrivate) FlowlynxIcons.ShieldLock else FlowlynxIcons.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(
+                                enabled = actionsEnabled,
+                                role = Role.Button,
+                                onClick = { callbacks.onUrlEditorExpandedChanged(!state.urlEditorExpanded) },
                             )
-                            PrivateKeyboardGuard(enabled = state.isPrivate) {
-                                BasicTextField(
-                                    value = editorValue,
-                                    onValueChange = { editorValue = it },
-                                    enabled = actionsEnabled,
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    ),
-                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Uri,
-                                        imeAction = ImeAction.Go,
-                                        autoCorrectEnabled = false,
-                                    ),
-                                    keyboardActions = KeyboardActions(
-                                        onGo = { submitDraft() },
-                                        onSearch = { submitDraft() },
-                                        onDone = { submitDraft() },
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag(ZenSidebarTestTags.URL_INPUT)
-                                        .focusRequester(editorFocus),
-                                    decorationBox = { inner ->
-                                        Box(contentAlignment = Alignment.CenterStart) {
-                                            if (editorValue.text.isEmpty()) {
-                                                Text(
-                                                    text = stringResource(R.string.url_hint),
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                            inner()
-                                        }
-                                    },
-                                )
-                            }
-                            val zenIsClearAction = UrlPill.resolveEditorCloseAction(editorValue.text) ==
-                                UrlPill.EditorCloseAction.CLEAR_TEXT
-                            val zenClearOrCloseDesc = stringResource(
-                                if (zenIsClearAction) R.string.desc_clear_url_editor else R.string.desc_close_url_editor,
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .testTag(ZenSidebarTestTags.BTN_URL_CLOSE)
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .clickable(
-                                        enabled = actionsEnabled,
-                                        role = Role.Button,
-                                        onClick = {
-                                            when (UrlPill.resolveEditorCloseAction(editorValue.text)) {
-                                                UrlPill.EditorCloseAction.CLEAR_TEXT -> {
-                                                    editorValue = TextFieldValue("")
-                                                    runCatching { editorFocus.requestFocus() }
-                                                    keyboardController?.show()
-                                                }
-                                                UrlPill.EditorCloseAction.DISMISS_EDITOR -> {
-                                                    callbacks.onUrlEditorExpandedChanged(false)
-                                                }
-                                            }
-                                        },
-                                    )
-                                    .semantics {
-                                        contentDescription = zenClearOrCloseDesc
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = FlowlynxIcons.Close,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(
-                                    enabled = actionsEnabled,
-                                    role = Role.Button,
-                                    onClick = { callbacks.onUrlEditorExpandedChanged(true) },
-                                )
-                                .padding(start = 8.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
+                            .padding(start = 8.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                             val emptySearchPrompt = stringResource(R.string.url_hint)
                             val isEmptySearchIcon = !state.isPrivate && state.url.isBlank()
                             Box(
@@ -582,7 +462,6 @@ fun ZenSidebar(
                                 }
                             }
                         }
-                    }
                 }
 
                 // 3. Shared Pins (standard workspaces only)
@@ -1056,6 +935,200 @@ fun ZenSidebar(
                         },
                     ),
             )
+        }
+    }
+}
+
+/**
+ * Centered floating writable command/search bar used whenever the docked Zen Sidebar
+ * opens address/search input (across both Start Page and live webpages). Strictly
+ * RAM-only volatile draft with [PrivateKeyboardGuard] and clear-then-close X behavior.
+ */
+@Composable
+fun ZenCenteredSearchOverlay(
+    visible: Boolean,
+    initialUrl: String,
+    isPrivate: Boolean,
+    focusNonce: Long,
+    startupReady: Boolean,
+    sidebarDockRight: Boolean = false,
+    sidebarWidthDp: Float = 0f,
+    onSubmit: (String) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (!visible) return
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val editorFocus = remember { FocusRequester() }
+    val backdropInteraction = remember { MutableInteractionSource() }
+    val cardInteraction = remember { MutableInteractionSource() }
+
+    // Strictly RAM-only volatile draft (never rememberSaveable).
+    var editorValue by remember(visible, focusNonce) {
+        mutableStateOf(TextFieldValue(initialUrl, TextRange(0, initialUrl.length)))
+    }
+    LaunchedEffect(visible, focusNonce) {
+        if (visible) {
+            editorValue = TextFieldValue(initialUrl, TextRange(0, initialUrl.length))
+            runCatching { editorFocus.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
+    fun closeOverlay() {
+        keyboardController?.hide()
+        runCatching { focusManager.clearFocus(force = true) }
+        onDismiss()
+    }
+
+    fun submitDraft() {
+        val raw = editorValue.text
+        when (UrlPill.classifySubmit(raw)) {
+            is UrlPill.SubmitDecision.NoopCollapse -> closeOverlay()
+            is UrlPill.SubmitDecision.Navigate -> {
+                onSubmit(raw)
+                closeOverlay()
+            }
+            is UrlPill.SubmitDecision.RouterError -> {
+                onSubmit(raw)
+            }
+        }
+    }
+
+    val safeSidebarReserveDp = sidebarWidthDp.coerceAtLeast(0f).dp
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag(ZenSidebarTestTags.CENTERED_SEARCH_OVERLAY)
+            .background(Color.Black.copy(alpha = 0.48f))
+            .clickable(
+                interactionSource = backdropInteraction,
+                indication = null,
+                onClick = { closeOverlay() },
+            )
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .imePadding()
+            .padding(
+                start = if (!sidebarDockRight) safeSidebarReserveDp + 24.dp else 24.dp,
+                end = if (sidebarDockRight) safeSidebarReserveDp + 24.dp else 24.dp,
+                top = 24.dp,
+                bottom = 24.dp,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .heightIn(min = 58.dp)
+                .clickable(
+                    interactionSource = cardInteraction,
+                    indication = null,
+                    onClick = {},
+                )
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type == KeyEventType.KeyUp && keyEvent.key == Key.Escape) {
+                        closeOverlay()
+                        true
+                    } else {
+                        false
+                    }
+                },
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
+            shadowElevation = 12.dp,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = if (isPrivate) FlowlynxIcons.ShieldLock else FlowlynxIcons.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                PrivateKeyboardGuard(enabled = isPrivate) {
+                    BasicTextField(
+                        value = editorValue,
+                        onValueChange = { editorValue = it },
+                        enabled = startupReady,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Go,
+                            autoCorrectEnabled = false,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onGo = { submitDraft() },
+                            onSearch = { submitDraft() },
+                            onDone = { submitDraft() },
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag(ZenSidebarTestTags.URL_INPUT)
+                            .focusRequester(editorFocus),
+                        decorationBox = { inner ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (editorValue.text.isEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.url_hint),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                    )
+                }
+                val isClearAction = UrlPill.resolveEditorCloseAction(editorValue.text) ==
+                    UrlPill.EditorCloseAction.CLEAR_TEXT
+                val clearOrCloseDesc = stringResource(
+                    if (isClearAction) R.string.desc_clear_url_editor else R.string.desc_close_url_editor,
+                )
+                Box(
+                    modifier = Modifier
+                        .testTag(ZenSidebarTestTags.BTN_URL_CLOSE)
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            enabled = startupReady,
+                            role = Role.Button,
+                            onClick = {
+                                when (UrlPill.resolveEditorCloseAction(editorValue.text)) {
+                                    UrlPill.EditorCloseAction.CLEAR_TEXT -> {
+                                        editorValue = TextFieldValue("")
+                                        runCatching { editorFocus.requestFocus() }
+                                        keyboardController?.show()
+                                    }
+                                    UrlPill.EditorCloseAction.DISMISS_EDITOR -> closeOverlay()
+                                }
+                            },
+                        )
+                        .semantics { contentDescription = clearOrCloseDesc },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = FlowlynxIcons.Close,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
         }
     }
 }

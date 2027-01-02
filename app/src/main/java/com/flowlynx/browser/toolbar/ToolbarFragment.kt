@@ -48,8 +48,9 @@ class ToolbarFragment : Fragment() {
 
     private var wide by mutableStateOf(false)
     private var railRight by mutableStateOf(false)
-    private var handleSide by mutableStateOf(AppPreferences.SIDE_RAIL_RIGHT)
-    private var handleHeight by mutableFloatStateOf(0.6f)
+    private var handleSide by mutableStateOf(AppPreferences.DEFAULT_HANDLE_SIDE)
+    private var handleHeight by mutableFloatStateOf(AppPreferences.DEFAULT_HANDLE_HEIGHT)
+    private var bubbleAnchored by mutableStateOf(AppPreferences.DEFAULT_BUBBLE_ANCHORED)
     private var bubbleMagneticSnap by mutableStateOf(AppPreferences.DEFAULT_BUBBLE_MAGNETIC_SNAP)
     private var bubbleIdleAlpha by mutableFloatStateOf(AppPreferences.DEFAULT_BUBBLE_ALPHA)
     private var chromeTheme by mutableStateOf(WorkspaceTheme.THEME_SYSTEM)
@@ -148,6 +149,7 @@ class ToolbarFragment : Fragment() {
                         railRight = railRight,
                         handleSide = handleSide,
                         handleHeight = handleHeight,
+                        bubbleAnchored = bubbleAnchored,
                         magneticSnap = bubbleMagneticSnap,
                         bubbleIdleAlpha = bubbleIdleAlpha,
                         handlePositionRevision = handlePositionRevision,
@@ -334,8 +336,10 @@ class ToolbarFragment : Fragment() {
         magneticSnap: Boolean,
         scrollUpReveal: Boolean = chrome.scrollUpRevealEnabled,
         idleAlpha: Float = bubbleIdleAlpha,
+        anchored: Boolean = bubbleAnchored,
     ) {
         chrome.autoMorphEnabled = autoMorph
+        bubbleAnchored = anchored
         bubbleMagneticSnap = magneticSnap
         chrome.scrollUpRevealEnabled = scrollUpReveal
         bubbleIdleAlpha = AppPreferences.sanitizeBubbleAlpha(idleAlpha)
@@ -343,6 +347,10 @@ class ToolbarFragment : Fragment() {
 
     fun configureAutoMorphBubble(enabled: Boolean) {
         chrome.autoMorphEnabled = enabled
+    }
+
+    fun configureBubbleAnchored(enabled: Boolean) {
+        bubbleAnchored = enabled
     }
 
     fun configureBubbleMagneticSnap(enabled: Boolean) {

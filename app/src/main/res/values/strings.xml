@@ -411,6 +411,8 @@
     <!-- v1.5.4 Bubble scroll-up reveal & opacity controls -->
     <string name="setting_scroll_up_reveal_title">Scroll up to reveal bar</string>
     <string name="setting_scroll_up_reveal_summary">Automatically expand the navigation bar back from the bubble when scrolling upward</string>
+    <string name="setting_anchor_bubble_title">Anchor bubble</string>
+    <string name="setting_anchor_bubble_summary">Keep the bubble fixed in its default spot without dragging</string>
     <string name="setting_bubble_opacity_title">Bubble opacity</string>
-    <string name="setting_bubble_opacity_summary">Adjust how visible the floating navigation bubble looks while browsing</string>
+    <string name="setting_bubble_opacity_summary">Adjust how visible the navigation bubble glass fill looks while keeping its contrast rim legible</string>
 </resources>

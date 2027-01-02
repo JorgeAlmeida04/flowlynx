@@ -23,6 +23,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
@@ -81,6 +82,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -1553,9 +1555,10 @@ private fun BoxWithConstraintsScope.WideNavigationRailWithPopout(
 }
 
 /**
- * 56dp movable edge-snapping bubble (`22dp` radius) driven strictly via GPU `graphicsLayer`.
- * Enforces `<=200dp` system gesture exclusion bounded to the visible bubble and exposes
- * TalkBack custom actions for moving and revealing controls.
+ * 46dp visual (48dp touch-target) dual-contrast expand bubble driven strictly via GPU `graphicsLayer`.
+ * Decouples container glass fill opacity from its dark outer halo + light inner rim + glyph floor so it
+ * stays legible on solid white and solid black pages at low transparency, and supports static Anchor mode.
+ * Enforces `<=200dp` system gesture exclusion bounded to the visible bubble and exposes TalkBack actions.
  */
 @Composable
 internal fun BoxWithConstraintsScope.MovableExpandBubble(
@@ -1563,6 +1566,7 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
     railRight: Boolean,
     handleSide: String,
     handleHeight: Float,
+    anchored: Boolean = false,
     magneticSnap: Boolean,
     motionEnabled: Boolean,
     visible: Boolean,
@@ -1636,25 +1640,33 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
         label = "bubble-drag-scale",
     )
     val resolvedIdleAlpha = AppPreferences.sanitizeBubbleAlpha(bubbleIdleAlpha)
-    val resolvedDragAlpha = maxOf(BubbleGeometry.BUBBLE_DRAG_ALPHA, resolvedIdleAlpha)
-    val resolvedTuckAlpha = minOf(BubbleGeometry.SHORTS_TUCK_ALPHA, resolvedIdleAlpha)
-    val animatedSurfaceAlpha by animateFloatAsState(
-        targetValue = when {
-            dragging -> resolvedDragAlpha
-            isTuckedEdgeHandle -> resolvedTuckAlpha
-            else -> resolvedIdleAlpha
-        },
-        animationSpec = spatialSpring,
-        label = "bubble-surface-alpha",
-    )
-    val dragScale = if (motionEnabled) animatedDragScale else if (dragging) BubbleGeometry.BUBBLE_DRAG_SCALE else 1f
-    val surfaceAlpha = if (motionEnabled) {
-        animatedSurfaceAlpha
-    } else when {
-        dragging -> resolvedDragAlpha
-        isTuckedEdgeHandle -> resolvedTuckAlpha
-        else -> resolvedIdleAlpha
+    val targetFillAlpha = when {
+        dragging -> maxOf(BubbleGeometry.BUBBLE_DRAG_ALPHA, BubbleGeometry.resolvedBubbleContainerAlpha(resolvedIdleAlpha))
+        isTuckedEdgeHandle -> minOf(BubbleGeometry.SHORTS_TUCK_ALPHA, BubbleGeometry.resolvedBubbleContainerAlpha(resolvedIdleAlpha))
+        else -> BubbleGeometry.resolvedBubbleContainerAlpha(resolvedIdleAlpha)
     }
+    val animatedFillAlpha by animateFloatAsState(
+        targetValue = targetFillAlpha,
+        animationSpec = spatialSpring,
+        label = "bubble-fill-alpha",
+    )
+    val fillAlpha = if (motionEnabled) animatedFillAlpha else targetFillAlpha
+    val outerHaloAlpha = if (dragging) {
+        BubbleGeometry.BUBBLE_OUTER_HALO_MAX_ALPHA
+    } else {
+        BubbleGeometry.resolvedBubbleOuterHaloAlpha(resolvedIdleAlpha)
+    }
+    val innerStrokeAlpha = if (dragging) {
+        BubbleGeometry.BUBBLE_INNER_STROKE_MAX_ALPHA
+    } else {
+        BubbleGeometry.resolvedBubbleInnerStrokeAlpha(resolvedIdleAlpha)
+    }
+    val glyphAlpha = if (dragging) {
+        BubbleGeometry.BUBBLE_GLYPH_MAX_ALPHA
+    } else {
+        BubbleGeometry.resolvedBubbleGlyphAlpha(resolvedIdleAlpha)
+    }
+    val dragScale = if (motionEnabled) animatedDragScale else if (dragging) BubbleGeometry.BUBBLE_DRAG_SCALE else 1f
     val morphScale = lerp(BubbleGeometry.BUBBLE_INITIAL_SCALE, 1f, morphProgress).coerceAtLeast(0.05f)
     val inv = 1f - morphProgress
 
@@ -1688,145 +1700,211 @@ internal fun BoxWithConstraintsScope.MovableExpandBubble(
     val latestOnDragEnd = rememberUpdatedState(onDragEnd)
     val latestOnExpand = rememberUpdatedState(onExpand)
     val bubbleHaptics = rememberFlowlynxHaptics()
+    val dragModifier = if (visible && !anchored) {
+        Modifier.pointerInput(wide, magneticSnap, paneWidthPx, paneHeightPx, edgeInsetPx) {
+            var dragActive = false
+            fun finishDrag(cancelled: Boolean) {
+                if (!dragActive) return
+                dragActive = false
+                latestOnDragEnd.value(cancelled)
+            }
+            try {
+                detectDragGestures(
+                    onDragStart = {
+                        dragActive = true
+                        latestOnDragStart.value()
+                    },
+                    onDragCancel = { finishDrag(cancelled = true) },
+                    onDragEnd = { finishDrag(cancelled = false) },
+                ) { change, dragAmount ->
+                    change.consume()
+                    latestOnDragDelta.value(dragAmount.x, dragAmount.y)
+                }
+            } finally {
+                finishDrag(cancelled = true)
+            }
+        }
+    } else {
+        Modifier
+    }
     val interactiveModifier = if (visible) {
         Modifier
             .clickable(role = Role.Button, onClick = {
                 bubbleHaptics.tap()
                 latestOnExpand.value()
             })
-            .pointerInput(wide, magneticSnap, paneWidthPx, paneHeightPx, edgeInsetPx) {
-                var dragActive = false
-                fun finishDrag(cancelled: Boolean) {
-                    if (!dragActive) return
-                    dragActive = false
-                    latestOnDragEnd.value(cancelled)
-                }
-                try {
-                    detectDragGestures(
-                        onDragStart = {
-                            dragActive = true
-                            latestOnDragStart.value()
-                        },
-                        onDragCancel = { finishDrag(cancelled = true) },
-                        onDragEnd = { finishDrag(cancelled = false) },
-                    ) { change, dragAmount ->
-                        change.consume()
-                        latestOnDragDelta.value(dragAmount.x, dragAmount.y)
-                    }
-                } finally {
-                    finishDrag(cancelled = true)
-                }
-            }
+            .then(dragModifier)
     } else {
         Modifier
     }
 
-    Surface(
+    val bubbleShape = if (isTuckedEdgeHandle) {
+        if (isRightHalf) {
+            RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp, topEnd = 0.dp, bottomEnd = 0.dp)
+        } else {
+            RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = 10.dp, bottomEnd = 10.dp)
+        }
+    } else {
+        RoundedCornerShape(radii.bubble)
+    }
+    val touchWidthDp = if (isTuckedEdgeHandle) effectiveWidthDp else maxOf(effectiveWidthDp, BubbleGeometry.BUBBLE_TOUCH_TARGET_DP)
+    val touchHeightDp = if (isTuckedEdgeHandle) maxOf(effectiveHeightDp, BubbleGeometry.BUBBLE_TOUCH_TARGET_DP) else maxOf(effectiveHeightDp, BubbleGeometry.BUBBLE_TOUCH_TARGET_DP)
+    val touchOffsetXPx = with(density) { ((touchWidthDp - effectiveWidthDp) / 2f).dp.toPx() }
+    val touchOffsetYPx = with(density) { ((touchHeightDp - effectiveHeightDp) / 2f).dp.toPx() }
+
+    Box(
         modifier = Modifier
             .align(AbsoluteAlignment.TopLeft)
             .graphicsLayer {
-                translationX = tuckedTranslationX - morphVector.dxPx * 0.25f * inv
-                translationY = bubblePos.yPx - morphVector.dyPx * 0.25f * inv
+                translationX = tuckedTranslationX - touchOffsetXPx - morphVector.dxPx * 0.25f * inv
+                translationY = bubblePos.yPx - touchOffsetYPx - morphVector.dyPx * 0.25f * inv
                 scaleX = morphScale * dragScale
                 scaleY = morphScale * dragScale
-                alpha = morphProgress.coerceIn(0f, 1f) * surfaceAlpha
+                alpha = morphProgress.coerceIn(0f, 1f)
             }
-            .size(width = effectiveWidthDp.dp, height = effectiveHeightDp.dp)
+            .size(width = touchWidthDp.dp, height = touchHeightDp.dp)
             .testTag(ChromeTestTags.BUBBLE)
             .then(exclusionModifier)
             .semantics {
                 contentDescription = showControlsDesc
                 role = Role.Button
-                customActions = listOf(
-                    CustomAccessibilityAction(moveLeftLabel) {
-                        onAccessibilityMove(AppPreferences.SIDE_RAIL_LEFT, handleHeight)
-                        true
-                    },
-                    CustomAccessibilityAction(moveRightLabel) {
-                        onAccessibilityMove(AppPreferences.SIDE_RAIL_RIGHT, handleHeight)
-                        true
-                    },
-                    CustomAccessibilityAction(moveUpLabel) {
-                        onAccessibilityMove(handleSide, handleHeight - 0.15f)
-                        true
-                    },
-                    CustomAccessibilityAction(moveDownLabel) {
-                        onAccessibilityMove(handleSide, handleHeight + 0.15f)
-                        true
-                    },
-                    CustomAccessibilityAction(revealControlsLabel) {
-                        onExpand()
-                        true
-                    },
-                )
-            }
-            .then(interactiveModifier),
-        shape = if (isTuckedEdgeHandle) {
-            if (isRightHalf) {
-                RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 0.dp, bottomEnd = 0.dp)
-            } else {
-                RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = 12.dp, bottomEnd = 12.dp)
-            }
-        } else {
-            RoundedCornerShape(radii.bubble)
-        },
-        color = MaterialTheme.colorScheme.primary.copy(
-            alpha = BubbleGeometry.resolvedBubbleContainerAlpha(resolvedIdleAlpha),
-        ),
-        contentColor = MaterialTheme.colorScheme.onPrimary,
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f)),
-        shadowElevation = 0.dp,
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            if (isTuckedEdgeHandle) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 4.dp, height = 22.dp)
-                        .background(
-                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f),
-                            shape = CircleShape,
-                        ),
-                )
-            } else {
-            if (PageLoadProgressPolicy.shouldShowIndicator(isLoading, loadProgress)) {
-                val bubbleProgress by animateFloatAsState(
-                    targetValue = PageLoadProgressPolicy.normalizeProgress(isLoading, loadProgress),
-                    animationSpec = if (motionEnabled) {
-                        tween(durationMillis = 170, easing = OverviewMotion.EMPHASIZED_DECELERATE)
-                    } else {
-                        tween(durationMillis = 0)
-                    },
-                    label = "bubble-load-progress",
-                )
-                val ringColor = MaterialTheme.colorScheme.onPrimary
-                androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize().padding(3.dp)) {
-                    drawArc(
-                        color = ringColor.copy(alpha = 0.25f),
-                        startAngle = 0f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()),
+                customActions = if (anchored) {
+                    listOf(
+                        CustomAccessibilityAction(revealControlsLabel) {
+                            onExpand()
+                            true
+                        },
                     )
-                    drawArc(
-                        color = ringColor,
-                        startAngle = -90f,
-                        sweepAngle = (bubbleProgress.coerceIn(0f, 1f) * 360f).coerceAtLeast(36f),
-                        useCenter = false,
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(
-                            width = 2.5.dp.toPx(),
-                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                        ),
+                } else {
+                    listOf(
+                        CustomAccessibilityAction(moveLeftLabel) {
+                            onAccessibilityMove(AppPreferences.SIDE_RAIL_LEFT, handleHeight)
+                            true
+                        },
+                        CustomAccessibilityAction(moveRightLabel) {
+                            onAccessibilityMove(AppPreferences.SIDE_RAIL_RIGHT, handleHeight)
+                            true
+                        },
+                        CustomAccessibilityAction(moveUpLabel) {
+                            onAccessibilityMove(handleSide, handleHeight - 0.15f)
+                            true
+                        },
+                        CustomAccessibilityAction(moveDownLabel) {
+                            onAccessibilityMove(handleSide, handleHeight + 0.15f)
+                            true
+                        },
+                        CustomAccessibilityAction(revealControlsLabel) {
+                            onExpand()
+                            true
+                        },
                     )
                 }
             }
-            Icon(
-                imageVector = FlowlynxIcons.ArrowUpward,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.92f),
+            .then(interactiveModifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Dual-contrast shell: dark outer halo guarantees edge visibility on solid #FFFFFF,
+        // inner crisp light rim guarantees edge visibility on solid #000000, while glass fill
+        // follows the user's opacity slider cleanly.
+        Surface(
+            modifier = Modifier
+                .size(width = effectiveWidthDp.dp, height = effectiveHeightDp.dp),
+            shape = bubbleShape,
+            color = MaterialTheme.colorScheme.primary.copy(alpha = fillAlpha),
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            border = BorderStroke(1.25.dp, Color.Black.copy(alpha = outerHaloAlpha)),
+            shadowElevation = 0.dp,
+        ) {
+            Box(
                 modifier = Modifier
-                    .size(26.dp)
-                    .graphicsLayer { rotationZ = arrowDegrees },
-            )
+                    .fillMaxSize()
+                    .padding(1.25.dp)
+                    .border(
+                        width = 1.25.dp,
+                        color = Color.White.copy(alpha = innerStrokeAlpha),
+                        shape = bubbleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isTuckedEdgeHandle) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 4.dp, height = 20.dp)
+                            .border(
+                                width = 0.75.dp,
+                                color = Color.Black.copy(alpha = outerHaloAlpha * 0.85f),
+                                shape = CircleShape,
+                            )
+                            .background(
+                                color = Color.White.copy(alpha = glyphAlpha),
+                                shape = CircleShape,
+                            ),
+                    )
+                } else {
+                    if (PageLoadProgressPolicy.shouldShowIndicator(isLoading, loadProgress)) {
+                        val bubbleProgress by animateFloatAsState(
+                            targetValue = PageLoadProgressPolicy.normalizeProgress(isLoading, loadProgress),
+                            animationSpec = if (motionEnabled) {
+                                tween(durationMillis = 170, easing = OverviewMotion.EMPHASIZED_DECELERATE)
+                            } else {
+                                tween(durationMillis = 0)
+                            },
+                            label = "bubble-load-progress",
+                        )
+                        val ringColor = MaterialTheme.colorScheme.onPrimary
+                        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize().padding(3.dp)) {
+                            drawArc(
+                                color = ringColor.copy(alpha = 0.25f * glyphAlpha),
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()),
+                            )
+                            drawArc(
+                                color = ringColor.copy(alpha = glyphAlpha),
+                                startAngle = -90f,
+                                sweepAngle = (bubbleProgress.coerceIn(0f, 1f) * 360f).coerceAtLeast(36f),
+                                useCenter = false,
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                    width = 2.dp.toPx(),
+                                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                ),
+                            )
+                        }
+                    }
+                    // Opposing-luminance halo under the arrow guarantees crisp contrast in both
+                    // Light theme (white arrow + dark halo) and Dark theme (dark arrow + light halo)
+                    // over pure white and pure black pages even at 20% glass fill.
+                    val glyphBase = MaterialTheme.colorScheme.onPrimary
+                    val glyphHaloColor = if (glyphBase.luminance() > 0.5f) Color.Black else Color.White
+                    val glyphHaloAlpha = if (glyphBase.luminance() > 0.5f) {
+                        outerHaloAlpha * 0.80f
+                    } else {
+                        innerStrokeAlpha * 0.90f
+                    }
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = FlowlynxIcons.ArrowUpward,
+                            contentDescription = null,
+                            tint = glyphHaloColor.copy(alpha = glyphHaloAlpha),
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    rotationZ = arrowDegrees
+                                    scaleX = 1.18f
+                                    scaleY = 1.18f
+                                },
+                        )
+                        Icon(
+                            imageVector = FlowlynxIcons.ArrowUpward,
+                            contentDescription = null,
+                            tint = glyphBase.copy(alpha = glyphAlpha),
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer { rotationZ = arrowDegrees },
+                        )
+                    }
+                }
             }
         }
     }

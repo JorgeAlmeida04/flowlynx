@@ -77,6 +77,7 @@ object BackupCodec {
         val fullscreenOrientationMode: String = FullscreenPolicy.DEFAULT_FULLSCREEN_ORIENTATION,
         val maxActiveSessions: Int = AppPreferences.DEFAULT_MAX_ACTIVE_SESSIONS,
         val autoMorphBubble: Boolean = AppPreferences.DEFAULT_AUTO_MORPH_BUBBLE,
+        val bubbleAnchored: Boolean = AppPreferences.DEFAULT_BUBBLE_ANCHORED,
         val bubbleMagneticSnap: Boolean = AppPreferences.DEFAULT_BUBBLE_MAGNETIC_SNAP,
         val showActiveMediaChip: Boolean = AppPreferences.DEFAULT_SHOW_ACTIVE_MEDIA_CHIP,
         val pageZoomFactor: Float = AppPreferences.DEFAULT_PAGE_ZOOM_FACTOR,
@@ -200,6 +201,7 @@ object BackupCodec {
         fullscreenOrientationMode = FullscreenPolicy.sanitizeFullscreenOrientationMode(raw.fullscreenOrientationMode),
         maxActiveSessions = AppPreferences.clampPoolOverride(raw.maxActiveSessions),
         autoMorphBubble = raw.autoMorphBubble,
+        bubbleAnchored = raw.bubbleAnchored,
         bubbleMagneticSnap = raw.bubbleMagneticSnap,
         showActiveMediaChip = raw.showActiveMediaChip,
         pageZoomFactor = AppPreferences.sanitizePageZoomFactor(raw.pageZoomFactor),
@@ -240,6 +242,7 @@ object BackupCodec {
                     "fullscreenOrientationMode" to s.fullscreenOrientationMode,
                     "maxActiveSessions" to s.maxActiveSessions,
                     "autoMorphBubble" to s.autoMorphBubble,
+                    "bubbleAnchored" to s.bubbleAnchored,
                     "bubbleMagneticSnap" to s.bubbleMagneticSnap,
                     "showActiveMediaChip" to s.showActiveMediaChip,
                     "pageZoomFactor" to s.pageZoomFactor.toDouble(),
@@ -348,6 +351,7 @@ object BackupCodec {
                     maxActiveSessions = (sMap["maxActiveSessions"] as? Number)?.toInt()
                         ?: AppPreferences.DEFAULT_MAX_ACTIVE_SESSIONS,
                     autoMorphBubble = sMap["autoMorphBubble"] as? Boolean ?: AppPreferences.DEFAULT_AUTO_MORPH_BUBBLE,
+                    bubbleAnchored = sMap["bubbleAnchored"] as? Boolean ?: AppPreferences.DEFAULT_BUBBLE_ANCHORED,
                     bubbleMagneticSnap = sMap["bubbleMagneticSnap"] as? Boolean ?: AppPreferences.DEFAULT_BUBBLE_MAGNETIC_SNAP,
                     showActiveMediaChip = sMap["showActiveMediaChip"] as? Boolean ?: AppPreferences.DEFAULT_SHOW_ACTIVE_MEDIA_CHIP,
                     pageZoomFactor = (sMap["pageZoomFactor"] as? Number)?.toFloat()
