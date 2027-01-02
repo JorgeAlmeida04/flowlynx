@@ -11,6 +11,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.flowlynx.browser.extensions.ExtensionsPanel
@@ -505,12 +506,24 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
     private var zenSidebarOpen by mutableStateOf(false)
     private var zenSidebarCollapsedToBubble: Boolean = false
     private var activeHingeOrientation = com.flowlynx.browser.split.SplitScreenPolicy.HingeOrientation.NONE
-    private var zenSidebarUrlExpanded by mutableStateOf(false)
+    private var zenSidebarUrlExpandedState by mutableStateOf(false)
+    private var zenSidebarUrlExpanded: Boolean
+        get() = zenSidebarUrlExpandedState
+        set(value) {
+            val effective = value && isZenSidebarDocked()
+            zenSidebarUrlExpandedState = effective
+            if (effective) {
+                ensureZenCommandSearchOverlay()?.visibility = View.VISIBLE
+            } else {
+                zenCommandSearchOverlay?.visibility = View.GONE
+            }
+        }
     private var zenSidebarUrlFocusNonce by mutableLongStateOf(0L)
     private var zenSidebarRevision by mutableIntStateOf(0)
     private var zenGhostDragPreview by mutableStateOf<com.flowlynx.browser.toolbar.ZenSidebarPolicy.GhostDragPreview?>(null)
     private var zenSidebarHost: ComposeView? = null
     private var zenGhostOverlay: ComposeView? = null
+    private var zenCommandSearchOverlay: ComposeView? = null
     private var activeContextMenu by mutableStateOf<com.flowlynx.browser.menu.ActiveContextMenu?>(null)
     private var contextMenuOverlayView: ComposeView? = null
     /** PR 4: per-workspace RAM-only split groups (strict workspace isolation; never persisted). */
@@ -1218,6 +1231,40 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         }.also {
             root.addView(it, insertIdx, android.widget.FrameLayout.LayoutParams(-1, -1))
             zenGhostOverlay = it
+        }
+    }
+
+    private fun ensureZenCommandSearchOverlay(): ComposeView? {
+        zenCommandSearchOverlay?.let { return it }
+        val root = findViewById<android.widget.FrameLayout>(R.id.root_horizontal) ?: return null
+        return ComposeView(this).apply {
+            visibility = if (zenSidebarUrlExpandedState && isZenSidebarDocked()) View.VISIBLE else View.GONE
+            isSaveEnabled = false
+            setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setBrowserContent {
+                @Suppress("UNUSED_EXPRESSION")
+                zenSidebarRevision
+                val ws = runCatching { coordinator.activeWorkspace() }.getOrNull()
+                val activeTab = runCatching { coordinator.activeTabOrNull() }.getOrNull()
+                val effectiveSidebarWidthDp = com.flowlynx.browser.toolbar.ZenSidebarPolicy.clampSidebarWidthDp(
+                    requestedDp = zenSidebarWidthDp,
+                    viewportWidthDp = currentViewportWidthDp(),
+                )
+                com.flowlynx.browser.toolbar.ZenCenteredSearchOverlay(
+                    visible = zenSidebarUrlExpandedState && isZenSidebarDocked(),
+                    initialUrl = activeTab?.currentUrl.orEmpty(),
+                    isPrivate = ws?.isPrivate == true,
+                    focusNonce = zenSidebarUrlFocusNonce,
+                    startupReady = runCatching { coordinator.isStartupReady }.getOrDefault(false),
+                    sidebarDockRight = isZenSidebarDockedRight(),
+                    sidebarWidthDp = effectiveSidebarWidthDp,
+                    onSubmit = { raw -> onGoCLicked(raw) },
+                    onDismiss = { zenSidebarUrlExpanded = false },
+                )
+            }
+        }.also {
+            root.addView(it, android.widget.FrameLayout.LayoutParams(-1, -1))
+            zenCommandSearchOverlay = it
         }
     }
 
@@ -2907,6 +2954,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             fullscreenOrientationMode = AppPreferences.resolveFullscreenOrientationMode(raw[AppPreferences.FULLSCREEN_ORIENTATION_MODE]),
                             maxActiveSessions = raw[AppPreferences.MAX_ACTIVE_SESSIONS] ?: AppPreferences.DEFAULT_MAX_ACTIVE_SESSIONS,
                             autoMorphBubble = AppPreferences.resolveAutoMorphBubble(raw[AppPreferences.AUTO_MORPH_BUBBLE]),
+                            bubbleAnchored = AppPreferences.resolveBubbleAnchored(raw[AppPreferences.BUBBLE_ANCHORED]),
                             bubbleMagneticSnap = AppPreferences.resolveBubbleMagneticSnap(raw[AppPreferences.BUBBLE_MAGNETIC_SNAP]),
                             showActiveMediaChip = AppPreferences.resolveShowActiveMediaChip(raw[AppPreferences.SHOW_ACTIVE_MEDIA_CHIP]),
                             pageZoomFactor = AppPreferences.resolvePageZoomFactor(raw[AppPreferences.PAGE_ZOOM_FACTOR]),
@@ -3900,6 +3948,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                         toolbarFragment.configureHandle(snap.handleSide, snap.handleHeight)
                     }
                     toolbarFragment.configureAutoMorphBubble(snap.autoMorphBubble)
+                    toolbarFragment.configureBubbleAnchored(snap.bubbleAnchored)
                     toolbarFragment.configureBubbleMagneticSnap(snap.bubbleMagneticSnap)
                     toolbarFragment.configureBubbleScrollUpReveal(snap.bubbleScrollUpReveal)
                     toolbarFragment.configureBubbleAlpha(snap.bubbleAlpha)
@@ -3986,9 +4035,14 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             )
                             val floatingPopoutActive = urlEditorExpanded && startPageFloatingRailSide != null
                             val bottomPad = if (startPageFloatingRailSide != null || isWideLayout()) 48.dp else 112.dp
+                            val startPageContentAlpha by androidx.compose.animation.core.animateFloatAsState(
+                                targetValue = if (zenSidebarUrlExpandedState && isZenSidebarDocked()) 0.14f else 1f,
+                                label = "start-page-zen-search-dim",
+                            )
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .graphicsLayer { alpha = startPageContentAlpha }
                                     .imePadding()
                                     .verticalScroll(androidx.compose.foundation.rememberScrollState())
                                     .padding(
@@ -4002,37 +4056,61 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             ) {
                                 if (wsPrivate) {
                                     Surface(
-                                        modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth(),
-                                        shape = androidx.compose.foundation.shape.RoundedCornerShape(32.dp),
+                                        shape = androidx.compose.foundation.shape.CircleShape,
                                         color = MaterialTheme.colorScheme.primaryContainer,
                                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                     ) {
-                                        Column(
-                                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp),
-                                            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
+                                            com.flowlynx.ui.theme.WorkspaceGlyph(
+                                                token = wsEmoji,
+                                                isPrivate = true,
+                                                size = 14.dp,
+                                            )
+                                            Text(
+                                                text = wsName,
+                                                style = MaterialTheme.typography.labelMedium,
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(18.dp))
+                                    Surface(
+                                        modifier = Modifier.size(64.dp),
+                                        shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                                        ),
+                                    ) {
+                                        Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
                                             androidx.compose.material3.Icon(
                                                 imageVector = com.flowlynx.ui.theme.FlowlynxIcons.ShieldLock,
                                                 contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                modifier = Modifier.size(44.dp),
-                                            )
-                                            Text(
-                                                text = "You\u2019re in Private Mode",
-                                                style = MaterialTheme.typography.headlineMedium,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                            )
-                                            Text(
-                                                text = "Browsing history is never recorded and cookies stay isolated to this obsidian session.",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
-                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                modifier = Modifier.size(34.dp),
                                             )
                                         }
                                     }
-                                    Spacer(Modifier.height(20.dp))
+                                    Spacer(Modifier.height(14.dp))
+                                    Text(
+                                        text = "Private Space",
+                                        style = MaterialTheme.typography.displaySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = if (title == "No tabs in this workspace") title else "History isn\u2019t saved and cookies stay isolated",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    )
+                                    Spacer(Modifier.height(22.dp))
                                 } else {
                                     Surface(
                                         shape = androidx.compose.foundation.shape.CircleShape,
@@ -4084,6 +4162,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                         emptyCanvasVisible = true,
                                         urlEditorExpanded = urlEditorExpanded || zenSidebarUrlExpanded,
                                         hasBottomSearchBar = hasBottomSearchBar,
+                                        zenSidebarDocked = isZenSidebarDocked(),
                                     )
                                 ) {
                                     Surface(
@@ -5090,6 +5169,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
         zenSidebarHost = null
         zenGhostOverlay?.disposeComposition()
         zenGhostOverlay = null
+        zenCommandSearchOverlay?.disposeComposition()
+        zenCommandSearchOverlay = null
         contextMenuOverlayView?.disposeComposition()
         contextMenuOverlayView = null
         activeContextMenu = null
@@ -7578,6 +7659,8 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
             }
             val autoMorph by (prefs?.autoMorphBubble ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_AUTO_MORPH_BUBBLE))
                 .collectAsState(initial = AppPreferences.DEFAULT_AUTO_MORPH_BUBBLE)
+            val bubbleAnchored by (prefs?.bubbleAnchored ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_BUBBLE_ANCHORED))
+                .collectAsState(initial = AppPreferences.DEFAULT_BUBBLE_ANCHORED)
             val magneticSnap by (prefs?.bubbleMagneticSnap ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_BUBBLE_MAGNETIC_SNAP))
                 .collectAsState(initial = AppPreferences.DEFAULT_BUBBLE_MAGNETIC_SNAP)
             val scrollUpReveal by (prefs?.bubbleScrollUpReveal ?: kotlinx.coroutines.flow.flowOf(AppPreferences.DEFAULT_BUBBLE_SCROLL_UP_REVEAL))
@@ -7767,6 +7850,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                             runCatching { p.setFullscreenOrientationMode(importedSettings.fullscreenOrientationMode) }
                                             runCatching { p.setMaxActiveSessions(importedSettings.maxActiveSessions) }
                                             runCatching { p.setAutoMorphBubble(importedSettings.autoMorphBubble) }
+                                            runCatching { p.setBubbleAnchored(importedSettings.bubbleAnchored) }
                                             runCatching { p.setBubbleMagneticSnap(importedSettings.bubbleMagneticSnap) }
                                             runCatching { p.setShowActiveMediaChip(importedSettings.showActiveMediaChip) }
                                             runCatching { p.setPageZoomFactor(importedSettings.pageZoomFactor) }
@@ -8001,6 +8085,7 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                             isPrivate = workspace.isPrivate,
                             prefsAvailable = prefs != null,
                             autoMorphBubble = autoMorph,
+                            bubbleAnchored = bubbleAnchored,
                             bubbleMagneticSnap = magneticSnap,
                             bubbleScrollUpReveal = scrollUpReveal,
                             bubbleAlpha = bubbleAlpha,
@@ -8013,6 +8098,17 @@ class MainActivity : FragmentActivity(), ToolbarListener, FlowlynxApp.UiCallback
                                 lifecycleScope.launch {
                                     try {
                                         prefs?.setAutoMorphBubble(checked)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            },
+                            onBubbleAnchoredChange = { checked ->
+                                toolbarFragment.configureBubbleAnchored(checked)
+                                lifecycleScope.launch {
+                                    try {
+                                        prefs?.setBubbleAnchored(checked)
                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                         throw e
                                     } catch (_: Exception) {

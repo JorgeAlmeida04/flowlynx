@@ -47,6 +47,7 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         val HANDLE_SIDE = stringPreferencesKey("compact_handle_side")
         val HANDLE_HEIGHT = floatPreferencesKey("compact_handle_height")
         val AUTO_MORPH_BUBBLE = booleanPreferencesKey("auto_morph_bubble")
+        val BUBBLE_ANCHORED = booleanPreferencesKey("bubble_anchored")
         val BUBBLE_MAGNETIC_SNAP = booleanPreferencesKey("bubble_magnetic_snap")
         val BUBBLE_SCROLL_UP_REVEAL = booleanPreferencesKey("bubble_scroll_up_reveal")
         val BUBBLE_ALPHA = floatPreferencesKey("bubble_idle_alpha")
@@ -133,11 +134,13 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         const val MIN_ZEN_SIDEBAR_WIDTH_DP = 220f
         const val MAX_ZEN_SIDEBAR_WIDTH_DP = 440f
 
+        const val DEFAULT_HANDLE_HEIGHT = 0.6f
         const val DEFAULT_AUTO_MORPH_BUBBLE = true
+        const val DEFAULT_BUBBLE_ANCHORED = false
         const val DEFAULT_BUBBLE_MAGNETIC_SNAP = true
         const val DEFAULT_BUBBLE_SCROLL_UP_REVEAL = false
         const val DEFAULT_BUBBLE_ALPHA = 0.62f
-        const val MIN_BUBBLE_ALPHA = 0.30f
+        const val MIN_BUBBLE_ALPHA = 0.20f
         const val MAX_BUBBLE_ALPHA = 1.0f
         const val THEME_MODE_SYSTEM = "system"
         const val THEME_MODE_LIGHT = "light"
@@ -145,8 +148,9 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         const val DEFAULT_THEME_MODE = THEME_MODE_SYSTEM
         const val DEFAULT_EXTRA_EXPRESSIVE_RADII = false
 
-        fun sanitizeHandleHeight(value: Float): Float = if (value.isFinite()) value.coerceIn(0f, 1f) else 0.6f
+        fun sanitizeHandleHeight(value: Float): Float = if (value.isFinite()) value.coerceIn(0f, 1f) else DEFAULT_HANDLE_HEIGHT
         fun resolveAutoMorphBubble(stored: Boolean?): Boolean = stored ?: DEFAULT_AUTO_MORPH_BUBBLE
+        fun resolveBubbleAnchored(stored: Boolean?): Boolean = stored ?: DEFAULT_BUBBLE_ANCHORED
         fun resolveBubbleMagneticSnap(stored: Boolean?): Boolean = stored ?: DEFAULT_BUBBLE_MAGNETIC_SNAP
         fun resolveBubbleScrollUpReveal(stored: Boolean?): Boolean = stored ?: DEFAULT_BUBBLE_SCROLL_UP_REVEAL
         fun sanitizeBubbleAlpha(raw: Float?): Float {
@@ -199,6 +203,7 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
         const val SIDE_RAIL_LEFT = "LEFT"
         const val SIDE_RAIL_RIGHT = "RIGHT"
+        const val DEFAULT_HANDLE_SIDE = SIDE_RAIL_RIGHT
 
         const val DEFAULT_TAB_SWITCHER_MODE = "COMPACT_LIST"
         const val TAB_SWITCHER_COMPACT_LIST = "COMPACT_LIST"
@@ -469,6 +474,9 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
     val autoMorphBubble: Flow<Boolean> =
         dataStore.data.map { resolveAutoMorphBubble(it[AUTO_MORPH_BUBBLE]) }
 
+    val bubbleAnchored: Flow<Boolean> =
+        dataStore.data.map { resolveBubbleAnchored(it[BUBBLE_ANCHORED]) }
+
     val bubbleMagneticSnap: Flow<Boolean> =
         dataStore.data.map { resolveBubbleMagneticSnap(it[BUBBLE_MAGNETIC_SNAP]) }
 
@@ -495,6 +503,7 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
         val handleSide: String,
         val handleHeight: Float,
         val autoMorphBubble: Boolean,
+        val bubbleAnchored: Boolean = DEFAULT_BUBBLE_ANCHORED,
         val bubbleMagneticSnap: Boolean,
         val bubbleScrollUpReveal: Boolean,
         val bubbleAlpha: Float,
@@ -509,9 +518,10 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
     val chromeUiPrefs: Flow<ChromeUiPrefsSnapshot> = dataStore.data.map { prefs ->
         ChromeUiPrefsSnapshot(
-            handleSide = sanitizeSideRailPosition(prefs[HANDLE_SIDE]) ?: SIDE_RAIL_RIGHT,
-            handleHeight = sanitizeHandleHeight(prefs[HANDLE_HEIGHT] ?: 0.6f),
+            handleSide = sanitizeSideRailPosition(prefs[HANDLE_SIDE]) ?: DEFAULT_HANDLE_SIDE,
+            handleHeight = sanitizeHandleHeight(prefs[HANDLE_HEIGHT] ?: DEFAULT_HANDLE_HEIGHT),
             autoMorphBubble = resolveAutoMorphBubble(prefs[AUTO_MORPH_BUBBLE]),
+            bubbleAnchored = resolveBubbleAnchored(prefs[BUBBLE_ANCHORED]),
             bubbleMagneticSnap = resolveBubbleMagneticSnap(prefs[BUBBLE_MAGNETIC_SNAP]),
             bubbleScrollUpReveal = resolveBubbleScrollUpReveal(prefs[BUBBLE_SCROLL_UP_REVEAL]),
             bubbleAlpha = resolveBubbleAlpha(prefs[BUBBLE_ALPHA]),
@@ -542,6 +552,10 @@ class AppPreferences(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setAutoMorphBubble(enabled: Boolean) = editPreferences {
         it[AUTO_MORPH_BUBBLE] = enabled
+    }
+
+    suspend fun setBubbleAnchored(enabled: Boolean) = editPreferences {
+        it[BUBBLE_ANCHORED] = enabled
     }
 
     suspend fun setBubbleMagneticSnap(enabled: Boolean) = editPreferences {

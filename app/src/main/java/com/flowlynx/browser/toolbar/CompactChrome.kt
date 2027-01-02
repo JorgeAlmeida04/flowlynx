@@ -150,10 +150,12 @@ data class ExclusionRectPx(val left: Int, val top: Int, val right: Int, val bott
 
 /**
  * Pure-JVM geometry & motion constants for CAP-2 adaptive navigation chrome:
- * Phone 62dp pill, Wide 72dp rail + horizontal omnibox popout, and 56dp movable bubble.
+ * Phone 62dp pill, Wide 72dp rail + horizontal omnibox popout, and 46dp visual
+ * (48dp touch-target) dual-contrast bubble with optional static anchor mode.
  */
 object BubbleGeometry {
-    const val BUBBLE_SIZE_DP = 56f
+    const val BUBBLE_SIZE_DP = 46f
+    const val BUBBLE_TOUCH_TARGET_DP = 48f
     const val EDGE_INSET_DP = 12f
     const val PHONE_PILL_HEIGHT_DP = 62f
     const val PHONE_PILL_INSET_DP = 12f
@@ -166,16 +168,85 @@ object BubbleGeometry {
     const val BUBBLE_MIN_ALPHA = AppPreferences.MIN_BUBBLE_ALPHA
     const val BUBBLE_DRAG_ALPHA = 0.94f
     const val BUBBLE_CONTAINER_ALPHA = 0.72f
+    const val BUBBLE_MIN_CONTAINER_ALPHA = 0.16f
+    const val BUBBLE_OUTER_HALO_MIN_ALPHA = 0.42f
+    const val BUBBLE_OUTER_HALO_MAX_ALPHA = 0.58f
+    const val BUBBLE_INNER_STROKE_MIN_ALPHA = 0.58f
+    const val BUBBLE_INNER_STROKE_MAX_ALPHA = 0.86f
+    const val BUBBLE_GLYPH_MIN_ALPHA = 0.72f
+    const val BUBBLE_GLYPH_MAX_ALPHA = 0.98f
     const val SHORTS_TUCK_WIDTH_DP = 16f
-    const val SHORTS_TUCK_HEIGHT_DP = 52f
+    const val SHORTS_TUCK_HEIGHT_DP = 46f
     const val SHORTS_TUCK_ALPHA = 0.46f
 
-    /** Resolve container fill alpha so sliding opacity to 100% renders solidly while default preserves frosted tint. */
+    /**
+     * Normalized slider progress `[0f, 1f]` across `[MIN_BUBBLE_ALPHA, MAX_BUBBLE_ALPHA]`.
+     */
+    private fun normalizedAlphaProgress(idleAlpha: Float): Float {
+        val clamped = AppPreferences.sanitizeBubbleAlpha(idleAlpha)
+        val span = (AppPreferences.MAX_BUBBLE_ALPHA - AppPreferences.MIN_BUBBLE_ALPHA).coerceAtLeast(0.01f)
+        return ((clamped - AppPreferences.MIN_BUBBLE_ALPHA) / span).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Resolve container glass fill alpha decoupled from rim/glyph legibility:
+     * - `MIN_BUBBLE_ALPHA` (20%) -> ultra-glassy `0.16f`
+     * - `BUBBLE_IDLE_ALPHA` (62%) -> frosted `BUBBLE_CONTAINER_ALPHA` (`0.72f`)
+     * - `MAX_BUBBLE_ALPHA` (100%) -> solid `1.0f`
+     */
     fun resolvedBubbleContainerAlpha(idleAlpha: Float): Float {
         val clamped = AppPreferences.sanitizeBubbleAlpha(idleAlpha)
-        val t = ((clamped - BUBBLE_IDLE_ALPHA) / (1f - BUBBLE_IDLE_ALPHA)).coerceIn(0f, 1f)
-        return lerp(BUBBLE_CONTAINER_ALPHA, 1f, t)
+        return if (clamped >= BUBBLE_IDLE_ALPHA) {
+            val t = ((clamped - BUBBLE_IDLE_ALPHA) / (1f - BUBBLE_IDLE_ALPHA)).coerceIn(0f, 1f)
+            lerp(BUBBLE_CONTAINER_ALPHA, 1f, t)
+        } else {
+            val span = (BUBBLE_IDLE_ALPHA - BUBBLE_MIN_ALPHA).coerceAtLeast(0.01f)
+            val t = ((clamped - BUBBLE_MIN_ALPHA) / span).coerceIn(0f, 1f)
+            lerp(BUBBLE_MIN_CONTAINER_ALPHA, BUBBLE_CONTAINER_ALPHA, t)
+        }
     }
+
+    /**
+     * Dark outer contrast hairline alpha (`Color.Black`) that keeps the bubble
+     * crisp on pure `#FFFFFF` white pages even at minimum slider transparency.
+     */
+    fun resolvedBubbleOuterHaloAlpha(idleAlpha: Float): Float =
+        lerp(BUBBLE_OUTER_HALO_MIN_ALPHA, BUBBLE_OUTER_HALO_MAX_ALPHA, normalizedAlphaProgress(idleAlpha))
+
+    /**
+     * Crisp light inner rim alpha (`Color.White`) that keeps the bubble
+     * crisp on pure `#000000` black pages even at minimum slider transparency.
+     */
+    fun resolvedBubbleInnerStrokeAlpha(idleAlpha: Float): Float =
+        lerp(BUBBLE_INNER_STROKE_MIN_ALPHA, BUBBLE_INNER_STROKE_MAX_ALPHA, normalizedAlphaProgress(idleAlpha))
+
+    /**
+     * Arrow and progress-ring alpha with a high readability floor so the icon
+     * stays clearly visible when the glass fill is turned down.
+     */
+    fun resolvedBubbleGlyphAlpha(idleAlpha: Float): Float =
+        lerp(BUBBLE_GLYPH_MIN_ALPHA, BUBBLE_GLYPH_MAX_ALPHA, normalizedAlphaProgress(idleAlpha))
+
+    /** Default anchor side when Anchor mode is enabled (factory default edge). */
+    fun anchoredHandleSide(wide: Boolean, railRight: Boolean): String =
+        if (wide) bubbleSideForWideDock(railRight) else AppPreferences.DEFAULT_HANDLE_SIDE
+
+    /** Factory-default static position used when Anchor mode is ON (ignores prior drags). */
+    fun anchoredRestingPosition(
+        wide: Boolean,
+        railRight: Boolean,
+        bubbleSizePx: Float,
+        paneWidthPx: Float,
+        paneHeightPx: Float,
+        insetPx: Float,
+    ): BubblePosition = restingPosition(
+        handleSide = anchoredHandleSide(wide = wide, railRight = railRight),
+        handleHeight = AppPreferences.DEFAULT_HANDLE_HEIGHT,
+        bubbleSizePx = bubbleSizePx,
+        paneWidthPx = paneWidthPx,
+        paneHeightPx = paneHeightPx,
+        insetPx = insetPx,
+    )
 
     /**
      * Detect vertical short-form video pages (YouTube Shorts, Reels, TikTok)
@@ -946,6 +1017,7 @@ fun CompactChrome(
     railRight: Boolean,
     handleSide: String,
     handleHeight: Float,
+    bubbleAnchored: Boolean = AppPreferences.DEFAULT_BUBBLE_ANCHORED,
     magneticSnap: Boolean = true,
     bubbleIdleAlpha: Float = BubbleGeometry.BUBBLE_IDLE_ALPHA,
     handlePositionRevision: Int = 0,
@@ -997,8 +1069,14 @@ fun CompactChrome(
         fits
     }
 
+    val effectiveHandleSide = if (bubbleAnchored) {
+        BubbleGeometry.anchoredHandleSide(wide = wide, railRight = railRight)
+    } else {
+        handleSide
+    }
+
     SafeChromeOverlay(
-        preferRight = if (hidden) handleSide == AppPreferences.SIDE_RAIL_RIGHT else railRight,
+        preferRight = if (hidden) effectiveHandleSide == AppPreferences.SIDE_RAIL_RIGHT else railRight,
         fitsControls = fitsControls,
     ) {
         val geometry = LocalOverlayGeometry.current
@@ -1039,6 +1117,9 @@ fun CompactChrome(
         }
 
         val resting = remember(
+            bubbleAnchored,
+            wide,
+            railRight,
             handleSide,
             handleHeight,
             freeBubbleXPx,
@@ -1048,19 +1129,30 @@ fun CompactChrome(
             paneHeightPx,
             edgeInsetPx,
         ) {
-            val base = BubbleGeometry.restingPosition(
-                handleSide = handleSide,
-                handleHeight = handleHeight,
-                bubbleSizePx = bubbleSizePx,
-                paneWidthPx = paneWidthPx,
-                paneHeightPx = paneHeightPx,
-                insetPx = edgeInsetPx,
-            )
-            val freeX = freeBubbleXPx
-            if (freeX != null) {
-                BubbleGeometry.clampPosition(freeX, base.yPx, bubbleSizePx, paneWidthPx, paneHeightPx, edgeInsetPx)
+            if (bubbleAnchored) {
+                BubbleGeometry.anchoredRestingPosition(
+                    wide = wide,
+                    railRight = railRight,
+                    bubbleSizePx = bubbleSizePx,
+                    paneWidthPx = paneWidthPx,
+                    paneHeightPx = paneHeightPx,
+                    insetPx = edgeInsetPx,
+                )
             } else {
-                base
+                val base = BubbleGeometry.restingPosition(
+                    handleSide = handleSide,
+                    handleHeight = handleHeight,
+                    bubbleSizePx = bubbleSizePx,
+                    paneWidthPx = paneWidthPx,
+                    paneHeightPx = paneHeightPx,
+                    insetPx = edgeInsetPx,
+                )
+                val freeX = freeBubbleXPx
+                if (freeX != null) {
+                    BubbleGeometry.clampPosition(freeX, base.yPx, bubbleSizePx, paneWidthPx, paneHeightPx, edgeInsetPx)
+                } else {
+                    base
+                }
             }
         }
 
@@ -1070,6 +1162,15 @@ fun CompactChrome(
         var draggingBubble by remember { mutableStateOf(false) }
         var dragDeltaX by remember { mutableFloatStateOf(0f) }
         var dragDeltaY by remember { mutableFloatStateOf(0f) }
+
+        LaunchedEffect(bubbleAnchored) {
+            if (bubbleAnchored && draggingBubble) {
+                draggingBubble = false
+                dragDeltaX = 0f
+                dragDeltaY = 0f
+                onGestureActive(false)
+            }
+        }
 
         LaunchedEffect(resting, motionEnabled) {
             if (!draggingBubble) {
@@ -1183,7 +1284,7 @@ fun CompactChrome(
             barContent(barModifier, !hidden)
         }
 
-        // Layer 2: 56dp Movable Expand Bubble (springs in from bar vector, tracks drag via graphicsLayer).
+        // Layer 2: 46dp visual (48dp touch) Dual-Contrast Expand Bubble (movable or anchored).
         val showBubbleLayer by remember(hidden, motionEnabled) {
             derivedStateOf { hidden || (motionEnabled && animatedMorphState.value > 0.01f) }
         }
@@ -1191,8 +1292,9 @@ fun CompactChrome(
             MovableExpandBubble(
                 wide = wide,
                 railRight = railRight,
-                handleSide = handleSide,
-                handleHeight = handleHeight,
+                handleSide = effectiveHandleSide,
+                handleHeight = if (bubbleAnchored) AppPreferences.DEFAULT_HANDLE_HEIGHT else handleHeight,
+                anchored = bubbleAnchored,
                 magneticSnap = magneticSnap,
                 motionEnabled = motionEnabled,
                 visible = hidden,
@@ -1209,16 +1311,19 @@ fun CompactChrome(
                 loadProgress = pageLoadProgress,
                 tuckedForVerticalVideo = BubbleGeometry.isVerticalShortVideoUrl(currentUrl),
                 onDragStart = {
+                    if (bubbleAnchored) return@MovableExpandBubble
                     draggingBubble = true
                     dragDeltaX = 0f
                     dragDeltaY = 0f
                     onGestureActive(true)
                 },
                 onDragDelta = { dx, dy ->
+                    if (bubbleAnchored) return@MovableExpandBubble
                     dragDeltaX += dx
                     dragDeltaY += dy
                 },
                 onDragEnd = { cancelled ->
+                    if (bubbleAnchored) return@MovableExpandBubble
                     val currentX = bubbleAnimX.value + dragDeltaX
                     val currentY = bubbleAnimY.value + dragDeltaY
                     val target = if (cancelled) {
@@ -1274,6 +1379,7 @@ fun CompactChrome(
                     }
                 },
                 onAccessibilityMove = { side, height ->
+                    if (bubbleAnchored) return@MovableExpandBubble
                     lastLocalPersistedSide = side
                     freeBubbleXPx = null
                     onHandlePosition(side, CompactHandle.height(height))

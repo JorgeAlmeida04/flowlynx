@@ -65,6 +65,16 @@ class FullscreenPolicyTest {
                 emptyCanvasVisible = true,
                 urlEditorExpanded = false,
                 hasBottomSearchBar = false,
+                zenSidebarDocked = false,
+            ),
+        )
+        // Docked Zen Sidebar omits the Start Page dummy capsule and opens centered command search on click.
+        assertFalse(
+            FullscreenPolicy.shouldShowStartPageSearchBar(
+                emptyCanvasVisible = true,
+                urlEditorExpanded = false,
+                hasBottomSearchBar = false,
+                zenSidebarDocked = true,
             ),
         )
     }

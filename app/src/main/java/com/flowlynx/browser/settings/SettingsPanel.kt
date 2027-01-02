@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -1434,6 +1435,7 @@ fun NavigationControlsSettingsPage(
     isPrivate: Boolean,
     prefsAvailable: Boolean,
     autoMorphBubble: Boolean,
+    bubbleAnchored: Boolean = AppPreferences.DEFAULT_BUBBLE_ANCHORED,
     bubbleMagneticSnap: Boolean,
     bubbleScrollUpReveal: Boolean = AppPreferences.DEFAULT_BUBBLE_SCROLL_UP_REVEAL,
     bubbleAlpha: Float = AppPreferences.DEFAULT_BUBBLE_ALPHA,
@@ -1442,6 +1444,7 @@ fun NavigationControlsSettingsPage(
     handleSummary: String,
     onBack: () -> Unit,
     onAutoMorphBubbleChange: (Boolean) -> Unit,
+    onBubbleAnchoredChange: (Boolean) -> Unit = {},
     onBubbleMagneticSnapChange: (Boolean) -> Unit,
     onBubbleScrollUpRevealChange: (Boolean) -> Unit = {},
     onBubbleAlphaChange: (Float) -> Unit = {},
@@ -1500,13 +1503,25 @@ fun NavigationControlsSettingsPage(
             )
             ExpressiveCardDivider()
             ExpressiveSwitchRow(
-                title = stringResource(R.string.setting_magnetic_snap_title),
-                summary = stringResource(R.string.setting_magnetic_snap_summary),
-                checked = bubbleMagneticSnap,
+                title = stringResource(R.string.setting_anchor_bubble_title),
+                summary = stringResource(R.string.setting_anchor_bubble_summary),
+                checked = bubbleAnchored,
                 enabled = prefsAvailable,
-                onCheckedChange = onBubbleMagneticSnapChange,
-                modifier = Modifier.testTag("settings-magnetic-snap-row"),
+                onCheckedChange = onBubbleAnchoredChange,
+                badge = if (bubbleAnchored) "ON" else "OFF",
+                modifier = Modifier.testTag("settings-anchor-bubble-row"),
             )
+            if (!bubbleAnchored) {
+                ExpressiveCardDivider()
+                ExpressiveSwitchRow(
+                    title = stringResource(R.string.setting_magnetic_snap_title),
+                    summary = stringResource(R.string.setting_magnetic_snap_summary),
+                    checked = bubbleMagneticSnap,
+                    enabled = prefsAvailable,
+                    onCheckedChange = onBubbleMagneticSnapChange,
+                    modifier = Modifier.testTag("settings-magnetic-snap-row"),
+                )
+            }
             ExpressiveCardDivider()
             Column(
                 modifier = Modifier
@@ -1538,23 +1553,45 @@ fun NavigationControlsSettingsPage(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    // Live bubble opacity preview pill
+                    // Live dual-contrast bubble opacity preview pill matching MovableExpandBubble
+                    val previewFillAlpha = com.flowlynx.browser.toolbar.BubbleGeometry.resolvedBubbleContainerAlpha(sliderAlpha)
+                    val previewOuterHaloAlpha = com.flowlynx.browser.toolbar.BubbleGeometry.resolvedBubbleOuterHaloAlpha(sliderAlpha)
+                    val previewInnerStrokeAlpha = com.flowlynx.browser.toolbar.BubbleGeometry.resolvedBubbleInnerStrokeAlpha(sliderAlpha)
+                    val previewGlyphAlpha = com.flowlynx.browser.toolbar.BubbleGeometry.resolvedBubbleGlyphAlpha(sliderAlpha)
+                    val previewShape = RoundedCornerShape(14.dp)
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(
-                            alpha = com.flowlynx.browser.toolbar.BubbleGeometry.resolvedBubbleContainerAlpha(sliderAlpha) * sliderAlpha,
-                        ),
-                        border = BorderStroke(
-                            1.5.dp,
-                            MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f * sliderAlpha),
-                        ),
+                        shape = previewShape,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = previewFillAlpha),
+                        border = BorderStroke(1.25.dp, Color.Black.copy(alpha = previewOuterHaloAlpha)),
                         modifier = Modifier.size(34.dp),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .padding(1.25.dp)
+                                .border(
+                                    width = 1.dp,
+                                    color = Color.White.copy(alpha = previewInnerStrokeAlpha),
+                                    shape = previewShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val previewGlyphBase = MaterialTheme.colorScheme.onPrimary
+                            val previewHaloColor = if (previewGlyphBase.luminance() > 0.5f) Color.Black else Color.White
+                            val previewHaloAlpha = if (previewGlyphBase.luminance() > 0.5f) {
+                                previewOuterHaloAlpha * 0.80f
+                            } else {
+                                previewInnerStrokeAlpha * 0.90f
+                            }
                             Icon(
                                 imageVector = FlowlynxIcons.ArrowUpward,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = sliderAlpha),
+                                tint = previewHaloColor.copy(alpha = previewHaloAlpha),
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Icon(
+                                imageVector = FlowlynxIcons.ArrowUpward,
+                                contentDescription = null,
+                                tint = previewGlyphBase.copy(alpha = previewGlyphAlpha),
                                 modifier = Modifier.size(16.dp),
                             )
                         }
@@ -1593,14 +1630,16 @@ fun NavigationControlsSettingsPage(
                     modifier = Modifier.testTag("settings-side-rail-row"),
                 )
             }
-            ExpressiveCardDivider()
-            ExpressiveActionRow(
-                title = stringResource(R.string.handle_position_title),
-                valueBadge = handleSummary,
-                enabled = prefsAvailable,
-                onClick = onOpenHandlePosition,
-                modifier = Modifier.testTag("settings-handle-position-row"),
-            )
+            if (!bubbleAnchored) {
+                ExpressiveCardDivider()
+                ExpressiveActionRow(
+                    title = stringResource(R.string.handle_position_title),
+                    valueBadge = handleSummary,
+                    enabled = prefsAvailable,
+                    onClick = onOpenHandlePosition,
+                    modifier = Modifier.testTag("settings-handle-position-row"),
+                )
+            }
         }
     }
 }

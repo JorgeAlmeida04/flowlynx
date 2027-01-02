@@ -124,16 +124,18 @@ object FullscreenPolicy {
      * Start Page trigger capsule visibility.
      *
      * On phones where the bottom navigation bar already displays the real
-     * `"Search or enter address"` pill (`hasBottomSearchBar = true`), the
-     * centered Start Page dummy capsule is omitted so the user never sees
-     * two stacked search bars at once. On wide screens (vertical rail / Zen
-     * sidebar), it still disappears the instant the real omnibox expands.
+     * `"Search or enter address"` pill (`hasBottomSearchBar = true`), and on
+     * big screens where the docked Zen Sidebar exposes its address capsule
+     * (`zenSidebarDocked = true`), the centered Start Page dummy capsule is
+     * omitted. On Floating Rail big screens, it remains available and hides
+     * the instant the real omnibox expands.
      */
     fun shouldShowStartPageSearchBar(
         emptyCanvasVisible: Boolean,
         urlEditorExpanded: Boolean,
         hasBottomSearchBar: Boolean = false,
-    ): Boolean = emptyCanvasVisible && !urlEditorExpanded && !hasBottomSearchBar
+        zenSidebarDocked: Boolean = false,
+    ): Boolean = emptyCanvasVisible && !urlEditorExpanded && !hasBottomSearchBar && !zenSidebarDocked
 
     /**
      * Horizontal safe insets (in dp) for Start Page content so the centered search
